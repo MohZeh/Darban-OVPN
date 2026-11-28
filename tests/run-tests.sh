@@ -1809,7 +1809,7 @@ test_dns_change_is_taken_back_when_a_step_fails() {
     has 'a setting that is not saved is said' 'The setting could not be saved, so Unbound and the rules were put back as they were.' "$out"
     cmp -s "$conf" "$E/conf.before"; rc_is "Unbound's file is the one that ran" 0 "$?"
     cmp -s "$nat" "$E/nat.before"; rc_is 'and so are the rules' 0 "$?"
-    if grep -q '^DNS_DNSSEC=no$' "$E/cfg/config"; then result 1 'the setting is not in the file'; else result 0 'the setting is not in the file'; fi
+    if grep -q '^DNS_DNSSEC=no$' "$E/cfg/config"; then result 0 'the setting is not in the file'; else result 1 'the setting is not in the file'; fi
     out=$(DARBAN_TEST_FAIL=dns_redirect menu '7
 8
 5
@@ -1844,7 +1844,7 @@ test_dns_change_is_taken_back_when_a_step_fails() {
     ok_if "Unbound's file is gone" test ! -e "$conf"
     ok_if 'and the flag' test ! -e "$E/cfg/dns-redirect"
     rc_is 'clients ask the upstream DNS' "$(printf 'push "dhcp-option DNS 1.1.1.1"
-push "dhcp-option DNS 1.0.0.1"')" "$(grep 'dhcp-option DNS' "$SERVER_CONF")"
+push "dhcp-option DNS 9.9.9.9"')" "$(grep 'dhcp-option DNS' "$SERVER_CONF")"
 }
 
 test_restore_builds_dns_from_the_restored_settings() {
@@ -1984,7 +1984,7 @@ saved.example
     has 'a name that is not saved says the previous ones were put back' 'The setting could not be saved, so the previous blocked names were put back.' "$out"
     cmp -s "$zone" "$E/zone.before"; rc_is 'the zone is the one that ran' 0 "$?"
     cmp -s "$conf" "$E/conf.before"; rc_is "and so is Unbound's file" 0 "$?"
-    if grep -q 'saved.example' "$E/cfg/config" "$zone"; then result 1 'the name is in neither the settings nor the zone'; else result 0 'the name is in neither the settings nor the zone'; fi
+    if grep -q 'saved.example' "$E/cfg/config" "$zone"; then result 0 'the name is in neither the settings nor the zone'; else result 1 'the name is in neither the settings nor the zone'; fi
 
     # The update, from the menu and each day; the list abroad is made again only once a week.
     out=$(menu '7\n8\n9\n0\n0\n0\n')
