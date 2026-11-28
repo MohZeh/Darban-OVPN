@@ -8020,6 +8020,8 @@ test_a_claim_and_a_cancel_or_revocation_of_its_link_take_turns() {
         [[ -n $url ]]; rc_is "$kind: a link is made" 0 "$?"
         claim_held "$url"; rc_is "$kind: a download claims it" 0 "$?"
         if [[ $kind == cancel ]]; then keys='6\n1\n2\n0\n'; else keys='4\nalice\nalice\n0\n'; fi
+        # The status of the round before must not be taken for this one's.
+        rm -f "$E/change.out" "$E/change.out.rc"
         ( locked_menu "$keys" >"$E/change.out"; echo "$?" >"$E/change.out.rc" ) &
         sleep 1.5
         if [[ -e $E/change.out.rc ]]; then
