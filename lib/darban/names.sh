@@ -74,10 +74,17 @@ names_zone_write() {
 }
 names_commit() {
     # names_commit <lists> <block> <allow>: the zone and Unbound from these settings, then the settings saved. When
-    # Unbound does not take them, everything stays as it was.
-    local old_lists=$NAME_LISTS old_block=$NAMES_BLOCK old_allow=$NAMES_ALLOW zone_old had_zone=0
+    # Unbound does not take them, everything stays as it was. A value passed as this process holds it is taken as the
+    # file holds it under the lock, as in blocked_commit: the daily update passes all three as it read them.
+    local lists=$1 block=$2 allow=$3 own_lists=1 own_block=1 own_allow=1 old_lists old_block old_allow zone_old had_zone=0
+    if [[ $lists == "$NAME_LISTS" ]]; then own_lists=0; fi
+    if [[ $block == "$NAMES_BLOCK" ]]; then own_block=0; fi
+    if [[ $allow == "$NAMES_ALLOW" ]]; then own_allow=0; fi
     ca_lock || return 1
-    NAME_LISTS=$1 NAMES_BLOCK=$2 NAMES_ALLOW=$3
+    old_lists=$NAME_LISTS old_block=$NAMES_BLOCK old_allow=$NAMES_ALLOW
+    if (( own_lists )); then NAME_LISTS=$lists; fi
+    if (( own_block )); then NAMES_BLOCK=$block; fi
+    if (( own_allow )); then NAMES_ALLOW=$allow; fi
     if [[ $DNS_SERVER == yes ]]; then
         zone_old=$(mktemp) || return 1
         darban_tmp_register "$zone_old"

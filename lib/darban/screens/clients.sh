@@ -26,7 +26,7 @@ links_and_files() {
             [[ -e $meta ]] || continue
             expires=$(awk -F= '$1=="expires" {print $2}' "$meta")
             if [[ ! $expires =~ ^[0-9]+$ ]] || (( expires <= now )); then
-                links_locked rm -f -- "$meta" "${meta%.meta}.ovpn" "${meta%.meta}.url" || true
+                if ca_lock; then links_locked rm -f -- "$meta" "${meta%.meta}.ovpn" "${meta%.meta}.url" || true; ca_unlock; fi
                 continue
             fi
             name=$(awk -F= '$1=="name" {print $2}' "$meta")
@@ -88,7 +88,13 @@ link_actions() {
             hr
             present_link "$url" '' "$(link_note)" ;;
         2)
+            # The CA lock first, then the lock of the link files, which a download holds while it claims the link: in
+            # that order everywhere, so the cancel waits for a download in progress and never meets half of it.
+            ca_lock || return 1
+            # Checked again under the lock: the link may have ended meanwhile, at its client's first connection.
+            if [[ ! -e $meta ]]; then ca_unlock; info "The link for \"$(safe_text "$name")\" has already ended."; return 0; fi
             links_locked rm -f -- "$meta" "${meta%.meta}.ovpn" "$saved" || return 1
+            ca_unlock
             audit "temporary link cancelled: $name"
             ok "Link for \"$(safe_text "$name")\" cancelled." ;;
     esac

@@ -116,7 +116,7 @@ load_config() {
     DNS_SERVER=no DNS_UPSTREAM='' DNS_TLS=no DNS_FORCE=yes DNS_DNSSEC=yes NAME_LISTS='' NAMES_BLOCK='' NAMES_ALLOW=''
     TCP_MSS=''
     CONFIG_ISSUES=()
-    [[ -f $CONFIG_FILE ]] || { CONFIG_ISSUES+=("$CONFIG_FILE is missing; download commands are disabled."); return 0; }
+    [[ -f $CONFIG_FILE ]] || { CONFIG_ISSUES+=("$CONFIG_FILE is missing; download commands are disabled."); config_snapshot; return 0; }
     # Parsed as data, never sourced.
     while IFS='=' read -r key value || [[ -n $key ]]; do
         [[ $key =~ ^[[:space:]]*(#|$) ]] && continue
@@ -208,6 +208,28 @@ load_config() {
     if [[ -z $DOWNLOAD_SSH_HOST ]] && (( ${#CONFIG_ISSUES[@]} == 0 )); then
         CONFIG_ISSUES+=("DOWNLOAD_SSH_HOST is not set in $CONFIG_FILE; download commands are disabled.")
     fi
+    config_snapshot
+}
+config_snapshot() {
+    # The settings as the file holds them now, after load_config read it or save_config wrote it: what a change of
+    # this process is told apart from.
+    local key
+    for key in $CONFIG_KEYS; do CONFIG_SEEN[$key]=${!key}; done
+    CONFIG_READ=1
+}
+config_reread() {
+    # Under the lock: the file read again, with this process's own changes on top (M24-01). Another session may have
+    # changed a setting since this one read the file, during a question or a download; that change stays, in the
+    # file and in what is decided under the lock. Its own changes are the settings whose value in memory differs from
+    # what it read. A process that never read the file has nothing to keep apart.
+    local key
+    local -A mine=()
+    (( CONFIG_READ )) || return 0
+    for key in $CONFIG_KEYS; do
+        if [[ ${!key} != "${CONFIG_SEEN[$key]-}" ]]; then mine[$key]=${!key}; fi
+    done
+    load_config
+    for key in "${!mine[@]}"; do printf -v "$key" '%s' "${mine[$key]}"; done
 }
 setup() {
     local cmd serial
@@ -361,9 +383,12 @@ address_elsewhere() {
     printf '%s\n' "${mine%%$'\n'*}"
 }
 save_config() {
-    # Unknown lines are kept; only the settings this tool owns are rewritten.
+    # Unknown lines are kept; only the settings this tool owns are rewritten. Each one this process did not change is
+    # written as the file holds it now, read again under the lock, so a change another session made meanwhile stays.
     local temp held=$CA_LOCKED
     ca_lock || return 1
+    # ca_lock read the file when it took the lock; a lock already held may be older than the last write under it.
+    if (( held )); then config_reread; fi
     temp=$(mktemp "$CONFIG_DIR/.config.XXXXXXXX") || return 1
     darban_tmp_register "$temp"
     if [[ -f $CONFIG_FILE ]]; then
@@ -390,6 +415,7 @@ save_config() {
         darban_valid_mss "$TCP_MSS" || return 1
         printf 'TCP_MSS=%d\n' "$((10#$TCP_MSS))" >>"$temp" || return 1
     fi
-    chmod 600 "$temp" && mv -f -- "$temp" "$CONFIG_FILE" || return 1
+    chmod 600 "$temp" && { sync -- "$temp" 2>/dev/null || sync; } && mv -f -- "$temp" "$CONFIG_FILE" || return 1
+    config_snapshot
     if (( ! held )); then ca_unlock; fi
 }
