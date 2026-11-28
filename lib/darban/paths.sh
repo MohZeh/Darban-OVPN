@@ -176,6 +176,12 @@ NAMES_ALLOW=''
 # NAT rules read it from the file themselves (darban_mss), so the installer and a restore take it too.
 TCP_MSS=''
 CONFIG_ISSUES=()
+# The settings save_config writes, and each one's value as this process last read or wrote the file. A setting whose
+# value in memory differs from it is one this process changed; every other one is read again from the file under the
+# lock, since another session may have changed it meanwhile (config_reread).
+CONFIG_KEYS='DOWNLOAD_SSH_HOST DOWNLOAD_SSH_PORT DOWNLOAD_SSH_USER CLIENT_CERT_DAYS LINK_PORT LINK_HOURS UPDATE_CHECK BLOCK_COUNTRIES BLOCK_EXTRA COUNTRY_DIRECT DNS_SERVER DNS_UPSTREAM DNS_TLS DNS_FORCE DNS_DNSSEC NAME_LISTS NAMES_BLOCK NAMES_ALLOW TCP_MSS'
+declare -gA CONFIG_SEEN=()
+CONFIG_READ=0
 # Normalized serial of the certificate OpenVPN serves; never listed, exported or revoked.
 SERVER_SERIAL=''
 # Action subshell exit codes besides 0 (done), 1 (refused/failed, reason printed) and 130 (Ctrl+C).

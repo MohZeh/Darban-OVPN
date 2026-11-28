@@ -235,12 +235,13 @@ set_dns_upstream() {
         DNS_TLS=no
         warn "TLS cannot be checked with $DNS_UPSTREAM, so DNS over TLS turns off. The four DNS of the list have it."
     fi
+    # Before the question of whether DNS on this server is on: another session may have turned it on or off meanwhile.
+    ca_lock || return 1
     if [[ $DNS_SERVER != yes ]]; then
         save_config || { fail 'The setting could not be saved.'; return 1; }
         saved "upstream DNS $DNS_UPSTREAM" 'when DNS on this server is turned on'
         return 0
     fi
-    ca_lock || return 1
     if ! dns_settings_commit; then DNS_UPSTREAM=$old DNS_TLS=$old_tls; return 1; fi
     audit "DNS on this server asks $DNS_UPSTREAM"
     ok "Applied: this server asks $DNS_UPSTREAM. Nothing restarted but Unbound."
@@ -255,12 +256,13 @@ dns_toggle() {
         return 0
     fi
     printf -v "$name" '%s' "$new"
+    # Before the question of whether DNS on this server is on, as in set_dns_upstream.
+    ca_lock || return 1
     if [[ $DNS_SERVER != yes ]]; then
         save_config || { fail 'The setting could not be saved.'; return 1; }
         saved "$label $(on_off "$new")" 'when DNS on this server is turned on'
         return 0
     fi
-    ca_lock || return 1
     if ! dns_settings_commit; then printf -v "$name" '%s' "$old"; return 1; fi
     audit "DNS on this server: $label $(on_off "$new")"
     ok "Applied: $label $(on_off "$new"). Nothing restarted but Unbound."

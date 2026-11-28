@@ -61,6 +61,12 @@ if ! server_checks; then
     echo 'WARNING: this server has a problem; see: sudo darban status. The tool is still being updated.' >&2
 fi
 
+# The installed files are replaced under the lock every writer of the server takes, so the CRL renewal, a connection
+# event, the daily lists or a change in the menu waits instead of running a mix of two versions (M24-08). A restore
+# that stopped half way owns the CA and OpenVPN, and its journal refuses this lock to anyone else; the files of the
+# tool are neither, so they are replaced all the same, and the restore is finished just below, once this lock is
+# given back: darban restore --resume takes it itself.
+DARBAN_RESTORE_OWNER=1 darban_lock 60 || { echo 'INSTALL INCOMPLETE: another Darban operation holds the lock. Nothing was replaced. Run the same command again.' >&2; exit 1; }
 # Written last, so a run that stops half way is repaired by the next one, even with the same version.
 rm -f -- "$LIB/.installed"
 if [[ -e /usr/local/sbin/darban && -e $LIB/common.sh ]]; then
@@ -122,6 +128,7 @@ done
 # systemd names the unit of a mount after its path.
 install -o root -g root -m 644 systemd/darban-events.mount '/etc/systemd/system/run-darban\x2devents.mount'
 systemctl daemon-reload
+flock -u 9; exec 9>&-
 
 # A restore of the CA that stopped half way is finished before anything below touches OpenVPN or the CRL.
 if [[ -e $DARBAN_RESTORE_JOURNAL ]]; then

@@ -117,7 +117,14 @@ class Store:
             except OSError:
                 return None, None
             meta['downloads'] += 1
-            self._write(key, meta)
+            # darban removes a link only under the same lock, so the record cannot go while this writes it. A record
+            # that cannot be written all the same, on a full disk for one, refuses the download as gone: an error
+            # here would close the connection with no answer at all.
+            try:
+                self._write(key, meta)
+            except OSError as error:
+                print(f'link record not written, download refused: {meta["name"]}: {error.strerror or error}', flush=True)
+                return None, None
             return meta['name'], data
 
     def end_connected(self, connected):

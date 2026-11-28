@@ -7928,6 +7928,174 @@ test_t1_a_port_another_program_takes_rolls_back() {
     has 'and the other port is still OpenVPN' 'Listening on UDP 1194' "$out"
 }
 
+held_menu() {
+    # held_menu <out> <keys> <prompt>: the menu, with the real lock, given <keys>, then left waiting at <prompt>, as a
+    # person thinking would, while the test goes on. held_menu_finish <keys> answers it and waits for it to end. Its
+    # status lands in <out>.rc. <prompt> is text the screen shows just before its question: read -p shows the question
+    # itself only on a terminal.
+    rm -f "$E/menu.in"; mkfifo "$E/menu.in"
+    ( env PATH="$E/realflock:$PATH" bash "$E/manager.sh" <"$E/menu.in" >"$1" 2>&1; echo "$?" >"$1.rc" ) &
+    exec 5>"$E/menu.in"
+    printf "$2" >&5
+    wait_for "grep -qF -- '$3' '$1' 2>/dev/null"
+}
+# Written from a subshell: a menu that has already ended would end the runner itself with SIGPIPE.
+held_menu_finish() { ( printf "$1" >&5 ) 2>/dev/null; exec 5>&-; wait; }
+locked_menu() { printf "$1" | env PATH="$E/realflock:$PATH" bash "$E/manager.sh" 2>&1; }
+
+test_two_sessions_that_change_different_settings_keep_both() {
+    # G3 and M24-01, with the real lock: a session that asks a question while another one saves a setting writes only
+    # its own when it saves, onto the file read again under the lock, and the other one's change stays.
+    real_flock
+    held_menu "$E/first.out" '7\n3\n' 'Common values: 1, 6, 24'; rc_is 'the first session asks how long shares last' 0 "$?"
+    has 'meanwhile a second session saves another setting' 'Saved: new clients last 100 days' "$(locked_menu '7\n6\n7\n100\n0\n0\n0\n')"
+    held_menu_finish '6\n0\n0\n'
+    rc_is 'the first session ends well' 0 "$(cat "$E/first.out.rc")"
+    has 'and saves its answer' 'Saved: shares expire after 6 hours.' "$(cat "$E/first.out")"
+    grep -q '^LINK_HOURS=6$' "$E/cfg/config"; rc_is 'its setting is in the file' 0 "$?"
+    grep -q '^CLIENT_CERT_DAYS=100$' "$E/cfg/config"; rc_is 'and so is the one the second session saved meanwhile' 0 "$?"
+    # The other way round: a second session changes the setting the first one saved before it.
+    held_menu "$E/second.out" '7\n6\n7\n' 'How long a new client profile works.'; rc_is 'a session asks for the client lifetime' 0 "$?"
+    has 'meanwhile another one saves how long shares last' 'Saved: shares expire after 12 hours.' "$(locked_menu '7\n3\n12\n0\n0\n')"
+    held_menu_finish '200\n0\n0\n0\n'
+    rc_is 'that session ends well' 0 "$(cat "$E/second.out.rc")"
+    has 'and saves its answer' 'Saved: new clients last 200 days' "$(cat "$E/second.out")"
+    grep -q '^CLIENT_CERT_DAYS=200$' "$E/cfg/config"; rc_is 'its setting is in the file' 0 "$?"
+    grep -q '^LINK_HOURS=12$' "$E/cfg/config"; rc_is 'and the other change stays' 0 "$?"
+    [[ $(grep -c '^LINK_HOURS=' "$E/cfg/config") == 1 && $(grep -c '^CLIENT_CERT_DAYS=' "$E/cfg/config") == 1 ]]
+    rc_is 'each setting is in the file once' 0 "$?"
+}
+
+test_the_daily_lists_keep_a_change_made_during_their_download() {
+    # G3 and M24-01, with the real lock: the job of darban-geo.timer reads the settings, then downloads without the
+    # lock. An address blocked in the menu during the download stays blocked, in the settings and in NAT, once the job
+    # has loaded the new lists.
+    local nat=$E/cfg/nat.nft out
+    built_server
+    geo_source 600
+    has 'Iran is blocked first' 'Saved: blocked countries Iran.' "$(menu '7\n7\n1\n1\n2\n0\n0\n0\n')"
+    real_flock
+    # The download waits on a pipe until the test writes the list into it.
+    mv "$E/geo-src/text/ir.txt" "$E/ir.saved"
+    mkfifo "$E/geo-src/text/ir.txt"
+    ( env PATH="$E/realflock:$PATH" bash "$E/manager.sh" geo-update </dev/null >"$E/geo.out" 2>&1; echo "$?" >"$E/geo.out.rc" ) &
+    wait_for 'grep -q "Downloading the list of Iran" "$E/geo.out" 2>/dev/null'; rc_is 'the daily job is downloading' 0 "$?"
+    out=$(locked_menu '7\n7\n3\n1.2.3.4\n0\n0\n0\n')
+    has 'meanwhile the menu blocks an address, without waiting for the job' 'Blocked: 1.2.3.4/32' "$out"
+    timeout 20 sh -c 'cat "$1" > "$2"' _ "$E/ir.saved" "$E/geo-src/text/ir.txt"; rc_is 'the job reads the list' 0 "$?"
+    wait
+    rc_is 'the daily job ends well' 0 "$(cat "$E/geo.out.rc")"
+    has 'and loads the new list' 'The lists are up to date: Iran 601 ranges' "$(cat "$E/geo.out")"
+    grep -q '^BLOCK_EXTRA=1.2.3.4/32$' "$E/cfg/config"; rc_is 'the address the menu blocked is still saved' 0 "$?"
+    grep -q '^BLOCK_COUNTRIES=ir$' "$E/cfg/config"; rc_is 'and so is the country' 0 "$?"
+    grep -q '1\.2\.3\.4/32' "$nat"; rc_is 'NAT still refuses the address' 0 "$?"
+    grep -q '37\.1\.0\.0/24' "$nat"; rc_is 'and the ranges of Iran' 0 "$?"
+}
+
+claim_held() {
+    # claim_held <url>: a download of the link that stops half way through its claim, as a slow disk would: the
+    # profile is a pipe, written only once $E/go exists. Returns once the link service has it open, which it does
+    # holding the lock of the link files. The answer lands in $E/claim.code and $E/claim.data.
+    local token=${1##*/} key
+    key=$(printf '%s' "$token" | sha256sum | awk '{print $1}')
+    mv "$E/links/$key.ovpn" "$E/profile.saved"
+    mkfifo "$E/links/$key.ovpn"
+    rm -f "$E/go" "$E/opened" "$E/claim.code" "$E/claim.data"
+    ( : >"$E/opened"; while [[ ! -e $E/go ]]; do sleep 0.1; done; cat "$E/profile.saved" ) >"$E/links/$key.ovpn" &
+    ( web -o "$E/claim.data" -w '%{http_code}' "$1/file" >"$E/claim.code" ) &
+    wait_for '[[ -e $E/opened ]]' && return 0
+    # The service never opened the profile: the writer is let go, so the test goes on instead of waiting for ever.
+    : > "$E/go"; : <"$E/links/$key.ovpn"; wait
+    return 1
+}
+
+test_a_claim_and_a_cancel_or_revocation_of_its_link_take_turns() {
+    # G3 and CODE-03, with the real locks: a download that has begun to claim a link holds the link files, and a cancel
+    # in menu 6, or a revocation, waits for it; its record then goes with the link and is never written back.
+    local url kind keys
+    start_links_stub
+    real_flock
+    for kind in cancel revoke; do
+        url=$(new_link alice)
+        [[ -n $url ]]; rc_is "$kind: a link is made" 0 "$?"
+        claim_held "$url"; rc_is "$kind: a download claims it" 0 "$?"
+        if [[ $kind == cancel ]]; then keys='6\n1\n2\n0\n'; else keys='4\nalice\nalice\n0\n'; fi
+        # The status of the round before must not be taken for this one's.
+        rm -f "$E/change.out" "$E/change.out.rc"
+        ( locked_menu "$keys" >"$E/change.out"; echo "$?" >"$E/change.out.rc" ) &
+        sleep 1.5
+        if [[ -e $E/change.out.rc ]]; then
+            result 0 "$kind: it waits for the download (it ended with $(cat "$E/change.out.rc"))"
+            ls -la "$E/links" | sed 's/^/    | /'
+            scrub <"$E/change.out" | sed 's/^/    | /' | tail -30
+        else
+            result 1 "$kind: it waits for the download"
+        fi
+        ok_if "$kind: and has not removed the link yet" test -n "$(find "$E/links" -name '*.meta')"
+        : > "$E/go"
+        wait
+        rc_is "$kind: the download gets the profile" 200 "$(cat "$E/claim.code")"
+        cmp -s "$E/claim.data" "$E/profile.saved"; rc_is "$kind: whole" 0 "$?"
+        if [[ $kind == cancel ]]; then
+            has 'the cancel then goes on' 'cancelled' "$(cat "$E/change.out")"
+        else
+            has 'the revocation then goes on' 'alice is revoked' "$(cat "$E/change.out")"
+        fi
+        ok_if "$kind: no record of the link is written back" test -z "$(find "$E/links" -name '*.meta')"
+        ok_if "$kind: and no file of it is left" test -z "$(find "$E/links" -name '*.ovpn' -o -name '*.url' -o -name '*.tmp')"
+        [[ $(web -o /dev/null -w '%{http_code}' "$url") == 410 ]]; rc_is "$kind: the link is gone" 0 "$?"
+    done
+}
+
+test_a_claim_whose_record_cannot_be_written_is_refused() {
+    # CODE-03: a download whose record cannot be written gets an answer, the one of a link that is gone, instead of a
+    # connection closed without one, and the record stays as it was.
+    local dir=$E/claim key out
+    mkdir -p "$dir"
+    key=$(printf '%s' "$(printf 'b%.0s' {1..64})" | sha256sum | awk '{print $1}')
+    printf 'name=alice\nexpires=%s\ncreated=1\ndownloads=0\n' "$(( $(date -u +%s) + 3600 ))" > "$dir/$key.meta"
+    echo profile > "$dir/$key.ovpn"
+    # A folder where the record's temp file goes: it cannot be written.
+    mkdir "$dir/$key.tmp"
+    out=$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import linkd
+print(linkd.Store(sys.argv[2]).take("b" * 64))' "$REPO/lib" "$dir" 2>&1)
+    has 'the download is refused as gone' '(None, None)' "$out"
+    has 'and the journal says why' 'link record not written, download refused: alice' "$out"
+    grep -q '^downloads=0$' "$dir/$key.meta"; rc_is 'the record is unchanged' 0 "$?"
+}
+
+test_locks_nest_in_one_order_and_never_twice() {
+    # G3: the lock of the link files is taken inside the CA lock, never the other way round, and nothing run under it
+    # takes the CA lock: the link service takes only the lock of the link files, so the order is the same everywhere.
+    local fn body bad=''
+    while read -r fn; do
+        [[ $fn == rm ]] && continue
+        body=$(awk -v f="$fn" 'index($0, f "() {") == 1 {on=1} on {print} on && /^}/ {exit}' "$REPO"/lib/darban/*.sh "$REPO"/lib/darban/screens/*.sh)
+        [[ -n $body ]] || bad+=" $fn(not found)"
+        if grep -Eq 'ca_lock|darban_lock|events_lock|with_link_lock' <<<"$body"; then bad+=" $fn"; fi
+    done < <(grep -rhoE 'links_locked [a-z_]+' "$REPO/lib/darban" | awk '{print $2}' | sort -u)
+    [[ -z $bad ]]; rc_is "nothing run under the lock of the link files takes the CA lock${bad:+:$bad}" 0 "$?"
+    ! grep -Eq 'darban_lock|/run/darban\.lock' "$REPO/lib/linkd.py"; rc_is 'the link service takes only the lock of the link files' 0 "$?"
+    # ca_lock takes the lock once in a process; a second call while it is held changes nothing.
+    grep -q 'if (( ! CA_LOCKED )); then darban_lock' "$REPO/lib/darban/core.sh"; rc_is 'ca_lock takes the lock only when it is not held' 0 "$?"
+}
+
+test_install_replaces_the_files_under_the_lock() {
+    # M24-08: the installed files are replaced under the lock every writer takes, and the lock is given back before
+    # darban restore --resume, which takes it itself, so the two never wait for each other.
+    local file=$REPO/setup/install.sh lock first last unlock resume
+    lock=$(grep -n '^DARBAN_RESTORE_OWNER=1 darban_lock ' "$file" | head -n 1 | cut -d: -f1)
+    first=$(grep -n '^rm -f -- "\$LIB/.installed"$' "$file" | cut -d: -f1)
+    last=$(grep -n '^systemctl daemon-reload$' "$file" | head -n 1 | cut -d: -f1)
+    unlock=$(awk -v from="${last:-0}" 'NR > from && /^flock -u 9; exec 9>&-$/ {print NR; exit}' "$file")
+    resume=$(grep -n 'darban restore --resume' "$file" | grep -v '^[0-9]*: *#' | head -n 1 | cut -d: -f1)
+    [[ -n $lock && -n $first && -n $last && -n $unlock && -n $resume ]]; rc_is 'install.sh has each step' 0 "$?"
+    (( ${lock:-0} < ${first:-0} )); rc_is 'the lock comes before the first file is replaced' 0 "$?"
+    (( ${last:-0} < ${unlock:-0} && ${unlock:-0} < ${resume:-0} )); rc_is 'and is given back after the last, before the restore is resumed' 0 "$?"
+    [[ $(sed -n "${lock:-1},${unlock:-1}p" "$file" | grep -c 'darban_lock\|darban restore') == 1 ]]
+    rc_is 'nothing in between takes the lock again' 0 "$?"
+}
+
 # RUN_TESTS_EXTRA=<file>: more tests, for Lint's checks of this runner itself.
 # shellcheck source=/dev/null  # The file is named only at run time.
 if [[ -n ${RUN_TESTS_EXTRA:-} ]]; then source "$RUN_TESTS_EXTRA"; fi

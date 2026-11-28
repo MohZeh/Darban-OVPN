@@ -25,8 +25,9 @@ critical_end() {
 }
 ca_lock() {
     # Held only while something changes, never while waiting for an answer, so a person thinking does not
-    # hold up the daily CRL renewal. Whatever was checked before asking must be checked again after this.
-    if (( ! CA_LOCKED )); then darban_lock || return 1; CA_LOCKED=1; fi
+    # hold up the daily CRL renewal. Whatever was checked before asking must be checked again after this. The settings
+    # are: the file is read again here, with this process's own changes kept on top (config_reread).
+    if (( ! CA_LOCKED )); then darban_lock || return 1; CA_LOCKED=1; config_reread; fi
 }
 ca_unlock() {
     if (( CA_LOCKED )); then flock -u 9 2>/dev/null || true; exec 9>&-; CA_LOCKED=0; fi

@@ -115,9 +115,18 @@ blocked_commit() {
     # blocked_commit <countries> <own ranges> [no|yes|no-android]: the rules from these settings, then the settings
     # saved, then the routes for their sites outside the VPN. A save that fails takes the rules back, so the file and
     # the kernel never disagree. Without a country, nothing goes outside the VPN either.
-    local old_countries=$BLOCK_COUNTRIES old_extra=$BLOCK_EXTRA old_direct=$COUNTRY_DIRECT
+    # A value passed as this process holds it is not a change: it is taken as the file holds it under the lock, so a
+    # change another session made meanwhile stays (M24-01). The daily update passes both lists as it read them before
+    # its download.
+    local countries=$1 extra=$2 direct=${3:-} own_countries=1 own_extra=1 own_direct=1 old_countries old_extra old_direct
+    if [[ $countries == "$BLOCK_COUNTRIES" ]]; then own_countries=0; fi
+    if [[ $extra == "$BLOCK_EXTRA" ]]; then own_extra=0; fi
+    if [[ -z $direct || $direct == "$COUNTRY_DIRECT" ]]; then own_direct=0; fi
     ca_lock || return 1
-    BLOCK_COUNTRIES=$1 BLOCK_EXTRA=$2 COUNTRY_DIRECT=${3:-$COUNTRY_DIRECT}
+    old_countries=$BLOCK_COUNTRIES old_extra=$BLOCK_EXTRA old_direct=$COUNTRY_DIRECT
+    if (( own_countries )); then BLOCK_COUNTRIES=$countries; fi
+    if (( own_extra )); then BLOCK_EXTRA=$extra; fi
+    if (( own_direct )); then COUNTRY_DIRECT=$direct; fi
     if [[ -z $BLOCK_COUNTRIES ]]; then COUNTRY_DIRECT=no; fi
     if ! blocked_apply; then BLOCK_COUNTRIES=$old_countries BLOCK_EXTRA=$old_extra COUNTRY_DIRECT=$old_direct; return 1; fi
     if ! save_config; then
