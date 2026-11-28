@@ -1781,6 +1781,108 @@ test_dns_on_this_server() {
     rc_is 'clients keep their DNS' "$(printf 'push "dhcp-option DNS 1.1.1.1"\npush "dhcp-option DNS 1.0.0.1"')" "$(grep 'dhcp-option DNS' "$SERVER_CONF")"
 }
 
+test_dns_change_is_taken_back_when_a_step_fails() {
+    # M24-02: Unbound changed, then the rules or the save failed: Unbound, the rules and the settings go back together,
+    # and the message never says that nothing was changed.
+    local out conf=$E/unbound/darban.conf nat=$E/cfg/nat.nft
+    built_server
+    unbound_here
+    menu '7
+8
+1
+2
+0
+0
+0
+' >/dev/null
+    grep -q '^DNS_SERVER=yes$' "$E/cfg/config"; rc_is 'DNS on this server is on' 0 "$?"
+    cp "$conf" "$E/conf.before"
+    cp "$nat" "$E/nat.before"
+    out=$(DARBAN_TEST_FAIL=save_config menu '7
+8
+5
+2
+0
+0
+0
+')
+    has 'a setting that is not saved is said' 'The setting could not be saved, so Unbound and the rules were put back as they were.' "$out"
+    cmp -s "$conf" "$E/conf.before"; rc_is "Unbound's file is the one that ran" 0 "$?"
+    cmp -s "$nat" "$E/nat.before"; rc_is 'and so are the rules' 0 "$?"
+    if grep -q '^DNS_DNSSEC=no$' "$E/cfg/config"; then result 1 'the setting is not in the file'; else result 0 'the setting is not in the file'; fi
+    out=$(DARBAN_TEST_FAIL=dns_redirect menu '7
+8
+5
+2
+0
+0
+0
+')
+    has 'rules that do not load are said' 'The rules that send DNS here did not load, so Unbound and the rules were put back as they were.' "$out"
+    lacks 'and it is not said that nothing was changed' 'Nothing was changed' "$out"
+    cmp -s "$conf" "$E/conf.before"; rc_is "Unbound's file is the one that ran after it too" 0 "$?"
+    cmp -s "$nat" "$E/nat.before"; rc_is 'and the rules' 0 "$?"
+    ok_if 'the flag that sends DNS here stays' test -e "$E/cfg/dns-redirect"
+    # Turned on and not saved: it is off again, and clients ask the upstream DNS.
+    menu '7
+8
+1
+2
+0
+0
+0
+' >/dev/null
+    out=$(DARBAN_TEST_FAIL=save_config menu '7
+8
+1
+2
+0
+0
+0
+')
+    has 'a turn-on that is not saved is taken back' 'The setting could not be saved, so DNS on this server was turned off again.' "$out"
+    ok_if "Unbound's file is gone" test ! -e "$conf"
+    ok_if 'and the flag' test ! -e "$E/cfg/dns-redirect"
+    rc_is 'clients ask the upstream DNS' "$(printf 'push "dhcp-option DNS 1.1.1.1"
+push "dhcp-option DNS 1.0.0.1"')" "$(grep 'dhcp-option DNS' "$SERVER_CONF")"
+}
+
+test_restore_builds_dns_from_the_restored_settings() {
+    # M24-03: a restore with DNS on builds Unbound's file from the restored settings, though a file is already here,
+    # for another VPN network.
+    local out fp conf=$E/unbound/darban.conf
+    template_server
+    unbound_here
+    sed -i '/dhcp-option DNS/d' "$SERVER_CONF"
+    printf 'push "dhcp-option DNS 10.8.0.1"
+' >> "$SERVER_CONF"
+    printf 'DNS_SERVER=yes
+DNS_UPSTREAM=9.9.9.9
+' >> "$E/cfg/config"
+    backup_key_set
+    menu '1
+bob
+0
+' >/dev/null
+    (cd "$E" && opened_backup "$E/backup.tar")
+    fp=$(ca_fp)
+    mkdir -p "$E/unbound"
+    printf 'server:
+    interface: 10.50.0.1
+' > "$conf"
+    out=$(printf '2
+' | bash "$E/manager.sh" restore "$E/backup.tar" --ca-fingerprint "$fp" 2>&1); rc_is 'the restore succeeds' 0 "$?"
+    grep -qx '    interface: 10.8.0.1' "$conf"; rc_is "Unbound's file answers on the restored network" 0 "$?"
+    grep -qx '    forward-addr: 9.9.9.9' "$conf"; rc_is 'and asks the restored upstream DNS' 0 "$?"
+    lacks 'no fallback is needed' 'does not run it' "$out"
+    # Unbound that does not accept the file: the old fallback, with a warning, and the restore still succeeds.
+    unbound_here refuse
+    out=$(printf '2
+' | bash "$E/manager.sh" restore "$E/backup.tar" --ca-fingerprint "$fp" 2>&1); rc_is 'a restore where Unbound refuses succeeds too' 0 "$?"
+    has 'it warns' 'does not run it: clients ask' "$out"
+    rc_is 'clients are told the upstream DNS' 'push "dhcp-option DNS 9.9.9.9"' "$(grep 'dhcp-option DNS' "$SERVER_CONF")"
+}
+
 name_sources() {
     # The name lists where the tool downloads them: ads (with a keyword line DNS cannot use), the three of malware,
     # and Iran's list, whose names a stand-in DNS answers.
@@ -1867,6 +1969,22 @@ test_dns_blocks_names() {
     cmp -s "$zone" "$E/zone.before"; rc_is 'the zone that ran stays' 0 "$?"
     if grep -q 'new.example' "$E/cfg/config"; then result 0 'and the setting too'; else result 1 'and the setting too'; fi
     unbound_here
+
+    # A setting that cannot be saved puts the zone and Unbound's file back.
+    cp "$zone" "$E/zone.before"
+    cp "$conf" "$E/conf.before"
+    out=$(DARBAN_TEST_FAIL=save_config menu '7
+8
+7
+saved.example
+0
+0
+0
+')
+    has 'a name that is not saved says the previous ones were put back' 'The setting could not be saved, so the previous blocked names were put back.' "$out"
+    cmp -s "$zone" "$E/zone.before"; rc_is 'the zone is the one that ran' 0 "$?"
+    cmp -s "$conf" "$E/conf.before"; rc_is "and so is Unbound's file" 0 "$?"
+    if grep -q 'saved.example' "$E/cfg/config" "$zone"; then result 1 'the name is in neither the settings nor the zone'; else result 0 'the name is in neither the settings nor the zone'; fi
 
     # The update, from the menu and each day; the list abroad is made again only once a week.
     out=$(menu '7\n8\n9\n0\n0\n0\n')

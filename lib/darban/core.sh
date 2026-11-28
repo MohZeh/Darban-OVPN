@@ -23,6 +23,12 @@ critical_end() {
     if (( CRITICAL_DEPTH > 0 )); then CRITICAL_DEPTH=$((CRITICAL_DEPTH - 1)); fi
     if (( CRITICAL_DEPTH == 0 )); then trap 'exit 130' INT TERM HUP; fi
 }
+darban_failpoint() {
+    # For the tests only: DARBAN_TEST_FAIL=<step> makes that step fail once, as a full disk or a refused rule would.
+    [[ ${DARBAN_TEST_FAIL:-} == "$1" ]] || return 1
+    unset DARBAN_TEST_FAIL
+    return 0
+}
 ca_lock() {
     # Held only while something changes, never while waiting for an answer, so a person thinking does not
     # hold up the daily CRL renewal. Whatever was checked before asking must be checked again after this. The settings

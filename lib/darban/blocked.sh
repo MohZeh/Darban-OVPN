@@ -64,21 +64,22 @@ blocked_needs_full_tunnel() {
     return 1
 }
 blocked_apply() {
+    # BLOCKED_NOTE: a caller that has already changed something else sets it empty (local), so "Nothing was changed" is not said.
     # The list of blocked ranges from the settings in memory, then NAT from it, checked by nft and loaded in one
     # transaction. When anything fails, the rules that ran and both files stay as they were. Needs the lock.
     local nat=$CONFIG_DIR/nat.nft net iface cc lists=() block_new nat_new nat_old block_old had_block=0
     if [[ ! -f $nat ]]; then
-        fail 'NAT on this server was not set up by this tool, so it cannot block destinations. Nothing was changed.'
+        fail "NAT on this server was not set up by this tool, so it cannot block destinations.${BLOCKED_NOTE- Nothing was changed.}"
         return 1
     fi
     net=$(darban_conf_net)
     iface=$(darban_nat_iface "$nat" 2>/dev/null) || iface=''
     if ! valid_ipv4 "${net:-}" || [[ ! $iface =~ ^[A-Za-z0-9_.@-]+$ ]]; then
-        fail 'server.conf has no single /24 VPN network, or NAT names no outgoing interface. Nothing was changed.'
+        fail "server.conf has no single /24 VPN network, or NAT names no outgoing interface.${BLOCKED_NOTE- Nothing was changed.}"
         return 1
     fi
     for cc in $BLOCK_COUNTRIES; do
-        [[ -s $(country_list "$cc") ]] || { fail "The list of $(country_name "$cc") is not on this server. Nothing was changed."; return 1; }
+        [[ -s $(country_list "$cc") ]] || { fail "The list of $(country_name "$cc") is not on this server.${BLOCKED_NOTE- Nothing was changed.}"; return 1; }
         lists+=(--list "$(country_list "$cc")")
     done
     block_new=$(mktemp "$CONFIG_DIR/.blocked.XXXXXXXX") || return 1
@@ -91,11 +92,11 @@ blocked_apply() {
     darban_tmp_register "$block_old"
     # With no range left, geolist.py removes the file it was given.
     if ! python3 -I "$GEO_PY" merge --out "$block_new" "${lists[@]}" --extra "$BLOCK_EXTRA" >/dev/null; then
-        fail 'Could not write the list of blocked destinations. Nothing was changed.'
+        fail "Could not write the list of blocked destinations.${BLOCKED_NOTE- Nothing was changed.}"
         return 1
     fi
     DARBAN_BLOCKED=$block_new darban_nat_rules "$net" "$iface" >"$nat_new" && chmod 600 "$nat_new" || return 1
-    if ! nft -c -f "$nat_new" >/dev/null 2>&1; then fail 'nft refused the new rules. Nothing was changed.'; return 1; fi
+    if ! nft -c -f "$nat_new" >/dev/null 2>&1; then fail "nft refused the new rules.${BLOCKED_NOTE- Nothing was changed.}"; return 1; fi
     cp -a -- "$nat" "$nat_old" || return 1
     if [[ -f $DARBAN_BLOCKED ]]; then cp -a -- "$DARBAN_BLOCKED" "$block_old" && had_block=1 || return 1; fi
     critical_begin
@@ -106,7 +107,7 @@ blocked_apply() {
         if (( had_block )); then cp -a -- "$block_old" "$DARBAN_BLOCKED" || true; else rm -f -- "$DARBAN_BLOCKED"; fi
         nft -f "$nat" >/dev/null 2>&1 || urgent 'Could not load the previous NAT rules again. Check: nft list ruleset'
         critical_end
-        fail 'The new rules did not load. Nothing was changed.'
+        fail "The new rules did not load.${BLOCKED_NOTE- Nothing was changed.}"
         return 1
     fi
     critical_end
