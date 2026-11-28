@@ -146,19 +146,19 @@ ufw_dns_open() {
     record_added 'ufw_dns tun0 tagged'
 }
 dns_live_take() {
-    # dns_live_take <directory>: Unbound's file and the zone of blocked names as they are, for dns_live_back.
+    # dns_live_take <name prefix>: Unbound's file and the zone of blocked names as they are, for dns_live_back.
     local item
     for item in "$UNBOUND_CONF:conf" "$UNBOUND_RPZ:rpz"; do
-        rm -f -- "$1/${item##*:}"
-        if [[ -f ${item%:*} ]]; then cp -a -- "${item%:*}" "$1/${item##*:}" || return 1; fi
+        rm -f -- "$1.${item##*:}"
+        if [[ -f ${item%:*} ]]; then cp -a -- "${item%:*}" "$1.${item##*:}" || return 1; fi
     done
 }
 dns_live_back() {
-    # dns_live_back <directory>: what dns_live_take kept, put back, Unbound started again with it, and the redirect
+    # dns_live_back <name prefix>: what dns_live_take kept, put back, Unbound started again with it, and the redirect
     # written again from the settings in memory, which the caller has put back first. Each step is tried.
     local item
     for item in "$UNBOUND_CONF:conf" "$UNBOUND_RPZ:rpz"; do
-        if [[ -f $1/${item##*:} ]]; then cp -a -- "$1/${item##*:}" "${item%:*}" || true; else rm -f -- "${item%:*}"; fi
+        if [[ -f $1.${item##*:} ]]; then cp -a -- "$1.${item##*:}" "${item%:*}" || true; else rm -f -- "${item%:*}"; fi
     done
     systemctl restart unbound.service >/dev/null 2>&1 || true
     dns_redirect_apply || warn 'The rules that send DNS here could not be put back; see: sudo darban status'
@@ -168,8 +168,10 @@ dns_settings_commit() {
     # settings saved. When a step fails, the steps before it are taken back, so Unbound, the rules and the file
     # agree. The caller puts its own settings in memory back. Needs the lock.
     local old_force=$1 snap
-    snap=$(mktemp -d) || return 1
+    snap=$(mktemp "$CONFIG_DIR/.dns-snap.XXXXXXXX") || return 1
     darban_tmp_register "$snap"
+    darban_tmp_register "$snap.conf"
+    darban_tmp_register "$snap.rpz"
     dns_live_take "$snap" || return 1
     unbound_apply || { fail "DNS on this server was not changed: $DNS_WHY."; return 1; }
     if ! dns_redirect_apply; then
