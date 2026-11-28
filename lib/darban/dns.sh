@@ -126,12 +126,15 @@ dns_push_file() {
     for item in $1; do printf 'push "dhcp-option DNS %s"\n' "$item" >>"$CONF_TEMP" || return 1; done
 }
 dns_redirect_apply() {
-    # The flag that sends clients' DNS here, then NAT written again from it. Needs the lock.
+    # The flag that sends clients' DNS here, then NAT written again from it. Needs the lock. It always follows
+    # another change of DNS on this server, so a failure never says that nothing was changed.
+    local BLOCKED_NOTE=''
     if [[ $DNS_SERVER == yes && $DNS_FORCE == yes ]]; then
         : >"$DARBAN_DNS_REDIRECT" && chmod 600 "$DARBAN_DNS_REDIRECT" || return 1
     else
         rm -f -- "$DARBAN_DNS_REDIRECT"
     fi
+    if darban_failpoint dns_redirect; then fail "The new rules did not load.${BLOCKED_NOTE- Nothing was changed.}"; return 1; fi
     blocked_apply
 }
 ufw_dns_open() {
@@ -142,11 +145,62 @@ ufw_dns_open() {
     ufw allow in on tun0 to any port 53 comment Darban-OVPN >/dev/null 2>&1 || { warn 'ufw did not take the rule for DNS: ufw allow in on tun0 to any port 53'; return 0; }
     record_added 'ufw_dns tun0 tagged'
 }
+dns_live_take() {
+    # dns_live_take <name prefix>: Unbound's file and the zone of blocked names as they are, for dns_live_back.
+    local item
+    for item in "$UNBOUND_CONF:conf" "$UNBOUND_RPZ:rpz"; do
+        rm -f -- "$1.${item##*:}"
+        if [[ -f ${item%:*} ]]; then cp -a -- "${item%:*}" "$1.${item##*:}" || return 1; fi
+    done
+}
+dns_live_back() {
+    # dns_live_back <name prefix>: what dns_live_take kept, put back, Unbound started again with it, and the redirect
+    # written again from the settings in memory, which the caller has put back first. Each step is tried.
+    local item
+    for item in "$UNBOUND_CONF:conf" "$UNBOUND_RPZ:rpz"; do
+        if [[ -f $1.${item##*:} ]]; then cp -a -- "$1.${item##*:}" "${item%:*}" || true; else rm -f -- "${item%:*}"; fi
+    done
+    systemctl restart unbound.service >/dev/null 2>&1 || true
+    dns_redirect_apply || warn 'The rules that send DNS here could not be put back; see: sudo darban status'
+}
 dns_settings_commit() {
-    # Unbound and the redirect from the settings in memory, then the settings saved. Needs the lock.
+    # dns_settings_commit <DNS_FORCE as it was>: Unbound and the redirect from the settings in memory, then the
+    # settings saved. When a step fails, the steps before it are taken back, so Unbound, the rules and the file
+    # agree. The caller puts its own settings in memory back. Needs the lock.
+    local old_force=$1 snap
+    snap=$(mktemp "$CONFIG_DIR/.dns-snap.XXXXXXXX") || return 1
+    darban_tmp_register "$snap"
+    darban_tmp_register "$snap.conf"
+    darban_tmp_register "$snap.rpz"
+    dns_live_take "$snap" || return 1
     unbound_apply || { fail "DNS on this server was not changed: $DNS_WHY."; return 1; }
-    dns_redirect_apply || return 1
-    save_config || { fail 'The setting could not be saved.'; return 1; }
+    if ! dns_redirect_apply; then
+        DNS_FORCE=$old_force
+        dns_live_back "$snap"
+        fail 'The rules that send DNS here did not load, so Unbound and the rules were put back as they were.'
+        return 1
+    fi
+    if ! save_config; then
+        DNS_FORCE=$old_force
+        dns_live_back "$snap"
+        fail 'The setting could not be saved, so Unbound and the rules were put back as they were.'
+        return 1
+    fi
+}
+dns_unbound_stop() {
+    # The tool's files of Unbound gone. Unbound that the tool installed stops; one that was here before goes on
+    # without the tool's file.
+    rm -f -- "$UNBOUND_CONF" "$UNBOUND_DROPIN" "$UNBOUND_RPZ"
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    if grep -qx 'package unbound' "$CONFIG_DIR/.server-setup-started" 2>/dev/null || [[ -e $CONFIG_DIR/.unbound-installed ]]; then
+        systemctl disable --now unbound.service >/dev/null 2>&1 || true
+    else
+        systemctl restart unbound.service >/dev/null 2>&1 || true
+    fi
+}
+dns_clients_told() {
+    # dns_clients_told <addresses>: server.conf pushing these DNS servers, applied. Best effort, for taking a change back.
+    dns_push_file "$1" && conf_apply "DNS $1" "$CONF_TEMP" >/dev/null
 }
 set_dns_server() {
     local gateway installed=0 record_root=0
@@ -161,15 +215,19 @@ set_dns_server() {
         ca_lock || return 1
         DNS_SERVER=no
         dns_redirect_apply || warn 'The rules that send DNS here could not be taken away; see: sudo darban status'
-        save_config || { fail 'The setting could not be saved.'; return 1; }
-        rm -f -- "$UNBOUND_CONF" "$UNBOUND_DROPIN" "$UNBOUND_RPZ"
-        systemctl daemon-reload >/dev/null 2>&1 || true
-        # Unbound that the tool installed stops; one that was here before goes on without the tool's file.
-        if grep -qx 'package unbound' "$CONFIG_DIR/.server-setup-started" 2>/dev/null || [[ -e $CONFIG_DIR/.unbound-installed ]]; then
-            systemctl disable --now unbound.service >/dev/null 2>&1 || true
-        else
-            systemctl restart unbound.service >/dev/null 2>&1 || true
+        if ! save_config; then
+            # Unbound and its files are still here: only the rules and what clients are told go back.
+            DNS_SERVER=yes
+            gateway=$(dns_gateway) || gateway=''
+            dns_redirect_apply || warn 'The rules that send DNS here could not be put back; see: sudo darban status'
+            if [[ -n $gateway ]] && dns_clients_told "$gateway"; then
+                fail 'The setting could not be saved, so DNS on this server stays on.'
+            else
+                fail "The setting could not be saved, and clients could not be told to ask this server again: check $DARBAN_SERVER_CONF and sudo darban status."
+            fi
+            return 1
         fi
+        dns_unbound_stop
         audit 'DNS on this server turned off'
         ok "DNS on this server is off. Clients ask $(dns_upstream) again."
         return 0
@@ -215,7 +273,18 @@ set_dns_server() {
     fi
     ca_lock || return 1
     dns_redirect_apply || warn 'The rules that send DNS here did not load; see: sudo darban status'
-    save_config || { fail 'The setting could not be saved.'; return 1; }
+    if ! save_config; then
+        # Everything it turned on goes back: the rules, what clients are told, and Unbound.
+        DNS_SERVER=no
+        dns_redirect_apply || warn 'The rules that send DNS here could not be taken away; see: sudo darban status'
+        if dns_clients_told "$(dns_upstream)"; then
+            fail 'The setting could not be saved, so DNS on this server was turned off again.'
+        else
+            fail "The setting could not be saved, and clients could not be told $(dns_upstream) again: check $DARBAN_SERVER_CONF and sudo darban status."
+        fi
+        dns_unbound_stop
+        return 1
+    fi
     audit "DNS on this server turned on, upstream $(dns_upstream)"
     ok "DNS on this server is on: clients ask $gateway, which asks $(dns_upstream)."
 }
@@ -242,13 +311,13 @@ set_dns_upstream() {
         saved "upstream DNS $DNS_UPSTREAM" 'when DNS on this server is turned on'
         return 0
     fi
-    if ! dns_settings_commit; then DNS_UPSTREAM=$old DNS_TLS=$old_tls; return 1; fi
+    if ! dns_settings_commit "$DNS_FORCE"; then DNS_UPSTREAM=$old DNS_TLS=$old_tls; return 1; fi
     audit "DNS on this server asks $DNS_UPSTREAM"
     ok "Applied: this server asks $DNS_UPSTREAM. Nothing restarted but Unbound."
 }
 dns_toggle() {
     # dns_toggle <setting> <label>: one switch of DNS on this server, applied to Unbound at once when it is on.
-    local name=$1 label=$2 old new
+    local name=$1 label=$2 old new force_was
     old=${!name}
     if [[ $old == yes ]]; then new=no; else new=yes; fi
     if [[ $name == DNS_TLS && $new == yes ]] && ! dns_tls_possible "$(dns_upstream)"; then
@@ -263,7 +332,8 @@ dns_toggle() {
         saved "$label $(on_off "$new")" 'when DNS on this server is turned on'
         return 0
     fi
-    if ! dns_settings_commit; then printf -v "$name" '%s' "$old"; return 1; fi
+    if [[ $name == DNS_FORCE ]]; then force_was=$old; else force_was=$DNS_FORCE; fi
+    if ! dns_settings_commit "$force_was"; then printf -v "$name" '%s' "$old"; return 1; fi
     audit "DNS on this server: $label $(on_off "$new")"
     ok "Applied: $label $(on_off "$new"). Nothing restarted but Unbound."
 }
@@ -317,7 +387,18 @@ dns_restore_check() {
     valid_ipv4 "${net:-}" || return 0
     gateway=${net%.0}.1
     grep -qx "push \"dhcp-option DNS $gateway\"" "$DARBAN_SERVER_CONF" 2>/dev/null || return 0
-    if [[ -f $UNBOUND_CONF ]] && unbound_installed; then return 0; fi
+    if unbound_installed; then
+        # The restored settings are what Unbound's file and the zone of blocked names are built from: the file here
+        # may be for another VPN network, or for other settings. restore_nat writes the rules that send DNS here.
+        load_config
+        if [[ $DNS_SERVER == yes ]]; then
+            if names_in_use && ! names_zone_write; then warn "The blocked names are not used yet: $NAMES_WHY. Settings > DNS on this server > 9 makes them again."; fi
+            if unbound_apply; then return 0; fi
+            warn "Unbound could not be set up from the restored settings: $DNS_WHY."
+        elif [[ -f $UNBOUND_CONF ]]; then
+            return 0
+        fi
+    fi
     upstream=$(awk -F= '$1=="DNS_UPSTREAM" {v=$2} END {print v}' "$CONFIG_FILE" 2>/dev/null)
     valid_dns "${upstream:-$DEFAULT_CLIENT_DNS}" || upstream=$DEFAULT_CLIENT_DNS
     upstream=${upstream:-$DEFAULT_CLIENT_DNS}

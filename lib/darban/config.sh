@@ -386,6 +386,7 @@ save_config() {
     # Unknown lines are kept; only the settings this tool owns are rewritten. Each one this process did not change is
     # written as the file holds it now, read again under the lock, so a change another session made meanwhile stays.
     local temp held=$CA_LOCKED
+    if darban_failpoint save_config; then return 1; fi
     ca_lock || return 1
     # ca_lock read the file when it took the lock; a lock already held may be older than the last write under it.
     if (( held )); then config_reread; fi

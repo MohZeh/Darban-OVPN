@@ -96,7 +96,18 @@ names_commit() {
             return 1
         fi
     fi
-    save_config || { fail 'The setting could not be saved.'; return 1; }
+    if ! save_config; then
+        NAME_LISTS=$old_lists NAMES_BLOCK=$old_block NAMES_ALLOW=$old_allow
+        if [[ $DNS_SERVER == yes ]]; then
+            # The zone and Unbound go back with the settings, so the file and what answers agree.
+            if (( had_zone )); then cp -a -- "$zone_old" "$UNBOUND_RPZ" || true; else rm -f -- "$UNBOUND_RPZ"; fi
+            unbound_apply || warn "Unbound could not be started again with the previous blocked names: $DNS_WHY."
+            fail 'The setting could not be saved, so the previous blocked names were put back.'
+        else
+            fail 'The setting could not be saved.'
+        fi
+        return 1
+    fi
 }
 names_effect() {
     # How the change reaches clients: at once, or when DNS on this server is turned on.
