@@ -7931,7 +7931,8 @@ test_t1_a_port_another_program_takes_rolls_back() {
 held_menu() {
     # held_menu <out> <keys> <prompt>: the menu, with the real lock, given <keys>, then left waiting at <prompt>, as a
     # person thinking would, while the test goes on. held_menu_finish <keys> answers it and waits for it to end. Its
-    # status lands in <out>.rc.
+    # status lands in <out>.rc. <prompt> is text the screen shows just before its question: read -p shows the question
+    # itself only on a terminal.
     rm -f "$E/menu.in"; mkfifo "$E/menu.in"
     ( env PATH="$E/realflock:$PATH" bash "$E/manager.sh" <"$E/menu.in" >"$1" 2>&1; echo "$?" >"$1.rc" ) &
     exec 5>"$E/menu.in"
@@ -7946,7 +7947,7 @@ test_two_sessions_that_change_different_settings_keep_both() {
     # G3 and M24-01, with the real lock: a session that asks a question while another one saves a setting writes only
     # its own when it saves, onto the file read again under the lock, and the other one's change stays.
     real_flock
-    held_menu "$E/first.out" '7\n3\n' 'Hours, 1 to 72'; rc_is 'the first session asks how long shares last' 0 "$?"
+    held_menu "$E/first.out" '7\n3\n' 'Common values: 1, 6, 24'; rc_is 'the first session asks how long shares last' 0 "$?"
     has 'meanwhile a second session saves another setting' 'Saved: new clients last 100 days' "$(locked_menu '7\n6\n7\n100\n0\n0\n0\n')"
     held_menu_finish '6\n0\n0\n'
     rc_is 'the first session ends well' 0 "$(cat "$E/first.out.rc")"
@@ -7954,7 +7955,7 @@ test_two_sessions_that_change_different_settings_keep_both() {
     grep -q '^LINK_HOURS=6$' "$E/cfg/config"; rc_is 'its setting is in the file' 0 "$?"
     grep -q '^CLIENT_CERT_DAYS=100$' "$E/cfg/config"; rc_is 'and so is the one the second session saved meanwhile' 0 "$?"
     # The other way round: a second session changes the setting the first one saved before it.
-    held_menu "$E/second.out" '7\n6\n7\n' 'Days a new client certificate lasts'; rc_is 'a session asks for the client lifetime' 0 "$?"
+    held_menu "$E/second.out" '7\n6\n7\n' 'How long a new client profile works.'; rc_is 'a session asks for the client lifetime' 0 "$?"
     has 'meanwhile another one saves how long shares last' 'Saved: shares expire after 12 hours.' "$(locked_menu '7\n3\n12\n0\n0\n')"
     held_menu_finish '200\n0\n0\n0\n'
     rc_is 'that session ends well' 0 "$(cat "$E/second.out.rc")"
@@ -8021,7 +8022,13 @@ test_a_claim_and_a_cancel_or_revocation_of_its_link_take_turns() {
         if [[ $kind == cancel ]]; then keys='6\n1\n2\n0\n'; else keys='4\nalice\nalice\n0\n'; fi
         ( locked_menu "$keys" >"$E/change.out"; echo "$?" >"$E/change.out.rc" ) &
         sleep 1.5
-        ok_if "$kind: it waits for the download" test ! -e "$E/change.out.rc"
+        if [[ -e $E/change.out.rc ]]; then
+            result 0 "$kind: it waits for the download (it ended with $(cat "$E/change.out.rc"))"
+            ls -la "$E/links" | sed 's/^/    | /'
+            scrub <"$E/change.out" | sed 's/^/    | /' | tail -30
+        else
+            result 1 "$kind: it waits for the download"
+        fi
         ok_if "$kind: and has not removed the link yet" test -n "$(find "$E/links" -name '*.meta')"
         : > "$E/go"
         wait
