@@ -670,7 +670,8 @@ configure_server() {
 finish() {
     local allows
     say
-    ok "OpenVPN is running on $(listen_text)."
+    # UDP only reads as it always did.
+    if [[ -n $PORT && -z $TCP_PORT ]]; then ok "OpenVPN is running on UDP $PORT."; else ok "OpenVPN is running on $(listen_text)."; fi
     if (( UFW_ACTIVE && ! OPEN_UFW )); then
         allows=''
         if [[ -n $PORT ]]; then allows="ufw allow $PORT/udp"; fi
