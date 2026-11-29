@@ -6744,6 +6744,12 @@ elif case == 'badcrl':
 elif case == 'crl':
     data = open(extra, 'rb').read()
     result = [(m, data) if m.name == 'pki/crl.pem' else (m, d) for m, d in result]
+elif case == 'notsetting':
+    result = [(m, d + b'$(touch /tmp/darban-evil)\n') if m.name == 'darban/config' else (m, d) for m, d in result]
+elif case == 'notcert':
+    result = [(m, b'-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n') if m.name == 'pki/issued/alice.crt' else (m, d) for m, d in result]
+elif case == 'notrecord':
+    result.append(regular('clients/x', b'first_seen=1\n`reboot`\n'))
 if not keep:
     manifest['members'] = {m.name: {'sha256': hashlib.sha256(d).hexdigest(), 'size': len(d)} for m, d in result if m.isreg()}
 with tarfile.open(out, 'w', format=tarfile.PAX_FORMAT) as tar:
@@ -6831,6 +6837,91 @@ test_backups_follow_changes_of_the_ca() {
     ok_if 'a hook others could change does not run' test ! -e "$E/loose-ran"
     for i in $(seq 1 20); do [[ -s $E/pki-backups/.hooks-failed ]] && break; sleep 0.25; done
     has 'a hook that fails is named in Diagnostics' 'A backup hook failed: broken' "$(mgr status)"
+}
+
+test_backups_record_the_server_and_their_order() {
+    # G11: each manifest names this server by an ID made once, and a sequence number one more than the last.
+    local id
+    template_server
+    backup_key_set
+    ok_if 'no server ID before the first backup' test ! -e "$E/varlib/server-id"
+    menu '1\nbob\n0\n' >/dev/null
+    id=$(cat "$E/varlib/server-id" 2>/dev/null)
+    [[ $id =~ ^[0-9a-f]{32}$ ]]; rc_is 'the first backup makes the server ID' 0 "$?"
+    has 'it is readable by root only' 'mode 600' "mode $(stat -c %a "$E/varlib/server-id")"
+    [[ $(manifest_value server_id) == "$id" && $(manifest_value sequence) == 1 ]]; rc_is 'the manifest names it, with sequence 1' 0 "$?"
+    [[ $(manifest_value stores) == '{"credit": 0, "identity": 0}' ]]; rc_is 'and holds no identity directory or credit ledger yet' 0 "$?"
+    menu '1\ncarol\n0\n' >/dev/null
+    [[ $(cat "$E/varlib/server-id") == "$id" && $(manifest_value server_id) == "$id" ]]; rc_is 'the next backup keeps the ID' 0 "$?"
+    [[ $(manifest_value sequence) == 2 ]]; rc_is 'and has the next sequence' 0 "$?"
+    # H6: an ID that cannot be read is never replaced; no backup is made until it is fixed by hand.
+    printf 'damaged\n' >"$E/varlib/server-id"
+    has 'a damaged server ID fails the backup, and says why' 'does not hold a server ID' "$(menu '1\ndave\n0\n')"
+    [[ $(cat "$E/varlib/server-id") == damaged ]]; rc_is 'and it is left as it was' 0 "$?"
+}
+
+test_backups_are_pruned_by_sequence_when_the_clock_goes_back() {
+    # F-M09: with the clock set back, the backup just made has the oldest time of all. The newest 14 by sequence
+    # stay, with the one just made and the one "latest" names; the one of the lowest sequence goes.
+    local i first newest
+    template_server
+    backup_key_set
+    mkdir -p "$E/varlib/clients"
+    for i in $(seq 1 14); do printf 'first_seen=%s\n' "$i" > "$E/varlib/clients/zz$i"; mgr backup-auto daily >/dev/null; done
+    [[ $(backups) == 14 ]]; rc_is '14 backups to start with' 0 "$?"
+    first=$(grep -l '"sequence": 1,' "$E/pki-backups"/darban-pki-*.manifest.json)
+    first=${first##*/}
+    ok_if 'the first has sequence 1' test -n "$first"
+    # The time each was made is now a year ahead of the clock.
+    touch -d '+1 year' "$E/pki-backups"/darban-pki-*.tar.age
+    printf 'first_seen=15\n' > "$E/varlib/clients/zz15"
+    mgr backup-auto daily >/dev/null
+    newest=$(readlink "$E/pki-backups/latest.tar.age")
+    ok_if 'the backup just made is there' test -f "$E/pki-backups/$newest"
+    [[ $(grep -c '"sequence": 15,' "$E/pki-backups/${newest%.tar.age}.manifest.json") == 1 ]]; rc_is 'with sequence 15' 0 "$?"
+    [[ $(backups) == 14 ]]; rc_is '14 are kept' 0 "$?"
+    ok_if 'the one of the lowest sequence was pruned' test ! -e "$E/pki-backups/${first%.manifest.json}.tar.age"
+    ok_if 'with its manifest' test ! -e "$E/pki-backups/$first"
+}
+
+test_a_backup_of_the_python_version_restores() {
+    # G11: a backup made by lib/backup.py, the Python tool before darban-core backup, as kept in tests/fixtures, restores.
+    local out fp
+    template_server
+    menu '1\nbob\n0\n' >/dev/null
+    menu '1\ncarol\n0\n' >/dev/null
+    mkdir -p "$E/varlib/clients"
+    printf 'first_seen=1\nlast_seen=2\n' > "$E/varlib/clients/bob"
+    python3 "$HERE/fixtures/legacy-backup.py" pack --out "$E/python.tar" --inner "$E/python-inner.json" --pki "$PKI" --server "$E/server" \
+        --config "$E/cfg" --ledger "$E/varlib/clients" --host old-server --version 1.0.0 >/dev/null
+    rc_is 'the Python version makes a backup' 0 "$?"
+    lacks 'its manifest has no server ID' 'server_id' "$(cat "$E/python-inner.json")"
+    fp=$(ca_fp)
+    printf 'evil.example.com\n' > "$E/cfg/domain"
+    rm -f "$E/varlib/clients/bob"
+    out=$(printf '2\n' | bash "$E/manager.sh" restore "$E/python.tar" --ca-fingerprint "$fp" 2>&1); rc_is 'this version restores it' 0 "$?"
+    has 'it names the server of the backup' 'old-server' "$out"
+    has 'and its version' '1.0.0' "$out"
+    has 'it is done' 'Restored the backup of' "$out"
+    [[ $(cat "$E/cfg/domain") == vpn.example.com ]]; rc_is 'the settings of the backup are back' 0 "$?"
+    ok_if 'and the record of a client' test -s "$E/varlib/clients/bob"
+}
+
+test_a_restore_refuses_a_member_that_is_not_data() {
+    # G11: every member is read as data of its kind: a setting that is a command, a certificate that is not one, a
+    # record that is not one. Each refuses the whole archive before anything changes.
+    local fp kind out snapshot
+    backed_up_server
+    fp=$(ca_fp)
+    snapshot=$(cat "$PKI/index.txt" "$SERVER_CONF" "$E/cfg/config")
+    for kind in notsetting:'darban/config is not valid data' notcert:'pki/issued/alice.crt is not valid data' \
+        notrecord:'is not valid data' extra:'not one a backup holds'; do
+        craft "$E/backup.tar" "$E/bad.tar" "${kind%%:*}"
+        out=$(printf '2\n' | bash "$E/manager.sh" restore "$E/bad.tar" --ca-fingerprint "$fp" 2>&1); rc_is "${kind%%:*}: refused" 1 "$?"
+        has "${kind%%:*}: with why" "${kind#*:}" "$out"
+        has "${kind%%:*}: and that nothing changed" 'Nothing on this server was changed.' "$out"
+        [[ $(cat "$PKI/index.txt" "$SERVER_CONF" "$E/cfg/config") == "$snapshot" && ! -e $E/varlib/restore.journal ]]; rc_is "${kind%%:*}: nothing changed" 0 "$?"
+    done
 }
 
 fake_addresses() {
@@ -8326,7 +8417,7 @@ test_t1_rollback_when_a_listener_does_not_come() {
 test_t1_restore_accepts_the_three_forms() {
     local out conf=$E/backup-conf rc
     template_server
-    restored() { python3 "$E/lib/backup.py" conf --conf "$conf" --server-dir "$E/server" 2>&1; }
+    restored() { "$E/lib/darban-core" backup conf --conf "$conf" --server-dir "$E/server" 2>&1; }
     cp "$SERVER_CONF" "$conf"
     out=$(restored)
     [[ $out == "$(cat "$SERVER_CONF")" ]]; rc_is 'a UDP server is written back byte for byte' 0 "$?"

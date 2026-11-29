@@ -2,7 +2,7 @@
 # Backups of the CA, for bin/darban, which sources it after lib/darban/paths.sh.
 
 # ---------- backup and restore of the CA ----------
-# A backup is one tar of a closed list of files (lib/backup.py), encrypted with age for the owner's public key: this
+# A backup is one tar of a closed list of files (darban-core backup), encrypted with age for the owner's public key: this
 # server can make one at any time and can never read one back. Beside it, a manifest says what it holds, readable
 # without the key. Only the owner's computer opens it; "darban restore" then takes the opened tar.
 valid_age_key() { [[ $1 =~ ^age1[0-9a-z]{58}$ ]]; }
@@ -42,13 +42,7 @@ backup_latest_value() {
     # neither does one whose archive no longer has the bytes it recorded, after a fault of the disk or a change by
     # hand. That is not proof the archive opens, which needs the private key, only that it is the one made.
     [[ -f $PKI_BACKUP_DIR/$archive && -f $manifest ]] || return 1
-    python3 -I -c 'import hashlib, json, sys
-manifest = json.load(open(sys.argv[1]))
-with open(sys.argv[2], "rb") as handle:
-    if manifest.get("archive_sha256") != hashlib.sha256(handle.read()).hexdigest():
-        sys.exit(1)
-value = manifest.get(sys.argv[3], "")
-print(value if isinstance(value, (str, int)) else "")' "$manifest" "$PKI_BACKUP_DIR/$archive" "$1" 2>/dev/null
+    "$DARBAN_CORE" backup value --manifest "$manifest" --archive "$PKI_BACKUP_DIR/$archive" --field "$1" 2>/dev/null
 }
 backup_make() {
     # backup_make <auto|now> <reason>: one backup, locked with the backup key, under the CA lock the caller holds, so
@@ -82,8 +76,10 @@ backup_pack() {
     command -v age >/dev/null || { BACKUP_WHY='age is not installed'; return 1; }
     { install -d -o root -g root -m 700 "$PKI_BACKUP_DIR" 2>/dev/null || install -d -m 700 "$PKI_BACKUP_DIR"; } && chmod 700 "$PKI_BACKUP_DIR" || { BACKUP_WHY="$PKI_BACKUP_DIR cannot be made"; return 1; }
     dir=$(mktemp -d "$PKI_BACKUP_DIR/.new.XXXXXXXX") || { BACKUP_WHY='no room for a new backup'; return 1; }
-    if ! facts=$(python3 -I "$BACKUP_PY" pack --out "$dir/archive.tar" --inner "$dir/inner.json" --pki "$DARBAN_PKI" \
-        --server "$DARBAN_SERVER_DIR" --config "$CONFIG_DIR" --ledger "$LEDGER_DIR" --host "$(backup_host)" --version "$DARBAN_VERSION" 2>&1); then
+    # The manifests of the backups here give the next sequence number, by which the newest are kept.
+    if ! facts=$("$DARBAN_CORE" backup pack --out "$dir/archive.tar" --inner "$dir/inner.json" --pki "$DARBAN_PKI" \
+        --server "$DARBAN_SERVER_DIR" --config "$CONFIG_DIR" --ledger "$LEDGER_DIR" --host "$(backup_host)" --version "$DARBAN_VERSION" \
+        --server-id "$SERVER_ID_FILE" --backups "$PKI_BACKUP_DIR" 2>&1); then
         rm -rf -- "$dir"; BACKUP_WHY=${facts##*REFUSED: }; return 1
     fi
     content=$(sed -n 's/^content=//p' <<<"$facts")
@@ -101,7 +97,7 @@ backup_place() {
     while [[ -e $PKI_BACKUP_DIR/$name.tar.age ]]; do name=darban-pki-$(backup_host)-$stamp-$RANDOM; done
     if ! mv -- "$tmp/archive.tar.age" "$PKI_BACKUP_DIR/$name.tar.age"; then rm -rf -- "$tmp"; BACKUP_WHY='the archive could not be put in place'; return 1; fi
     sync -- "$PKI_BACKUP_DIR" 2>/dev/null || true
-    if ! python3 -I "$BACKUP_PY" outer --inner "$tmp/inner.json" --archive "$PKI_BACKUP_DIR/$name.tar.age" --encryption "$encryption" >"$tmp/manifest.json" \
+    if ! "$DARBAN_CORE" backup outer --inner "$tmp/inner.json" --archive "$PKI_BACKUP_DIR/$name.tar.age" --encryption "$encryption" >"$tmp/manifest.json" \
         || ! chmod 600 "$tmp/manifest.json" || ! mv -- "$tmp/manifest.json" "$PKI_BACKUP_DIR/$name.manifest.json"; then
         rm -rf -- "$tmp"; BACKUP_WHY='its manifest could not be written'; return 1
     fi
@@ -110,20 +106,15 @@ backup_place() {
     for link in tar.age manifest.json; do
         ln -sfn -- "$name.$link" "$PKI_BACKUP_DIR/.latest.$link" && mv -T -f -- "$PKI_BACKUP_DIR/.latest.$link" "$PKI_BACKUP_DIR/latest.$link"
     done
-    backup_prune
+    backup_prune "$name.tar.age"
     BACKUP_MADE=$PKI_BACKUP_DIR/$name.tar.age
     audit "CA backup made: $name.tar.age ($reason)"
 }
 backup_prune() {
-    # Only after a new backup worked: the newest PKI_BACKUPS_KEPT stay, and always the one "latest" names.
-    local latest file
-    local -a all=()
-    latest=$(readlink "$PKI_BACKUP_DIR/latest.tar.age" 2>/dev/null) || latest=''
-    mapfile -t all < <(find "$PKI_BACKUP_DIR" -maxdepth 1 -type f -name 'darban-pki-*.tar.age' -printf '%T@ %f\n' 2>/dev/null | sort -rn | cut -d' ' -f2-)
-    for file in "${all[@]:PKI_BACKUPS_KEPT}"; do
-        [[ $file != "$latest" ]] || continue
-        rm -f -- "$PKI_BACKUP_DIR/$file" "$PKI_BACKUP_DIR/${file%.tar.age}.manifest.json"
-    done
+    # backup_prune <the archive just made>: only after a new backup worked. The newest PKI_BACKUPS_KEPT stay, by the
+    # sequence number of their manifests, so a clock set back never makes the newest look the oldest (F-M09); and
+    # always the one just made and the one "latest" names. A prune that fails never fails the backup.
+    "$DARBAN_CORE" backup prune --dir "$PKI_BACKUP_DIR" --keep "$PKI_BACKUPS_KEPT" --made "$1" >/dev/null 2>&1 || true
 }
 backup_hooks_run() {
     # backup_hooks_run <archive> <manifest>: each program in backup-hooks/ gets the two paths and nothing else: no

@@ -8,6 +8,7 @@
 //	darban-core json < RECORDS
 //	darban-core geo fetch|merge|entry|routes|names|abroad|name|rpz [options]
 //	darban-core linkd --dir DIR --cert FILE --key FILE --host HOST --port N [options]
+//	darban-core backup pack|outer|check|conf|value|prune [options]
 package main
 
 import (
@@ -21,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MohZeh/Darban-OVPN/internal/backup"
 	"github.com/MohZeh/Darban-OVPN/internal/buildinfo"
 	"github.com/MohZeh/Darban-OVPN/internal/caindex"
 	"github.com/MohZeh/Darban-OVPN/internal/geo"
@@ -35,6 +37,7 @@ const usage = `Usage:
   darban-core json < RECORDS
   darban-core geo COMMAND [options]
   darban-core linkd [options]
+  darban-core backup COMMAND [options]
 
 Views of the CA database (index.txt), its certificates and the CRL, as records for the manager:
   list     the rows of "darban list", and why a valid certificate cannot be revoked here
@@ -62,7 +65,7 @@ Options:
 
 json turns the records of an action (lib/darban/core.sh, record) on standard input into a JSON array, one object a
 record. A record of a kind it does not know, or with the wrong number of fields, fails it, and nothing is written.
-` + geo.Usage + linkd.Usage
+` + geo.Usage + linkd.Usage + backup.Usage
 
 // stdin is where --online - and json read.
 var stdin io.Reader = os.Stdin
@@ -100,6 +103,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return geo.Run(args[1:], stdout, stderr)
 	case "linkd":
 		return linkd.Run(args[1:], stdout, stderr)
+	case "backup":
+		return backup.Run(args[1:], stdout, stderr)
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usage)
 		return 0

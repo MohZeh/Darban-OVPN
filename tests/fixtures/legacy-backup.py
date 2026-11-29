@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Darban OVPN backup archives of the CA: what goes in, how it is checked before anything is restored, and how
+"""A fixture tool of the tests, never installed: lib/backup.py as v1.0 and v1.1 before darban-core backup had it, so
+the tests make a backup the way that version did and check that this version restores it. Keep it as it is.
+
+Darban OVPN backup archives of the CA: what goes in, how it is checked before anything is restored, and how
 server.conf is written again from the template of this tool's setup.
 
   backup.py pack --out <tar> --inner <json> --pki <dir> --server <dir> --config <dir> --ledger <dir>

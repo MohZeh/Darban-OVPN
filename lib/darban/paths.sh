@@ -25,7 +25,9 @@ BACKUP_HOOK_SECONDS=120
 RESTORE_WARN=/var/lib/darban/restore-unverified
 # The records of a restored server's clients that the backup did not have. Reported, never deleted.
 RESTORE_EXTRAS=/var/lib/darban/restore-extras
-BACKUP_PY=$DARBAN_LIB/backup.py
+# The ID of this server, 32 hexadecimal digits, which each backup's manifest records. darban-core backup pack makes
+# it once, the first time a backup is made, and never replaces it.
+SERVER_ID_FILE=/var/lib/darban/server-id
 # The lists of Settings > Blocked destinations: the ranges of each country, and of Iranian CDNs, made each day from
 # public GeoIP data. A folder; darban-core geo adds the names of the files.
 GEO_SOURCE=https://raw.githubusercontent.com/Chocolate4U/Iran-v2ray-rules/release/

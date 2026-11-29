@@ -564,7 +564,7 @@ scr_restore_from() {
     install -d -m 700 "${DARBAN_RESTORE_JOURNAL%/*}" || return 1
     stage=$(mktemp -d "${DARBAN_RESTORE_JOURNAL%/*}/.restore-stage.XXXXXXXX") || return 1
     mkdir -m 700 "$stage/files" || return 1
-    facts=$(python3 -I "$BACKUP_PY" check --archive "$file" --stage "$stage/files" 2>&1) || { restore_refuse "${facts##*REFUSED: }"; return 1; }
+    facts=$("$DARBAN_CORE" backup check --archive "$file" --stage "$stage/files" 2>&1) || { restore_refuse "${facts##*REFUSED: }"; return 1; }
     got=$(sed -n 's/^ca_fingerprint=//p' <<<"$facts")
     created=$(sed -n 's/^created=//p' <<<"$facts"); host=$(sed -n 's/^host=//p' <<<"$facts"); version=$(sed -n 's/^version=//p' <<<"$facts")
     valid=$(sed -n 's/^valid=//p' <<<"$facts"); revoked=$(sed -n 's/^revoked=//p' <<<"$facts")
@@ -597,7 +597,7 @@ scr_restore_from() {
         fi
     fi
     # The archive as a whole first: a server.conf with a line this tool does not restore refuses it.
-    if ! python3 -I "$BACKUP_PY" conf --conf "$files/server/server.conf" --server-dir "$DARBAN_SERVER_DIR" >"$stage/server.conf" 2>"$stage/conf.notes"; then
+    if ! "$DARBAN_CORE" backup conf --conf "$files/server/server.conf" --server-dir "$DARBAN_SERVER_DIR" >"$stage/server.conf" 2>"$stage/conf.notes"; then
         restore_refuse "$(sed -n 's/^REFUSED: //p' "$stage/conf.notes")"; return 1
     fi
     # C.16.1: on this CA, a backup that does not know a certificate issued, or a revocation made, after it is never
