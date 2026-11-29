@@ -538,7 +538,7 @@ act_shares_list() {
         path=$(profile_path "$cn") || continue
         if share_record_read "$path"; then
             label=$(kept_read_label "$cn")
-            case $label in 'file read') label=read ;; 'not read yet') label=unread ;; *) label='' ;; esac
+            case $label in 'file read') label='read' ;; 'not read yet') label='unread' ;; *) label='' ;; esac
             record file "$cn" "$path" "$SR_EXPIRES" "$label"
         else
             record file "$cn" "$path" '' ''
