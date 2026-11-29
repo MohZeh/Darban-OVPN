@@ -180,7 +180,7 @@ engine_profile_name() {
 engine_profile_check() {
     # engine_profile_check <name> <endpoints> <ciphers> [share]: every value of the profile is one it may hold.
     # Otherwise it says which one is not, and fails.
-    local name=$1 endpoints=$2 ciphers=$3 share=${4:-} what=''
+    local name=$1 endpoints=$2 ciphers=$3 share=${4:-} what='' line host port proto
     engine_profile_name "$name" || return 1
     if [[ ${endpoints//$'\n'/} == *[[:cntrl:]]* ]]; then what='server address'
     elif [[ $ciphers == *[[:cntrl:]]* ]]; then what='cipher list'
@@ -191,7 +191,13 @@ engine_profile_check() {
     fi
     [[ $ciphers =~ ^[A-Za-z0-9_:-]+$ ]] || { warn 'The profile was not written: the cipher list is malformed.'; return 1; }
     [[ -z $share || $share =~ ^[0-9a-f]{16}$ ]] || { warn 'The profile was not written: the share identity is malformed.'; return 1; }
-    profile_transport "$endpoints" >/dev/null || { warn 'The profile was not written: an endpoint of the server is malformed.'; return 1; }
+    [[ -n $endpoints ]] || { warn 'The profile was not written: the server has no endpoint.'; return 1; }
+    while IFS= read -r line; do
+        read -r host port proto <<<"$line"
+        if [[ ! $line =~ $ENDPOINT_RE ]] || ! valid_endpoint "$host" || (( 10#$port < 1 || 10#$port > 65535 )); then
+            warn 'The profile was not written: an endpoint of the server is malformed.'; return 1
+        fi
+    done <<<"$endpoints"
 }
 engine_profile_write() {
     # engine_profile_write <file> <name> <endpoints> <ciphers> [share]: the profile of <name> in <file>, a new file
@@ -274,9 +280,9 @@ profile_allowed() {
     # profile_allowed <file>: every line is one this tool writes. Outside the blocks: an empty line, a comment, or a
     # directive of PROFILE_DIRECTIVES, setenv only for FRIENDLY_NAME and UV_DARBAN_SHARE. Inside them: PEM, base64
     # or hex lines, and comments. No control character but the line breaks.
-    if LC_ALL=C grep -qa $'[\x01-\x09\x0b-\x1f\x7f]' "$1"; then return 1; fi
     LC_ALL=C awk -v allowed="$PROFILE_DIRECTIVES" '
         BEGIN { n = split(allowed, list, " "); for (i = 1; i <= n; i++) ok[list[i]] = 1 }
+        /[\001-\011\013-\037\177]/ { bad = 1; exit }
         block != "" {
             if ($0 == "</" block ">") { block = ""; next }
             if ($0 ~ /^[A-Za-z0-9+\/=]*$/ || $0 ~ /^-----(BEGIN|END) [A-Za-z0-9 ]+-----$/ || $0 ~ /^#[ -~]*$/) next

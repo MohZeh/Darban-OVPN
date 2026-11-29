@@ -229,9 +229,11 @@ endpoint_list() {
 server_endpoints() {
     # server_endpoints <host>: where a new profile points, one "HOST PORT udp|tcp" a line, in the order a client
     # tries them. The only place the remotes of a profile come from: the endpoint list.
-    local rows
+    local rows order kind address port proto
     rows=$(endpoint_list "$1") || return 1
-    awk '{print $3, $4, $5}' <<<"$rows"
+    while read -r order kind address port proto; do
+        printf '%s %s %s\n' "$address" "$port" "$proto"
+    done <<<"$rows"
 }
 endpoints_record() {
     # endpoints_record <endpoints>: the "remote" field of a share record, "remote HOST PORT udp|tcp" joined by ";".

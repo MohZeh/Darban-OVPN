@@ -863,7 +863,7 @@ STUB
     cat > "$E/bin/openvpn" <<'STUB'
 #!/usr/bin/env bash
 if [[ $1 == --version ]]; then echo "OpenVPN ${FAKE_OPENVPN_VERSION:-2.7.8} x86_64-pc-linux-gnu"; exit 0; fi
-if [[ $1 == --genkey ]]; then echo 'tls-crypt key' > "$3"; exit 0; fi
+if [[ $1 == --genkey ]]; then printf '#\n# 2048 bit OpenVPN static key\n#\n-----BEGIN OpenVPN Static key V1-----\n%s\n-----END OpenVPN Static key V1-----\n' 0123456789abcdef0123456789abcdef > "$3"; exit 0; fi
 STUB
     cat > "$E/bin/curl" <<'STUB'
 #!/usr/bin/env bash
@@ -8342,50 +8342,50 @@ test_g4_profiles_are_as_before() {
 test_g4_profile_refuses_control_characters() {
     local value before out rc forged=$E/clients/forged.ovpn good=$'vpn.example.com 1194 udp' ciphers=AES-256-GCM
     with_listeners 'port 1194' 'proto udp4'
-    menu '1\nalice\n0\n' >/dev/null
-    before=$(cksum <"$E/clients/alice.ovpn")
+    menu '1\ng4user\n0\n' >/dev/null
+    before=$(cksum <"$E/clients/g4user.ovpn")
     # A client or profile name with a line break, a carriage return or another control character: nothing is written.
-    for value in $'x\nup /bin/sh' $'x\r\nscript-security 2' $'x\x01up' $'alice\nup /bin/sh'; do
+    for value in $'x\nup /bin/sh' $'x\r\nscript-security 2' $'x\x01up' $'g4user\nup /bin/sh'; do
         out=$(in_manager write_profile "$value" yes); rc=$?
         rc_is "the name $(printf '%q' "$value") is refused" 1 "$rc"
         has 'and says why' 'The profile was not written' "$out"
     done
     [[ -z $(find "$E/clients" -maxdepth 1 \( -name 'x*' -o -name '.profile.*' \) -print) ]]
     rc_is 'no profile and no temporary file was left' 0 "$?"
-    [[ $(cksum <"$E/clients/alice.ovpn") == "$before" ]]; rc_is "alice's profile is as it was" 0 "$?"
+    [[ $(cksum <"$E/clients/g4user.ovpn") == "$before" ]]; rc_is "g4user's profile is as it was" 0 "$?"
     out=$(in_manager write_profile 'مریم' yes)
     rc_is 'a Persian name never reaches a directive' 1 "$?"
     has 'it is not a client name' 'is not a client name' "$out"
     # Every other value that reaches the file: the endpoints, the ciphers and the share.
     for value in $'vpn.example.com 1194 udp\nup /bin/sh' $'vpn.example.com 1194 udp\r\nscript-security 2' $'vpn.example.com\x0b 1194 udp'; do
-        in_manager engine_profile_write "$forged" alice "$value" "$ciphers" >/dev/null; rc=$?
+        in_manager engine_profile_write "$forged" g4user "$value" "$ciphers" >/dev/null; rc=$?
         rc_is "the endpoint $(printf '%q' "$value") is refused" 1 "$rc"
     done
     for value in $'AES-256-GCM\nup /bin/sh' $'AES-256-GCM\r\nscript-security 2' $'AES-256-GCM\x1b'; do
-        in_manager engine_profile_write "$forged" alice "$good" "$value" >/dev/null; rc=$?
+        in_manager engine_profile_write "$forged" g4user "$good" "$value" >/dev/null; rc=$?
         rc_is "the cipher list $(printf '%q' "$value") is refused" 1 "$rc"
     done
     for value in $'0123456789abcdef\nup /bin/sh' $'0123456789abcdef\r\nscript-security 2' $'0123456789abcde\x7f'; do
-        in_manager engine_profile_write "$forged" alice "$good" "$ciphers" "$value" >/dev/null; rc=$?
+        in_manager engine_profile_write "$forged" g4user "$good" "$ciphers" "$value" >/dev/null; rc=$?
         rc_is "the share $(printf '%q' "$value") is refused" 1 "$rc"
     done
     [[ ! -e $forged ]]; rc_is 'and no file was written for any of them' 0 "$?"
     # The address of the server, and a stored endpoint list.
     printf 'vpn.example.com\r\nup /bin/sh\n' >"$E/cfg/domain"
-    in_manager write_profile alice yes >/dev/null; rc_is 'an address with a carriage return is refused' 1 "$?"
+    in_manager write_profile g4user yes >/dev/null; rc_is 'an address with a carriage return is refused' 1 "$?"
     echo vpn.example.com >"$E/cfg/domain"
     printf '1 direct vpn.example.com 1194 udp\r\n' >"$E/cfg/endpoints"
-    in_manager write_profile alice yes >/dev/null; rc_is 'an endpoint row with a carriage return is refused' 1 "$?"
+    in_manager write_profile g4user yes >/dev/null; rc_is 'an endpoint row with a carriage return is refused' 1 "$?"
     rm -f -- "$E/cfg/endpoints"
-    [[ $(cksum <"$E/clients/alice.ovpn") == "$before" ]]; rc_is "alice's profile is still as it was" 0 "$?"
+    [[ $(cksum <"$E/clients/g4user.ovpn") == "$before" ]]; rc_is "g4user's profile is still as it was" 0 "$?"
     [[ -z $(find "$E/clients" -maxdepth 1 -name '.profile.*' -print) ]]; rc_is 'no temporary file was left' 0 "$?"
     # The finished file holds allowed directives only.
-    in_manager profile_allowed "$E/clients/alice.ovpn" >/dev/null; rc_is 'a profile of the tool has allowed lines only' 0 "$?"
-    sed '/^verb 3$/a up /bin/sh' "$E/clients/alice.ovpn" >"$E/forged.ovpn"
+    in_manager profile_allowed "$E/clients/g4user.ovpn" >/dev/null; rc_is 'a profile of the tool has allowed lines only' 0 "$?"
+    sed '/^verb 3$/a up /bin/sh' "$E/clients/g4user.ovpn" >"$E/forged.ovpn"
     in_manager profile_allowed "$E/forged.ovpn" >/dev/null; rc_is 'an up directive is not allowed' 1 "$?"
-    { cat -- "$E/clients/alice.ovpn"; printf 'verb 3\r\n'; } >"$E/forged.ovpn"
+    { cat -- "$E/clients/g4user.ovpn"; printf 'verb 3\r\n'; } >"$E/forged.ovpn"
     in_manager profile_allowed "$E/forged.ovpn" >/dev/null; rc_is 'nor a carriage return' 1 "$?"
-    sed '/^<\/ca>$/i script-security 2' "$E/clients/alice.ovpn" >"$E/forged.ovpn"
+    sed '/^<\/ca>$/i script-security 2' "$E/clients/g4user.ovpn" >"$E/forged.ovpn"
     in_manager profile_allowed "$E/forged.ovpn" >/dev/null; rc_is 'nor a directive inside a block' 1 "$?"
 }
 test_g4_endpoint_list() {
