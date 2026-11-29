@@ -23,7 +23,7 @@ SETUP_RECORD=/etc/darban/.server-setup-started
 INSTALL_RECORD=/usr/local/lib/darban/.installed
 # The release this copy belongs to. scripts/build-release.sh fills it in; empty means the latest release.
 RELEASE_TAG=''
-USAGE='Usage: get.sh [--version vX.Y.Z] [--host NAME|IP] [--port N] [--subnet A.B.C.0] [--dns "IP [IP]"] [--split-tunnel] [--open-ufw] [--install-kernel] [--yes]'
+USAGE='Usage: get.sh [--version vX.Y.Z] [--host NAME|IP] [--port N] [--proto udp|tcp|both] [--tcp-port N] [--subnet A.B.C.0] [--dns "IP [IP]"] [--split-tunnel] [--open-ufw] [--install-kernel] [--yes]'
 tag=''
 base=''
 work=''
@@ -129,7 +129,7 @@ main() {
     while (( $# )); do
         case $1 in
             --version) (( $# >= 2 )) || die "$USAGE"; requested=$2; shift 2 ;;
-            --host|--port|--subnet|--dns) (( $# >= 2 )) || die "$USAGE"; setup_args+=("$1" "$2"); shift 2 ;;
+            --host|--port|--proto|--tcp-port|--subnet|--dns) (( $# >= 2 )) || die "$USAGE"; setup_args+=("$1" "$2"); shift 2 ;;
             --split-tunnel|--open-ufw|--install-kernel|--yes) setup_args+=("$1"); shift ;;
             *) die "$USAGE" ;;
         esac

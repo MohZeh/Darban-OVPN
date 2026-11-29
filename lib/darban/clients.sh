@@ -227,13 +227,26 @@ endpoint_list() {
     done <<<"$listeners"
 }
 server_endpoints() {
-    # server_endpoints <host>: where a new profile points, one "HOST PORT udp|tcp" a line, in the order a client
-    # tries them. The only place the remotes of a profile come from: the endpoint list.
-    local rows order kind address port proto
+    # server_endpoints <host> [udp|tcp]: where a new profile points, one "HOST PORT udp|tcp" a line, in the order a
+    # client tries them. The only place the remotes of a profile come from: the endpoint list. With a protocol, only
+    # the endpoints that use it, in the same order; without one, all of them.
+    local rows order kind address port proto only=${2:-}
     rows=$(endpoint_list "$1") || return 1
     while read -r order kind address port proto; do
+        if [[ -n $only && $proto != "$only" ]]; then continue; fi
         printf '%s %s %s\n' "$address" "$port" "$proto"
     done <<<"$rows"
+}
+endpoints_current() {
+    # endpoints_current <endpoints of a profile> <endpoints of the server now>: the profile points where the server
+    # listens: at all of it, or at all of what one protocol of it gives, as a profile shared for UDP only or for TCP
+    # only does.
+    local only
+    [[ $1 == "$2" ]] && return 0
+    for only in udp tcp; do
+        [[ $1 == "$(awk -v p="$only" '$3 == p' <<<"$2")" ]] && return 0
+    done
+    return 1
 }
 endpoints_record() {
     # endpoints_record <endpoints>: the "remote" field of a share record, "remote HOST PORT udp|tcp" joined by ";".
@@ -251,15 +264,18 @@ endpoints_label() {
     awk '{printf "%s%s%s/%s", (NR > 1 ? " + " : ""), ($1 != h ? $1 ":" : ""), $2, toupper($3); h = $1} END {print ""}' <<<"$1"
 }
 write_profile() {
-    # write_profile <name> [replace]: under the CA lock. The file is a new share, kept on the server until its time
-    # is up or the client connects, and its record says so.
-    local name=$1 replace=${2:-no} host endpoints ciphers outfile tmp share serial uv='' old=''
+    # write_profile <name> [replace] [auto|udp|tcp]: under the CA lock. The file is a new share, kept on the server
+    # until its time is up or the client connects, and its record says so. udp or tcp: only the endpoints of that
+    # protocol; auto, or nothing: all of them, as always.
+    local name=$1 replace=${2:-no} only=${3:-auto} host endpoints ciphers outfile tmp share serial uv='' old=''
     # A name with a line break or a control character never reaches the file, nor its name.
     engine_profile_name "$name" || return 1
     client_valid "$name" || { warn 'The client certificate/key is missing, expired, server-capable or does not match.'; return 1; }
     profile_preconditions || return 1
     host=$(domain)
-    endpoints=$(server_endpoints "$host") || return 1
+    case $only in auto) only='' ;; udp|tcp) ;; *) warn "Unknown protocol for a profile: $only"; return 1 ;; esac
+    endpoints=$(server_endpoints "$host" "$only") || return 1
+    if [[ -n $only && -z $endpoints ]]; then warn "The server has no ${only^^} endpoint, so there is no profile for it."; return 1; fi
     ciphers=$(server_data_ciphers) || return 1
     outfile="$OUT_DIR/$name.ovpn"
     if [[ -e $outfile && $replace != yes ]]; then warn "Profile exists and will not be replaced: $outfile"; return 1; fi
@@ -308,7 +324,7 @@ download_panel() {
     if cert_exp=$(cert_end_epoch "$DARBAN_PKI/issued/$name.crt"); then kv 'Valid to' "$(describe_expiry "$cert_exp")"; fi
     # Every remote is compared, in order: a file that lacks the TCP remote of a server with both is old too.
     expected=$(server_endpoints "$(domain)" 2>/dev/null) || expected=''
-    if [[ -n $current_remote && $current_remote != "$expected" ]]; then
+    if [[ -n $current_remote ]] && ! endpoints_current "$current_remote" "$expected"; then
         warn "This file points to $(endpoints_label "$current_remote") but the server is now $(if [[ -n $expected ]]; then endpoints_label "$expected"; else printf 'in a form this tool cannot read'; fi). Share it again (menu 5) first."
     fi
     say
@@ -486,10 +502,11 @@ act_client_revoke() {
     fi
 }
 act_profile_write() {
-    # act_profile_write <name> [what the audit log says]: builds the profile of a valid client again, under the CA
-    # lock, as a new share. Record: profile <name> <path>. 1: it was not written.
+    # act_profile_write <name> [what the audit log says] [auto|udp|tcp]: builds the profile of a valid client again,
+    # under the CA lock, as a new share, with all the endpoints of the server or those of one protocol. Record:
+    # profile <name> <path>. 1: it was not written.
     ca_lock || return 1
-    write_profile "$1" yes || return 1
+    write_profile "$1" yes "${3:-auto}" || return 1
     ca_unlock
     record profile "$1" "$OUT_DIR/$1.ovpn"
     if [[ -n ${2:-} ]]; then audit "$2: $1"; fi

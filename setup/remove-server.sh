@@ -126,11 +126,13 @@ mapfile -t added_deps < <(recorded dep)
 mapfile -t added_kernel < <(recorded kernel)
 forward_before=$(awk '$1=="ip_forward_before" {print $2}' "$MARKER")
 ufw_port=$(awk '$1=="ufw_port" {print $2}' "$MARKER")
+ufw_tcp_port=$(awk '$1=="ufw_tcp_port" {print $2}' "$MARKER")
 ufw_iface=$(awk '$1=="ufw_iface" {print $2}' "$MARKER")
 ufw_dns=$(awk '$1=="ufw_dns" {print $2}' "$MARKER")
 # A rule recorded "tagged" carries the setup's comment; it is deleted only while it still does, so a rule the owner
 # added or replaced since stays. A record from before the comment existed has no word, and is deleted as it was.
 ufw_port_tagged=$(awk '$1=="ufw_port" {print $3}' "$MARKER")
+ufw_tcp_port_tagged=$(awk '$1=="ufw_tcp_port" {print $3}' "$MARKER")
 ufw_iface_tagged=$(awk '$1=="ufw_iface" {print $3}' "$MARKER")
 ufw_dns_tagged=$(awk '$1=="ufw_dns" {print $3}' "$MARKER")
 mapfile -t certificates < <(awk '$1=="certbot_cert" && $2 ~ /^[A-Za-z0-9._-]+$/ {print $2}' "$MARKER" | sort -u)
@@ -159,6 +161,9 @@ if command -v ufw >/dev/null; then
     ufw_rules=$(ufw status 2>/dev/null || true)
     if [[ $ufw_port =~ ^[0-9]+$ ]] && { [[ $ufw_port_tagged != tagged ]] || grep -Eq "^$ufw_port/udp[[:space:]].*#[[:space:]]*Darban-OVPN$" <<<"$ufw_rules"; }; then
         ufw delete allow "$ufw_port/udp" >/dev/null 2>&1 || true
+    fi
+    if [[ $ufw_tcp_port =~ ^[0-9]+$ ]] && { [[ $ufw_tcp_port_tagged != tagged ]] || grep -Eq "^$ufw_tcp_port/tcp[[:space:]].*#[[:space:]]*Darban-OVPN$" <<<"$ufw_rules"; }; then
+        ufw delete allow "$ufw_tcp_port/tcp" >/dev/null 2>&1 || true
     fi
     if [[ $ufw_iface =~ ^[A-Za-z0-9_.@-]+$ ]] && { [[ $ufw_iface_tagged != tagged ]] || grep -Eq "on ${ufw_iface}[[:space:]].*ALLOW FWD.*on tun0.*#[[:space:]]*Darban-OVPN$" <<<"$ufw_rules"; }; then
         ufw route delete allow in on tun0 out on "$ufw_iface" >/dev/null 2>&1 || true

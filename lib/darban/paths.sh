@@ -217,4 +217,6 @@ HEALTH_PROBLEMS=()
 LIST_ALL=0
 LIST_HIDDEN=0
 PROFILE_PASSWORD=''
+# The protocol a profile is shared for: auto, udp or tcp. Menu 5 asks only when the server listens on both.
+PICKED_PROTOCOL=auto
 CHOSEN=1

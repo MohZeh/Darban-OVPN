@@ -3,8 +3,9 @@
 # Virtual HWE kernel only if the running kernel lacks the ovpn module (no DKMS or headers), a new CA and server.
 # Refuses to run on a server that already has an OpenVPN configuration or a PKI it did not create.
 # A setup that stopped half way continues when it runs again.
-#   server-setup.sh [--host NAME|IP] [--port N] [--subnet A.B.C.0] [--dns "IP [IP]"] [--split-tunnel] [--open-ufw] [--install-kernel] [--yes]
-# Only the address and port are asked, and Enter accepts a usable default for each. --yes takes those defaults
+#   server-setup.sh [--host NAME|IP] [--port N] [--proto udp|tcp|both] [--tcp-port N] [--subnet A.B.C.0] [--dns "IP [IP]"] [--split-tunnel] [--open-ufw] [--install-kernel] [--yes]
+# Only the address and port are asked, and Enter accepts a usable default for each. UDP is the default protocol, and
+# the protocol is never asked: --proto tcp or both, and --tcp-port, are options only. --yes takes those defaults
 # without asking, and leaves ufw alone without --open-ufw. The details of each step go to a log file.
 set -Eeuo pipefail
 umask 077
@@ -29,6 +30,8 @@ UNIT=openvpn-server@server.service
 SERVER_NAME=darban-server
 DEFAULT_DNS='1.1.1.1 9.9.9.9'
 MIN_BOOT_FREE_KB=150000
+# UDP and TCP in one OpenVPN need this version or newer; the same number as OPENVPN_BOTH_MIN in lib/darban/paths.sh.
+OPENVPN_BOTH_MIN=2.7.5
 MARKER=$CONFIG_DIR/.server-setup-started
 # The comment on each ufw rule this setup adds; Remove everything deletes only a rule that still carries it.
 UFW_TAG=Darban-OVPN
@@ -41,6 +44,53 @@ export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l
 
 die() { fail "$*"; exit 1; }
 port_busy() { darban_port_busy udp "$1"; }
+tcp_busy() { darban_port_busy tcp "$1"; }
+listen_text() {
+    # "UDP 1543", "TCP 443" or "UDP 1543 and TCP 443": what OpenVPN listens on.
+    local text=''
+    if [[ -n $PORT ]]; then text="UDP $PORT"; fi
+    if [[ -n $TCP_PORT ]]; then text+="${text:+ and }TCP $TCP_PORT"; fi
+    printf '%s' "$text"
+}
+ports_label() {
+    # "1543/UDP", "443/TCP" or "1543/UDP + 443/TCP".
+    local text=''
+    if [[ -n $PORT ]]; then text="$PORT/UDP"; fi
+    if [[ -n $TCP_PORT ]]; then text+="${text:+ + }$TCP_PORT/TCP"; fi
+    printf '%s' "$text"
+}
+openvpn_version_text() {
+    # The version of the OpenVPN installed here, or "an unknown version".
+    local have
+    have=$( { openvpn --version 2>/dev/null || true; } | awk 'NR == 1 && $1 == "OpenVPN" && $2 ~ /^[0-9]+\.[0-9]+(\.[0-9]+)?/ {sub(/[^0-9.].*$/, "", $2); print $2}')
+    printf '%s' "${have:-an unknown version}"
+}
+openvpn_both_ok() {
+    local have
+    have=$(openvpn_version_text)
+    [[ $have =~ ^[0-9] && $(printf '%s\n%s\n' "$OPENVPN_BOTH_MIN" "$have" | sort -V | head -n 1) == "$OPENVPN_BOTH_MIN" ]]
+}
+resume_listener() {
+    # resume_listener <udp|tcp>: the port of that protocol in the server.conf an earlier run of this setup wrote.
+    awk -v p="$1" '
+        $1 == "local" { n++; if ($4 == p) at = $3 }
+        $1 == "port" { port = $2 }
+        $1 == "proto" { proto = $2 }
+        END {
+            if (n) { if (at != "") print at }
+            else if ((p == "udp" && proto == "udp4") || (p == "tcp" && proto == "tcp4-server")) print port
+        }' "$SERVER_DIR/server.conf" 2>/dev/null || true
+}
+check_options() {
+    # The values given on the command line, before anything is read from or changed on this server.
+    if [[ -n $PROTO && $PROTO != udp && $PROTO != tcp && $PROTO != both ]]; then die "--proto must be udp, tcp or both: $PROTO"; fi
+    if [[ -n $TCP_PORT ]]; then
+        if [[ -z $PROTO || $PROTO == udp ]]; then die '--tcp-port needs --proto tcp or --proto both.'; fi
+        if ! { valid_port "$TCP_PORT" || [[ $TCP_PORT == 443 ]]; }; then die "The TCP port must be a number from 1024 to 65535, or 443: $TCP_PORT"; fi
+        TCP_PORT=$((10#$TCP_PORT))
+    fi
+    if [[ $PROTO == tcp && -n $PORT ]]; then die '--port is the UDP port. With --proto tcp, give the TCP port with --tcp-port.'; fi
+}
 run_step() {
     # run_step <text> <function>...: one line on the screen, and the details in the log.
     local name=$1 work
@@ -138,7 +188,11 @@ check_system() {
         # Its own OpenVPN may hold the port, and the address and network it chose stay the defaults.
         systemctl stop "$UNIT" >/dev/null 2>&1 || true
         RESUME_HOST=$(head -n 1 "$CONFIG_DIR/domain" 2>/dev/null || true)
-        RESUME_PORT=$(awk '$1=="port" {print $2; exit}' "$SERVER_DIR/server.conf" 2>/dev/null || true)
+        RESUME_PORT=$(resume_listener udp)
+        RESUME_TCP=$(resume_listener tcp)
+        if [[ -z $PROTO ]]; then
+            if [[ -n $RESUME_PORT && -n $RESUME_TCP ]]; then PROTO=both; elif [[ -n $RESUME_TCP ]]; then PROTO=tcp; fi
+        fi
         if [[ -z $VPN_NET ]]; then VPN_NET=$(awk '$1=="server" {print $2; exit}' "$SERVER_DIR/server.conf" 2>/dev/null || true); fi
     fi
 }
@@ -182,7 +236,7 @@ choose_host() {
         if is_private_ip "$HOST"; then warn "$HOST is a private address; clients outside this network cannot reach it without port forwarding."; fi
         return 0
     fi
-    info 'A DNS record must not be proxied (for example, Cloudflare must be DNS only): this is UDP traffic.'
+    info 'A DNS record must not be proxied (for example, Cloudflare must be DNS only): VPN traffic is not web traffic.'
     resolved=$(timeout 5 getent ahostsv4 "$HOST" 2>/dev/null | awk 'NR==1 {print $1}' || true)
     if [[ -z $resolved ]]; then
         warn "$HOST does not resolve to an IPv4 address yet. Clients need that DNS record before they can connect."
@@ -194,6 +248,8 @@ choose_host() {
 }
 choose_port() {
     local default=${RESUME_PORT:-$(free_port)}
+    # TCP only has no UDP port; choose_tcp_port asks for the one it has.
+    if [[ $PROTO == tcp ]]; then return 0; fi
     if [[ -z $PORT ]] && (( ASSUME_YES )); then PORT=$default; fi
     if [[ -n $PORT ]]; then
         valid_port "$PORT" || die "Port must be a number from 1024 to 65535: $PORT"
@@ -218,6 +274,33 @@ choose_port() {
         if ! valid_port "$PORT"; then warn "Enter a number from 1024 to 65535. Suggested: $default"; continue; fi
         PORT=$((10#$PORT))
         if [[ $PORT != "$RESUME_PORT" ]] && port_busy "$PORT"; then warn "Port $PORT is already in use. Suggested: $default"; continue; fi
+        return 0
+    done
+}
+choose_tcp_port() {
+    # The TCP port of --proto tcp or both: --tcp-port; or the random free one, which Enter takes. TCP alone is the
+    # only case that asks, in the place of the UDP port question; with both, the UDP port is the one asked.
+    local default
+    [[ $PROTO == tcp || $PROTO == both ]] || return 0
+    default=${RESUME_TCP:-$(darban_free_port tcp "$PORT")}
+    if [[ -z $TCP_PORT ]] && { (( ASSUME_YES )) || [[ $PROTO == both ]]; }; then TCP_PORT=$default; fi
+    if [[ -n $TCP_PORT ]]; then
+        if [[ $TCP_PORT != "$RESUME_TCP" ]] && tcp_busy "$TCP_PORT"; then die "TCP $TCP_PORT is already in use."; fi
+        return 0
+    fi
+    say
+    printf '%s Step 2 of 2: VPN port (TCP)%s\n' "$C_BOLD" "$C_RESET"
+    say " A free port was picked at random, so this server does not stand out on 1194, the usual OpenVPN port."
+    say
+    say "   Press Enter to use $default"
+    say '   Or type another port from 1024 to 65535, or 443 where only web ports are open'
+    say
+    while :; do
+        ask "VPN port [$default]: " || die 'Cancelled; nothing was changed.'
+        TCP_PORT=${REPLY:-$default}
+        if ! { valid_port "$TCP_PORT" || [[ $TCP_PORT == 443 ]]; }; then warn "Enter a number from 1024 to 65535, or 443. Suggested: $default"; continue; fi
+        TCP_PORT=$((10#$TCP_PORT))
+        if [[ $TCP_PORT != "$RESUME_TCP" ]] && tcp_busy "$TCP_PORT"; then warn "Port $TCP_PORT is already in use. Suggested: $default"; continue; fi
         return 0
     done
 }
@@ -252,9 +335,11 @@ choose_firewall() {
     UFW_ACTIVE=1
     if (( OPEN_UFW || ASSUME_YES )); then return 0; fi
     say
-    say " ufw is active here. It would block the VPN unless it allows UDP $PORT and forwarding from tun0."
+    say " ufw is active here. It would block the VPN unless it allows $(listen_text) and forwarding from tun0."
     say
-    if confirm_choice 'Add those two rules?' 'No, I will handle ufw myself' 'Add the two rules' caution '' 2; then
+    if [[ -n $PORT && -n $TCP_PORT ]]; then
+        if confirm_choice 'Add those three rules?' 'No, I will handle ufw myself' 'Add the three rules' caution '' 2; then OPEN_UFW=1; fi
+    elif confirm_choice 'Add those two rules?' 'No, I will handle ufw myself' 'Add the two rules' caution '' 2; then
         OPEN_UFW=1
     fi
 }
@@ -284,7 +369,7 @@ show_plan() {
     say
     section 'What this setup will do'
     kv Address "$HOST"
-    kv Port "$PORT/UDP"
+    kv "$(if [[ -n $PORT && -n $TCP_PORT ]]; then printf Ports; else printf Port; fi)" "$(ports_label)"
     kv Network "$VPN_NET/24 through $IFACE"
     if (( SPLIT_TUNNEL )); then
         kv Routing 'split tunnel: only the VPN network'
@@ -309,7 +394,7 @@ show_plan() {
     fi
     bullet "creates a new CA without a passphrase in $PKI, and a server certificate valid for 10 years"
     bullet "writes $SERVER_DIR/server.conf, enables IPv4 forwarding and adds NAT for the VPN only"
-    if (( UFW_ACTIVE && OPEN_UFW )); then bullet "adds ufw rules for UDP $PORT and forwarding from tun0"; fi
+    if (( UFW_ACTIVE && OPEN_UFW )); then bullet "adds ufw rules for $(listen_text) and forwarding from tun0"; fi
     if (( UFW_ACTIVE && ! OPEN_UFW )); then bullet 'does not change ufw, which will block the VPN until you allow it'; fi
     info "These defaults, and more, can be changed later: darban $S_ARROW Settings $S_CRUMB Advanced."
     say
@@ -377,6 +462,9 @@ install_packages() {
         2.[7-9]*|[3-9].*) ok "OpenVPN $version installed." ;;
         *) die "Expected OpenVPN 2.7 or newer from the OpenVPN repository, but got ${version:-nothing}." ;;
     esac
+    if [[ $PROTO == both ]] && ! openvpn_both_ok; then
+        die "UDP and TCP together need OpenVPN $OPENVPN_BOTH_MIN or newer; this server has $(openvpn_version_text). Use --proto udp or --proto tcp, or install a newer OpenVPN first."
+    fi
     [[ -x $EASYRSA_BIN ]] || die "Easy-RSA is not at $EASYRSA_BIN."
     # Called in a list, so nothing that fails inside it can stop the setup: certbot is only a convenience here.
     install_certbot_for_links || warn 'certbot was not installed; the first link tries again.'
@@ -428,7 +516,7 @@ create_pki() {
     ok "CA and server certificate are ready in $PKI."
 }
 write_server_config() {
-    local temp item
+    local temp item listeners
     install -d -m 755 "$SERVER_DIR"
     # The stock unit hides /root from OpenVPN, so the server reads its own copies from here.
     install -m 644 "$PKI/ca.crt" "$SERVER_DIR/ca.crt"
@@ -439,10 +527,15 @@ write_server_config() {
     chmod 600 "$SERVER_DIR/tls-crypt.key"
     temp=$(mktemp "$SERVER_DIR/.server-conf.XXXXXXXX")
     # All data ciphers are AEAD and nothing compresses, which keeps the connection eligible for DCO.
+    # The three forms of listeners lib/darban/config.sh reads: one port and proto, or two local lines for both.
+    case $PROTO in
+        tcp) listeners=$(printf 'port %s\nproto tcp4-server' "$TCP_PORT") ;;
+        both) listeners=$(printf 'local * %s udp\nlocal * %s tcp' "$PORT" "$TCP_PORT") ;;
+        *) listeners=$(printf 'port %s\nproto udp4' "$PORT") ;;
+    esac
     cat >"$temp" <<EOF
 # Created by Darban OVPN server-setup.
-port $PORT
-proto udp4
+$listeners
 dev tun
 topology subnet
 server $VPN_NET 255.255.255.0
@@ -455,7 +548,10 @@ dh none
 tls-version-min 1.2
 data-ciphers AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305
 keepalive 10 60
-explicit-exit-notify 1
+EOF
+    # With a UDP listener, a client that stops ends its session at once; TCP has its own end.
+    if [[ $PROTO != tcp ]]; then printf 'explicit-exit-notify 1\n' >>"$temp"; fi
+    cat >>"$temp" <<EOF
 persist-key
 persist-tun
 user nobody
@@ -517,9 +613,13 @@ EOF
         # A rule that was already there stays the user's. Each new one is recorded before it is added, so a
         # removal knows about it even if adding the next one fails.
         rules=$(ufw status 2>/dev/null || true)
-        if ! grep -Eq "^$PORT/udp[[:space:]]" <<<"$rules"; then
+        if [[ -n $PORT ]] && ! grep -Eq "^$PORT/udp[[:space:]]" <<<"$rules"; then
             printf 'ufw_port %s tagged\n' "$PORT" >>"$MARKER"
             ufw allow "$PORT/udp" comment "$UFW_TAG" >/dev/null
+        fi
+        if [[ -n $TCP_PORT ]] && ! grep -Eq "^$TCP_PORT/tcp[[:space:]]" <<<"$rules"; then
+            printf 'ufw_tcp_port %s tagged\n' "$TCP_PORT" >>"$MARKER"
+            ufw allow "$TCP_PORT/tcp" comment "$UFW_TAG" >/dev/null
         fi
         if ! grep -Eq "on ${IFACE}[[:space:]].*ALLOW FWD.*on tun0" <<<"$rules"; then
             printf 'ufw_iface %s tagged\n' "$IFACE" >>"$MARKER"
@@ -537,20 +637,20 @@ start_server() {
     systemctl enable openvpn-server@server.service >/dev/null
     systemctl restart "$UNIT" || die "OpenVPN did not start. Check: journalctl -u $UNIT -n 50 --no-pager"
     for attempt in 1 2 3 4 5; do
-        if systemctl is-active --quiet "$UNIT" && port_busy "$PORT"; then
-            ok "OpenVPN is running and listening on UDP $PORT."
+        if systemctl is-active --quiet "$UNIT" && { [[ -z $PORT ]] || port_busy "$PORT"; } && { [[ -z $TCP_PORT ]] || tcp_busy "$TCP_PORT"; }; then
+            ok "OpenVPN is running and listening on $(listen_text)."
             return 0
         fi
         sleep 1
     done
-    die "OpenVPN is not listening on UDP $PORT. Check: journalctl -u $UNIT -n 50 --no-pager"
+    die "OpenVPN is not listening on $(listen_text). Check: journalctl -u $UNIT -n 50 --no-pager"
 }
 confirm_install() {
     while :; do
         say
         section 'Ready to install'
         kv Address "$HOST"
-        kv Port "$PORT/UDP"
+        kv "$(if [[ -n $PORT && -n $TCP_PORT ]]; then printf Ports; else printf Port; fi)" "$(ports_label)"
         say
         say ' Nothing is installed yet.'
         say
@@ -568,15 +668,21 @@ configure_server() {
     configure_network
 }
 finish() {
+    local allows
     say
-    ok "OpenVPN is running on UDP $PORT."
+    ok "OpenVPN is running on $(listen_text)."
     if (( UFW_ACTIVE && ! OPEN_UFW )); then
-        warn "ufw is active and was not changed. It needs: ufw allow $PORT/udp, and: ufw route allow in on tun0 out on $IFACE"
+        allows=''
+        if [[ -n $PORT ]]; then allows="ufw allow $PORT/udp"; fi
+        if [[ -n $TCP_PORT ]]; then allows+="${allows:+, }ufw allow $TCP_PORT/tcp"; fi
+        warn "ufw is active and was not changed. It needs: $allows, and: ufw route allow in on tun0 out on $IFACE"
     fi
 }
 
 HOST=''
 PORT=''
+PROTO=''
+TCP_PORT=''
 VPN_NET=''
 DNS_LIST=''
 SPLIT_TUNNEL=0
@@ -588,6 +694,7 @@ KERNEL_READY=0
 RESUMING=0
 RESUME_HOST=''
 RESUME_PORT=''
+RESUME_TCP=''
 CHANGES_STARTED=0
 STEP=0
 STEP_COUNT=5
@@ -600,22 +707,27 @@ while (( $# )); do
     case $1 in
         --host) (( $# >= 2 )) || die '--host needs a value.'; HOST=$2; shift 2 ;;
         --port) (( $# >= 2 )) || die '--port needs a value.'; PORT=$2; shift 2 ;;
+        --proto) (( $# >= 2 )) || die '--proto needs a value.'; PROTO=${2,,}; shift 2 ;;
+        --tcp-port) (( $# >= 2 )) || die '--tcp-port needs a value.'; TCP_PORT=$2; shift 2 ;;
         --subnet) (( $# >= 2 )) || die '--subnet needs a value.'; VPN_NET=$2; shift 2 ;;
         --dns) (( $# >= 2 )) || die '--dns needs a value.'; DNS_LIST=$2; shift 2 ;;
         --split-tunnel) SPLIT_TUNNEL=1; shift ;;
         --open-ufw) OPEN_UFW=1; shift ;;
         --install-kernel) FORCE_KERNEL=1; shift ;;
         --yes) ASSUME_YES=1; shift ;;
-        *) printf 'Usage: server-setup.sh [--host NAME|IP] [--port N] [--subnet A.B.C.0] [--dns "IP [IP]"] [--split-tunnel] [--open-ufw] [--install-kernel] [--yes]\n' >&2; exit 2 ;;
+        *) printf 'Usage: server-setup.sh [--host NAME|IP] [--port N] [--proto udp|tcp|both] [--tcp-port N] [--subnet A.B.C.0] [--dns "IP [IP]"] [--split-tunnel] [--open-ufw] [--install-kernel] [--yes]\n' >&2; exit 2 ;;
     esac
 done
 # Kept so the end of the setup can always reach the terminal.
 exec 3>&1 4>&2
 trap on_exit EXIT
 ui_init
+check_options
 check_system
+: "${PROTO:=udp}"
 choose_host
 choose_port
+choose_tcp_port
 choose_subnet
 choose_dns
 choose_firewall

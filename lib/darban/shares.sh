@@ -4,9 +4,10 @@
 
 # ---------- sharing ----------
 share_client() {
-    # share_client <name>: asks how the profile travels and shows only that method. The QR code of a link is
-    # offered with the link itself, and the download commands come with keeping the file on the server.
-    local name=$1 method
+    # share_client <name> [auto|udp|tcp]: asks how the profile travels and shows only that method. The QR code of a
+    # link is offered with the link itself, and the download commands come with keeping the file on the server. The
+    # protocol is the one the profile was written for, which a rewrite with a password keeps.
+    local name=$1 only=${2:-auto} method
     choose_one "How will $name get this profile?" \
         'Temporary link: send it to the user' \
         'Keep it on the server: download it with scp or sftp' || {
@@ -26,7 +27,7 @@ share_client() {
     prepare_link || return 1
     if link_cert_is_trusted "$(domain)"; then choose_profile_password; else choose_profile_password untrusted; fi
     if [[ -n $PROFILE_PASSWORD ]]; then
-        act_profile_write "$name"
+        act_profile_write "$name" '' "$only"
     fi
     say
     share_by_link "$name" || return 1

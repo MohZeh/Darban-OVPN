@@ -69,6 +69,8 @@ sudo bash -c 'set -o pipefail; curl -fsSL https://github.com/MohZeh/Darban-OVPN/
 | `--yes` | هیچ پرسشی نکن و پیش‌فرض‌ها را بپذیر |
 | `--host NAME\|IP` | آدرسی که کلاینت‌ها به آن وصل می‌شوند |
 | `--port N` | پورت UDP |
+| `--proto udp\|tcp\|both` | OpenVPN روی چه چیزی گوش بدهد: UDP (پیش‌فرض)، فقط TCP، یا هر دو. نصب دربارهٔ آن هیچ‌وقت نمی‌پرسد. `both` به OpenVPN نسخهٔ `2.7.5` یا جدیدتر نیاز دارد |
+| `--tcp-port N` | پورت TCP، همراه با `--proto tcp` یا `both`: از 1024 تا 65535 یا `443`. بدون آن، یک پورت آزاد تصادفی از 1024 تا 1999 که 1194 و پورت UDP نیست. با `--proto tcp`، `--port` به کار نمی‌رود |
 | `--subnet A.B.C.0` | شبکهٔ VPN؛ یک `/24` خصوصی |
 | `--dns "IP [IP]"` | DNS کلاینت‌ها |
 | `--split-tunnel` | فقط ترافیک شبکهٔ VPN از سرور عبور کند |

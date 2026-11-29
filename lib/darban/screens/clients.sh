@@ -159,12 +159,25 @@ scr_revoke_client() {
     fi
     ok "$name is revoked."
 }
+scr_share_protocol() {
+    # scr_share_protocol: sets PICKED_PROTOCOL to auto, udp or tcp. Asked only when the server listens on both, once;
+    # Enter is automatic: all the endpoints, UDP first, as every profile before. Fails when cancelled.
+    PICKED_PROTOCOL=auto
+    [[ $(server_mode 2>/dev/null) == both ]] || return 0
+    say
+    choose_one 'Which protocol should this profile use?' \
+        'Automatic: UDP first, TCP when UDP is blocked' \
+        'UDP only' \
+        'TCP only' || { cancelled; return 1; }
+    case $CHOSEN in 2) PICKED_PROTOCOL=udp ;; 3) PICKED_PROTOCOL=tcp ;; esac
+}
 scr_share_profile() {
     profile_preconditions || return 1
     pick_client 'Share which client?' can_reexport export_block_reason || return 0
-    act_profile_write "$PICKED" 'profile rebuilt'
+    scr_share_protocol || return 0
+    act_profile_write "$PICKED" 'profile rebuilt' "$PICKED_PROTOCOL"
     clear_screen
-    share_client "$PICKED"
+    share_client "$PICKED" "$PICKED_PROTOCOL"
     if (( SHARED )) && wait_for_connection "$PICKED"; then no_pause; fi
 }
 scr_links_and_files() {

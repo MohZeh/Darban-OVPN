@@ -500,6 +500,18 @@ grep "Listening on TCP $T1_TCP" "$LOG/t1-status.log" >/dev/null
 printf '1\nt1both\n0\n' | darban >/dev/null
 cp /root/openvpn-clients/t1both.ovpn "$LOG/t1both.ovpn"
 grep -qx "remote 127.0.0.1 $T1_TCP tcp4" "$LOG/t1both.ovpn" && grep -qx 'server-poll-timeout 5' "$LOG/t1both.ovpn"
+# T2 (#117): sharing asks the protocol once when the server has both: 1 automatic, 2 UDP only, 3 TCP only. Each choice
+# keeps only its own remote lines, and Enter gives the profile of before.
+printf '5\nt1both\n3\n2\n0\n' | darban | tee "$LOG/t2-share-tcp.log"
+grep -q 'Which protocol should this profile use?' "$LOG/t2-share-tcp.log"
+grep -qx 'proto tcp4' /root/openvpn-clients/t1both.ovpn && grep -qx "remote 127.0.0.1 $T1_TCP" /root/openvpn-clients/t1both.ovpn
+if grep -q ' udp4$' /root/openvpn-clients/t1both.ovpn; then echo 'FAIL: a profile shared as TCP only has a UDP remote.'; exit 1; fi
+printf '5\nt1both\n2\n2\n0\n' | darban >/dev/null
+grep -qx 'proto udp4' /root/openvpn-clients/t1both.ovpn && grep -qx 'remote 127.0.0.1 1194' /root/openvpn-clients/t1both.ovpn
+if grep -q ' tcp4$' /root/openvpn-clients/t1both.ovpn; then echo 'FAIL: a profile shared as UDP only has a TCP remote.'; exit 1; fi
+printf '5\nt1both\n\n2\n0\n' | darban >/dev/null
+cmp -s <(sed '/^setenv UV_DARBAN_SHARE /d' /root/openvpn-clients/t1both.ovpn) <(sed '/^setenv UV_DARBAN_SHARE /d' "$LOG/t1both.ovpn")
+echo 'PASS: sharing with both asks the protocol; UDP only and TCP only have one remote each, and Enter gives the profile of before.'
 connect "$LOG/t1both.ovpn" "$LOG/t1-both-client.log"
 [[ $(t1_transport "$LOG/t1-both-client.log") == UDP ]] || { echo 'FAIL: a profile with both did not start on UDP.'; exit 1; }
 disconnect
@@ -1429,5 +1441,42 @@ if (( USE_UFW )) && ufw status | grep '1194\|tun0' >/dev/null; then echo 'FAIL: 
 if (( USE_UFW )); then ufw status | grep '^18999/udp' >/dev/null || { echo "FAIL: the owner's ufw rule was removed."; exit 1; }; ufw delete allow 18999/udp >/dev/null; echo "PASS: the owner's ufw rule survived the removal."; fi
 ls /root/darban-backup-*.tar.gz
 echo 'PASS: full removal left nothing behind except the backup and the kernel.'
+
+# ---------- T2 (#117): the setup with --proto tcp and --proto both, and what its removal takes ----------
+# The server is gone, so the setup runs again, unattended: once for TCP only and once for both. The UDP default is the
+# install every other check of this run used.
+for t2_proto in tcp both; do
+    t2_args=(--host 127.0.0.1 --yes --proto "$t2_proto" --tcp-port 4443)
+    if [[ $t2_proto == both ]]; then t2_args+=(--port 1194); fi
+    if (( USE_UFW )); then t2_args+=(--open-ufw); fi
+    bash setup/server-setup.sh "${t2_args[@]}" 2>&1 | tee "$LOG/t2-$t2_proto-setup.log"
+    grep -qx setup_complete /etc/darban/.server-setup-started
+    systemctl is-active --quiet "$UNIT"
+    ss -H -ltn 'sport = :4443' | grep -q LISTEN
+    if [[ $t2_proto == tcp ]]; then
+        grep -qx 'port 4443' /etc/openvpn/server/server.conf && grep -qx 'proto tcp4-server' /etc/openvpn/server/server.conf
+        if grep -q '^explicit-exit-notify' /etc/openvpn/server/server.conf; then echo 'FAIL: TCP only has explicit-exit-notify.'; exit 1; fi
+        if ss -H -lun 'sport = :1194' | grep -q .; then echo 'FAIL: TCP only listens on UDP.'; exit 1; fi
+    else
+        grep -qx 'local \* 1194 udp' /etc/openvpn/server/server.conf && grep -qx 'local \* 4443 tcp' /etc/openvpn/server/server.conf
+        ss -H -lun 'sport = :1194' | grep -q .
+    fi
+    if (( USE_UFW )); then
+        ufw status | grep '^4443/tcp.*Darban-OVPN' >/dev/null
+        grep -qx 'ufw_tcp_port 4443 tagged' /etc/darban/.server-setup-started
+        if [[ $t2_proto == tcp ]] && ufw status | grep '^1194/udp' >/dev/null; then echo 'FAIL: TCP only opened UDP in ufw.'; exit 1; fi
+        # A rule of the owner's on another TCP port is not the setup's to remove.
+        ufw allow 18998/tcp comment owner-rule >/dev/null
+    fi
+    bash /usr/local/lib/darban/remove-server.sh --yes 2>&1 | tee "$LOG/t2-$t2_proto-remove.log"
+    if systemctl is-active --quiet "$UNIT"; then echo "FAIL: OpenVPN still runs after the removal of the $t2_proto setup."; exit 1; fi
+    if [[ -e /etc/openvpn/server/server.conf || -e /etc/darban ]]; then echo "FAIL: the $t2_proto setup left its files."; exit 1; fi
+    if (( USE_UFW )); then
+        if ufw status | grep '^4443/tcp' >/dev/null; then echo "FAIL: the TCP ufw rule of the $t2_proto setup is still there."; exit 1; fi
+        ufw status | grep '^18998/tcp' >/dev/null || { echo "FAIL: the owner's TCP ufw rule was removed."; exit 1; }
+        ufw delete allow 18998/tcp >/dev/null
+    fi
+    echo "PASS: the setup with --proto $t2_proto works, and its removal takes the TCP rule it added and nothing else."
+done
 fi
 if [[ $PART == all ]]; then echo 'All acceptance checks passed.'; else echo "All acceptance checks of part $PART passed."; fi
