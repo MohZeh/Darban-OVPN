@@ -7,7 +7,8 @@
 2. No function is defined twice in the manager (bin/darban and its modules) and the libraries it sources
    (lib/common.sh, lib/ui.sh), except darban_error, which lib/ui.sh defines again on purpose.
 3. Globals are assigned outside a function only in paths.sh and config.sh, and in bin/darban only DARBAN_VERSION,
-   which the release, the update and the way back read there. Every other module only defines functions.
+   which the release, the update and the way back read there, and DARBAN_GEN, DARBAN_GEN_SEEN and DARBAN_GEN_ARGS,
+   which make sure every file it sourced comes from one install. Every other module only defines functions.
 4. A change whose title is a refactor ("refactor: ..." or "refactor(scope): ...") keeps the same set of functions as
    the commit it starts from: code moved between files, nothing gained or lost. This needs that commit and the
    title: TITLE='refactor: ...' python3 scripts/check-modules.py <base>. Without them, only 1 and 2 run.
@@ -30,7 +31,7 @@ FUNCTION = re.compile(r'^\s*(?:function\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(\)\s*\{
 REFACTOR = re.compile(r'^refactor(\([^)]*\))?!?:')
 FIRST = ('paths.sh', 'config.sh')
 GLOBALS = {f'{MODULES}/{name}' for name in FIRST}
-MANAGER_GLOBALS = {'DARBAN_VERSION'}
+MANAGER_GLOBALS = {'DARBAN_VERSION', 'DARBAN_GEN', 'DARBAN_GEN_SEEN', 'DARBAN_GEN_ARGS'}
 ASSIGNMENT = re.compile(r'^([A-Za-z_][A-Za-z0-9_]*)(?:\[[^]]*\])?\+?=')
 DECLARATION = re.compile(r'^(?:declare|typeset|readonly|export|local)\b')
 

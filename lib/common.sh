@@ -112,6 +112,57 @@ darban_core_place() {
     [[ -n $1 ]] || return 0
     mv -f -- "$1" "$2" || { rm -f -- "$1"; darban_error "Could not put the new darban-core in place at $2."; return 1; }
 }
+# How a file the manager sources ends once installed, with the generation of the install for @GEN@. bin/darban and
+# darban-crl-maintain count the files they sourced from their own generation, and a run that met another waits and
+# starts again (#164). Outside them DARBAN_GEN is not set, and the line does nothing.
+DARBAN_GEN_MARK="[[ \${DARBAN_GEN-} != '@GEN@:'* ]] || DARBAN_GEN_SEEN=\$((\${DARBAN_GEN_SEEN-0} + 1))"
+darban_place_file() {
+    # darban_place_file <mode> <file> <target> [sourced|entry <generation>]: like install -o root -g root -m <mode>,
+    # but the copy is written beside the target and takes its place by one rename. A reader never meets half a file,
+    # and a script that is running keeps the one it started with. "sourced" ends the copy with DARBAN_GEN_MARK;
+    # "entry", for bin/darban and darban-crl-maintain, writes the generation and the number of files the script
+    # sources into its line DARBAN_GEN=''.
+    local mode=$1 src=$2 dst=$3 kind=${4-} gen=${5-} temp count ok=1
+    temp=$(mktemp -- "${dst%/*}/.${dst##*/}.XXXXXXXX") || { darban_error "Could not make a temp file beside $dst."; return 1; }
+    case $kind in
+        sourced)
+            { cat -- "$src" && if [[ -n $(tail -c 1 -- "$src") ]]; then printf '\n'; fi \
+                && printf '%s\n' "${DARBAN_GEN_MARK//@GEN@/$gen}"; } >"$temp" || ok=0 ;;
+        entry)
+            count=$(grep -c '^source /usr/local/lib/darban/' "$src") || ok=0
+            if (( ok )); then
+                sed "s/^DARBAN_GEN=''\$/DARBAN_GEN='$gen:$count'/" "$src" >"$temp" && [[ $(grep -cx "DARBAN_GEN='$gen:$count'" "$temp") == 1 ]] || ok=0
+            fi ;;
+        *) cat -- "$src" >"$temp" || ok=0 ;;
+    esac
+    if (( ok )) && chown root:root -- "$temp" && chmod "$mode" -- "$temp" && mv -fT -- "$temp" "$dst"; then return 0; fi
+    rm -f -- "$temp"
+    darban_error "Could not put $dst in place."
+    return 1
+}
+darban_place_copy() {
+    # darban_place_copy <file> <target>: a copy of the file as it is, mode and owner kept, takes the target's place by
+    # one rename, as in darban_place_file. For Restore previous version, whose files are already stamped.
+    local temp
+    temp=$(mktemp -- "${2%/*}/.${2##*/}.XXXXXXXX") || { darban_error "Could not make a temp file beside $2."; return 1; }
+    if cp -a -- "$1" "$temp" && mv -fT -- "$temp" "$2"; then return 0; fi
+    rm -f -- "$temp"
+    darban_error "Could not put $2 in place."
+    return 1
+}
+darban_place_tree() {
+    # darban_place_tree <folder> <target folder> [name to leave]: every file of the folder, in its folders, by
+    # darban_place_copy; a file of that name at the top of the folder is left out.
+    local rel
+    while IFS= read -r -d '' rel; do
+        # find names a folder before the folders in it.
+        [[ -d $2/$rel ]] || mkdir -m 700 -- "$2/$rel" || return 1
+    done < <(find "$1" -mindepth 1 -type d -printf '%P\0')
+    while IFS= read -r -d '' rel; do
+        if [[ -n ${3-} && $rel == "$3" ]]; then continue; fi
+        darban_place_copy "$1/$rel" "$2/$rel" || return 1
+    done < <(find "$1" -mindepth 1 ! -type d -printf '%P\0' | sort -z)
+}
 valid_port() { [[ $1 =~ ^[0-9]{1,5}$ ]] && (( 10#$1 >= 1024 && 10#$1 <= 65535 )); }
 darban_port_busy() {
     # darban_port_busy <udp|tcp> <port>: something listens on that port of that protocol, on any address.

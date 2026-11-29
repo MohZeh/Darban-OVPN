@@ -1297,9 +1297,13 @@ bash "$next/scripts/build-core.sh" "$ARCH" >/dev/null
 bash "$next/setup/install.sh"
 [[ $(darban version) == 9.9.9 && $("$CORE" version) == 9.9.9 ]]
 # The update placed the manager's modules where bin/darban sources them.
+gen=$(sed -n "s/^DARBAN_GEN='\([^:']*\):[0-9]*'\$/\1/p" /usr/local/sbin/darban)
+[[ -n $gen ]] || { echo 'FAIL: the update gave the manager no generation.'; exit 1; }
 for module in "$next"/lib/darban/*.sh "$next"/lib/darban/screens/*.sh; do
     module=${module#"$next"/lib/darban/}
-    cmp -s "$next/lib/darban/$module" "/usr/local/lib/darban/modules/$module" || { echo "FAIL: the update did not place $module."; exit 1; }
+    # Whole, with one line more: the mark of the generation of this install (#164).
+    cmp -s "$next/lib/darban/$module" <(sed '$d' "/usr/local/lib/darban/modules/$module") || { echo "FAIL: the update did not place $module."; exit 1; }
+    tail -n 1 "/usr/local/lib/darban/modules/$module" | grep -F "DARBAN_GEN-} != '$gen:'" >/dev/null || { echo "FAIL: $module has no mark of this install."; exit 1; }
 done
 systemctl is-active --quiet "$UNIT"
 # T34 and C.12.12: the version restored here has no connection events, as rc.10: their units go first, and the

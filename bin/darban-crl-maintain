@@ -2,7 +2,33 @@
 # Darban OVPN — unattended daily CRL health / renewal.
 set -Eeuo pipefail
 umask 077
+# setup/install.sh writes here the generation of the install and how many files this script sources. Each of them
+# then ends by counting itself when it has that generation (DARBAN_GEN_MARK in lib/common.sh). Empty in a checkout.
+DARBAN_GEN=''
+DARBAN_GEN_SEEN=0
+DARBAN_GEN_ARGS=("$@")
+one_generation() {
+    # An update, and Restore previous version, replace the installed files one by one, each by one rename. A run that
+    # started meanwhile may have sourced lib/common.sh and this script of two installs: it runs nothing of them,
+    # waits a second and starts again, for two minutes at most (#164).
+    local tries=${DARBAN_GEN_WAIT:-0}
+    if [[ -z $DARBAN_GEN || $DARBAN_GEN_SEEN == "${DARBAN_GEN##*:}" ]]; then unset DARBAN_GEN_WAIT; return 0; fi
+    [[ $tries =~ ^[0-9]{1,3}$ ]] || tries=0
+    if (( tries >= 120 )); then
+        printf 'ERROR: %s\n' 'The files of Darban OVPN come from two installs: an update is still running, or one stopped half way. Wait for the update to finish, or run the install again.' >&2
+        exit 1
+    fi
+    if (( tries == 0 )); then printf '%s\n' 'Darban OVPN is being updated; this command starts again in a moment.' >&2; fi
+    sleep 1
+    export DARBAN_GEN_WAIT=$((tries + 1))
+    exec /usr/local/sbin/darban-crl-maintain "${DARBAN_GEN_ARGS[@]}"
+}
+# A file of another install that fails while it is sourced, as one that needs a variable its partner lacks, ends
+# the run here: that run starts again too.
+trap one_generation EXIT
 source /usr/local/lib/darban/common.sh
+trap - EXIT
+one_generation
 
 darban_require_root
 # A restore that stopped half way owns the CA and OpenVPN until it is finished.
