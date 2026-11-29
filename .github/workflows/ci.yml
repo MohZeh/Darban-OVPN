@@ -20,6 +20,10 @@ on:
         description: Only the scale measurements, for a commit whose pull request runs the other tests
         type: boolean
         default: false
+      tunnels:
+        description: Only the test with many real tunnels at once, for a commit whose pull request runs the other tests
+        type: boolean
+        default: false
   workflow_call:
 
 permissions:
@@ -45,9 +49,9 @@ jobs:
       # The slow tests are skipped for documentation only, for a push to main whose exact files its pull request
       # already tested green, for a manual run that asks for the reboot and arm64 tests or the scale measurements
       # only. The unit tests run on a draft too.
-      code: ${{ (steps.tested.outputs.tested == 'true' || inputs.vm_only || inputs.scale) && 'false' || steps.scope.outputs.code }}
+      code: ${{ (steps.tested.outputs.tested == 'true' || inputs.vm_only || inputs.scale || inputs.tunnels) && 'false' || steps.scope.outputs.code }}
       # The slow jobs: the same, but never for a draft.
-      slow: ${{ (steps.tested.outputs.tested == 'true' || inputs.vm_only || inputs.scale || github.event.pull_request.draft) && 'false' || steps.scope.outputs.code }}
+      slow: ${{ (steps.tested.outputs.tested == 'true' || inputs.vm_only || inputs.scale || inputs.tunnels || github.event.pull_request.draft) && 'false' || steps.scope.outputs.code }}
       tree: ${{ steps.source.outputs.tree }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -67,6 +71,9 @@ jobs:
       - name: Only the scale measurements
         if: inputs.scale && !inputs.vm_only
         run: echo 'This manual run asked for the scale measurements only. The other tests are not run here on purpose; the pull request runs them.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Only the test with many tunnels
+        if: inputs.tunnels && !inputs.vm_only && !inputs.scale
+        run: echo 'This manual run asked for the test with many real tunnels only. The other tests are not run here on purpose; the pull request runs them.' >> "$GITHUB_STEP_SUMMARY"
       - name: Decide which tests this change needs
         id: scope
         env:
@@ -435,12 +442,53 @@ jobs:
           if-no-files-found: ignore
           retention-days: 90
 
+  # About 50 real tunnels at once: the tool makes the clients, each connects from a network namespace with a real
+  # OpenVPN client, and each sends pings and a small TCP download through its tunnel. The times to connect, the loss, the
+  # server's CPU and memory, and what darban status and Connected now say go to the summary and to an artifact. It
+  # fails when a tunnel does not connect, a transfer does not finish, the loss is over 2%, or Connected now does not
+  # list every tunnel; a slow time or a high CPU fails nothing. Not on a pull request: weekly, by hand with tunnels,
+  # and on a tag, as release prep.
+  tunnels:
+    name: Tunnels (Ubuntu 24.04, 50 at once)
+    needs: lint
+    if: inputs.tunnels || github.event_name == 'schedule' || github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The toolchain go.mod pins, for darban-core. No module cache: it has no dependency.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build darban-core
+        run: bash scripts/build-core.sh
+      # A mirror that is down or slow must not decide a test: the fastest one goes first.
+      - name: Fastest apt mirror first
+        run: sudo GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" bash scripts/ci-apt-mirrors.sh
+      - name: The runner must not already have a PKI or server
+        run: sudo test ! -e /root/pki && test ! -e /etc/openvpn/server/server.conf
+      - name: Real setup, then all tunnels at once
+        env:
+          TUNNELS: '50'
+        run: sudo GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" bash tests/tunnels-ci.sh --i-know "$TUNNELS" "$RUNNER_TEMP/tunnels"
+      - name: Keep the numbers
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tunnels
+          path: ${{ runner.temp }}/tunnels/
+          if-no-files-found: ignore
+          retention-days: 90
+
   # A real virtual machine, so a real reboot. Not on every push: it takes several minutes.
   reboot:
     name: Reboot test (Ubuntu ${{ matrix.ubuntu }})
     needs: lint
-    # A manual run for the scale measurements only skips it.
-    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.vm_only || !inputs.scale)) || github.ref_type == 'tag'
+    # A manual run for the scale measurements or the tunnels only skips it.
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.vm_only || (!inputs.scale && !inputs.tunnels))) || github.ref_type == 'tag'
     strategy:
       fail-fast: false
       matrix:
@@ -472,7 +520,7 @@ jobs:
   acceptance-arm:
     name: Acceptance (Ubuntu 24.04, arm64)
     needs: lint
-    if: ${{ !github.event.repository.private && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.vm_only || !inputs.scale)) || github.ref_type == 'tag') }}
+    if: ${{ !github.event.repository.private && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.vm_only || (!inputs.scale && !inputs.tunnels))) || github.ref_type == 'tag') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     steps:
@@ -499,9 +547,9 @@ jobs:
     # A draft gets another name too, so the required "CI result" does not exist on it: it cannot merge, and a check
     # that is not red wakes nothing. The name comes from the event's own payload, so a re-run of an old draft run
     # stays a draft result, and a ready pull request, whose run starts at ready_for_review, always gets "CI result".
-    name: "${{ inputs.vm_only && 'VM qualification result' || inputs.scale && 'Scale measurement result' || github.event.pull_request.draft && 'Draft result: Lint and unit tests' || 'CI result' }}"
+    name: "${{ inputs.vm_only && 'VM qualification result' || inputs.scale && 'Scale measurement result' || inputs.tunnels && 'Tunnels result' || github.event.pull_request.draft && 'Draft result: Lint and unit tests' || 'CI result' }}"
     if: always()
-    needs: [lint, test, acceptance, short, restore, scale, acceptance-arm, reboot]
+    needs: [lint, test, acceptance, short, restore, scale, tunnels, acceptance-arm, reboot]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
@@ -514,6 +562,8 @@ jobs:
           SHORT: ${{ needs.short.result }}
           RESTORE: ${{ needs.restore.result }}
           SCALE: ${{ needs.scale.result }}
+          TUNNELS: ${{ needs.tunnels.result }}
+          TUNNELS_ONLY: ${{ inputs.tunnels && 'true' || 'false' }}
           ARM: ${{ needs.acceptance-arm.result }}
           REBOOT: ${{ needs.reboot.result }}
           VM_ONLY: ${{ inputs.vm_only && 'true' || 'false' }}
@@ -521,7 +571,7 @@ jobs:
           DRAFT: ${{ github.event.pull_request.draft && 'true' || 'false' }}
           TREE: ${{ needs.lint.outputs.tree }}
         run: |
-          echo "Lint: $LINT, Test: $TEST, Acceptance: $ACCEPTANCE, terminal, public address and rc.10: $SHORT, restore: $RESTORE, scale: $SCALE, arm64: $ARM, reboot: $REBOOT, code changed: $CODE, reboot and arm64 only: $VM_ONLY, scale only: $SCALE_ONLY"
+          echo "Lint: $LINT, Test: $TEST, Acceptance: $ACCEPTANCE, terminal, public address and rc.10: $SHORT, restore: $RESTORE, scale: $SCALE, tunnels: $TUNNELS, arm64: $ARM, reboot: $REBOOT, code changed: $CODE, reboot and arm64 only: $VM_ONLY, scale only: $SCALE_ONLY, tunnels only: $TUNNELS_ONLY"
           echo "Tree $TREE" >> "$GITHUB_STEP_SUMMARY"
           test "$LINT" = success
           # A draft is named "Draft result: Lint and unit tests", which no rule requires, so it can pass here: it is
@@ -542,8 +592,13 @@ jobs:
           if [ "$SCALE_ONLY" = true ]; then
             test "$SCALE" = success
           fi
+          if [ "$TUNNELS_ONLY" = true ]; then
+            test "$TUNNELS" = success
+          fi
           # Scale runs only when asked for: with the label scale, weekly, or by hand.
           test "$SCALE" = success || test "$SCALE" = skipped
+          # Tunnels run only weekly, by hand, and on a tag: never on a pull request.
+          test "$TUNNELS" = success || test "$TUNNELS" = skipped
           test "$ARM" = success || test "$ARM" = skipped
           test "$REBOOT" = success || test "$REBOOT" = skipped
           if [ "$CODE" = true ]; then
