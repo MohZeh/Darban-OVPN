@@ -128,28 +128,29 @@ idle_rss=$(rss_kb "$SPID")
 # ---------- all tunnels at once ----------
 declare -a done_us=()
 begin=$(now_us)
+# Each client is started, and watched for its own connection every 20 ms, by a subshell of its own, so a time is the
+# client's own and does not wait for the others to be started.
 for (( i = 1; i <= COUNT; i++ )); do
-    ip netns exec "$NSP$i" openvpn --config "$WORK/client-$i.ovpn" --route-nopull --dev tun0 --daemon \
-        --writepid "$WORK/client-$i.pid" --log "$WORK/client-$i.log" --verb 3
+    (
+        ip netns exec "$NSP$i" openvpn --config "$WORK/client-$i.ovpn" --route-nopull --dev tun0 --daemon \n            --writepid "$WORK/client-$i.pid" --log "$WORK/client-$i.log" --verb 3
+        while ! grep -q 'Initialization Sequence Completed' "$WORK/client-$i.log" 2>/dev/null; do
+            (( $(now_us) - begin < CONNECT_LIMIT * 1000000 )) || exit 0
+            sleep 0.02
+        done
+        echo $(( $(now_us) - begin )) >"$WORK/up-$i"
+    ) &
 done
-echo "All $COUNT clients started in $(seconds $(( $(now_us) - begin ))) s."
-remaining=$COUNT
-while (( remaining > 0 )); do
-    for (( i = 1; i <= COUNT; i++ )); do
-        [[ -z ${done_us[i]:-} ]] || continue
-        if grep -q 'Initialization Sequence Completed' "$WORK/client-$i.log" 2>/dev/null; then
-            done_us[i]=$(( $(now_us) - begin ))
-            remaining=$(( remaining - 1 ))
-        fi
-    done
-    (( remaining == 0 )) && break
-    (( $(now_us) - begin < CONNECT_LIMIT * 1000000 )) || break
-    sleep 0.2
+wait
+remaining=0
+for (( i = 1; i <= COUNT; i++ )); do
+    if [[ -s $WORK/up-$i ]]; then
+        done_us[i]=$(<"$WORK/up-$i")
+    else
+        echo "Not connected: ${names[i - 1]}"
+        remaining=$(( remaining + 1 ))
+    fi
 done
 if (( remaining > 0 )); then
-    for (( i = 1; i <= COUNT; i++ )); do
-        [[ -n ${done_us[i]:-} ]] || echo "Not connected: ${names[i - 1]}"
-    done
     fail "$remaining of $COUNT tunnels did not connect in $CONNECT_LIMIT s"
 fi
 printf 'key\tclient\tconnect seconds\tpings sent\tpings received\ttransfer bytes\ttransfer seconds\n' >"$TSV"
