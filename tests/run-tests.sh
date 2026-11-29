@@ -1981,7 +1981,8 @@ while True:
     question = data[12:at + 5]
     name = '.'.join(labels)
     if name in answers:
-        record = b'\xc0\x0c' + struct.pack('>HHIH', 1, 1, 60, 4) + socket.inet_aton(answers[name])
+        head = struct.pack('>HHIH', 1, 1, 60, 4)
+        record = b'\xc0\x0c' + head + socket.inet_aton(answers[name])
         sock.sendto(struct.pack('>HHHHHH', ident, 0x8180, 1, 1, 0, 0) + question + record, peer)
     else:
         sock.sendto(struct.pack('>HHHHHH', ident, 0x8183, 1, 0, 0, 0) + question, peer)

@@ -788,7 +788,8 @@ cat >"$LOG/ask.py" <<'PY'
 import random, socket, struct, sys
 server = sys.argv[1]
 ident = random.randrange(65536)
-query = struct.pack('>HHHHHH', ident, 0x0100, 1, 0, 0, 0) + b'\x07example\x03com\x00' + struct.pack('>HH', 1, 1)
+qtail = struct.pack('>HH', 1, 1)
+query = struct.pack('>HHHHHH', ident, 0x0100, 1, 0, 0, 0) + b'\x07example\x03com\x00' + qtail
 sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 sock.settimeout(5)
 try:
