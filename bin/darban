@@ -157,11 +157,13 @@ main() {
     done
     if (( LIST_ALL )) && [[ $cmd != list ]]; then printf -- '--all only works with list.\n\n' >&2; usage >&2; exit 2; fi
     ui_init
-    setup
+    # darban list checks the CA key with the darban-core call that lays out its table (scr_list).
+    if [[ $cmd == list ]]; then setup later; else setup; fi
     # A restore that stopped half way is finished first; Diagnostics only report it.
     if [[ -f $DARBAN_RESTORE_JOURNAL && $cmd != restore && $cmd != status ]]; then
         run_action restore_resume || true
         SERVER_PROBLEM=$(server_problem)
+        SERVER_CHECK_LATER=0
     fi
     # Diagnostics, updates and removal must work on a broken server; these two cannot.
     if [[ -n $SERVER_PROBLEM ]] && [[ $cmd == list || $cmd == repair-crl || $cmd == connected || $cmd == welcome || $cmd == enable-events ]]; then
@@ -170,10 +172,10 @@ main() {
         exit 1
     fi
     case $cmd in
-        list) run_action list_clients; exit "$ACTION_RC" ;;
+        list) run_action scr_list; exit "$ACTION_RC" ;;
         status) run_action health; exit "$ACTION_RC" ;;
         repair-crl) run_action repair_crl; exit "$ACTION_RC" ;;
-        connected) run_action connected_clients; exit "$ACTION_RC" ;;
+        connected) run_action scr_connected; exit "$ACTION_RC" ;;
         welcome) welcome; exit 0 ;;
         update) run_action update_tool; exit "$ACTION_RC" ;;
         uninstall) run_action uninstall_tool; exit "$ACTION_RC" ;;

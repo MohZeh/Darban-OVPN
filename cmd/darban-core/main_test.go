@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -83,5 +84,32 @@ func TestViews(t *testing.T) {
 	// An index that cannot be read is an error for serials too, never a list of unknown serials.
 	if rc, out, _ := call("index", "--pki", filepath.Join(dir, "none"), "--view", "serials", "--", "0b"); rc != 1 || out != "" {
 		t.Errorf("serials of a missing index: %d %q", rc, out)
+	}
+}
+
+func TestJSONCommand(t *testing.T) {
+	defer func(saved io.Reader) { stdin = saved }(stdin)
+	stdin = strings.NewReader("cancelled\tali\n")
+	if rc, out, _ := call("json"); rc != 0 || out != `[{"kind":"cancelled","name":"ali"}]`+"\n" {
+		t.Errorf("json: %d %q", rc, out)
+	}
+	stdin = strings.NewReader("nonsense\n")
+	if rc, out, errText := call("json"); rc != 1 || out != "" || !strings.HasPrefix(errText, "ERROR: ") {
+		t.Errorf("json of a kind it does not know: %d %q %q", rc, out, errText)
+	}
+	if rc, _, _ := call("json", "extra"); rc != 2 {
+		t.Errorf("json with an argument: %d", rc)
+	}
+}
+
+func TestTableUsageErrors(t *testing.T) {
+	for _, args := range [][]string{
+		{"index", "--pki", "/x", "--view", "table", "--ca-key", "/x/k"},
+		{"index", "--pki", "/x", "--view", "table", "--style", "C_BLINK=x"},
+		{"index", "--pki", "/x", "--view", "table", "--style", "C_BOLD"},
+	} {
+		if rc, out, _ := call(args...); rc != 2 || out != "" {
+			t.Errorf("%q: rc %d, out %q", args, rc, out)
+		}
 	}
 }

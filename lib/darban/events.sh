@@ -532,7 +532,8 @@ events_health() {
 last_seen_label() {
     # last_seen_label <variable> <name> <online list> <events on> <last_seen from the client's record, or -> <now>:
     # sets the variable to now, "12 min ago", "3 h ago", "5 d ago", never, or - when this server does not record it.
-    # No subshell, so the list can call it for each of a thousand clients.
+    # No subshell, so the list could call it for each of a thousand clients. darban-core lays out the list now
+    # (lastSeen, internal/caindex/table.go); the test of its table compares it with the list this laid out.
     local seconds
     if [[ $3 == *$'\n'"$2"$'\n'* ]]; then printf -v "$1" 'now'; return 0; fi
     if [[ ! $5 =~ ^[0-9]{16}$ ]]; then

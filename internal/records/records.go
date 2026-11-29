@@ -1,7 +1,8 @@
 // Package records writes what darban-core hands to the manager in Bash: one record per line, its fields separated
 // by a tab. Bash reads a record with IFS=$'\t' read -r, which treats a tab as white space: two tabs in a row would
 // lose an empty field and shift the others. So a field is never empty, and never holds a tab, a line break or NUL.
-// G4 adds NUL-separated records on fd 3 for its actions; these lines are for the screens that read the CA.
+// The actions of the manager write records of the same form on fd 3 (lib/darban/core.sh, record), and JSON turns
+// them into JSON for a program to read.
 package records
 
 import (

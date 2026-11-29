@@ -73,28 +73,6 @@ human_bytes() {
     awk -v b="$1" 'BEGIN { split("B KB MB GB TB", u, " "); i = 1; while (b >= 1000 && i < 5) { b /= 1000; i++ }
         if (i == 1) printf "%d %s\n", b, u[i]; else printf "%.1f %s\n", b, u[i] }'
 }
-connected_clients() {
-    local rows name address since epoch received sent transport protocol
-    if ! mgmt_available; then
-        info "Not available: this needs a local management interface in server.conf, and socat."
-        return 0
-    fi
-    rows=$(connected_rows) || { fail 'The OpenVPN management interface did not answer.'; return 1; }
-    if [[ -z $rows ]]; then info 'No client is connected right now.'; return 0; fi
-    # Built first and written at once, like the client list: a reader that stops early, such as grep -q, then
-    # finds everything already in the pipe, and the tool does not end on a closed pipe halfway through.
-    local out line
-    printf -v out '  %s%-20s %-15s %-8s %-13s %s%s\n' "$C_BOLD" CLIENT ADDRESS PROTOCOL 'CONNECTED FOR' 'TRAFFIC (down / up)' "$C_RESET"
-    while IFS=$'\t' read -r name address since epoch received sent transport; do
-        case $transport in udp) protocol=UDP ;; tcp) protocol=TCP ;; *) protocol='?' ;; esac
-        printf -v line '  %-20s %-15s %-8s %-13s %s\n' "$(safe_text "$name")" "$(safe_text "$address")" "$protocol" \
-            "$(duration_since "$epoch")" "$(human_bytes "$sent") / $(human_bytes "$received")"
-        out+=$line
-    done <<<"$rows"
-    printf '%s' "$out" || true
-    # The note is for a person; a script reads the table alone.
-    if (( UI_TTY )); then info 'Traffic is for this session only, as the server counts it: down is what the client received.'; fi
-}
 wait_for_connection() {
     # The only proof of the whole path, including the provider's firewall, which nothing here can see.
     # Returns 1 when it cannot help, so the caller pauses instead.

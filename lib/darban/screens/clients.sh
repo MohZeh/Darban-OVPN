@@ -1,53 +1,200 @@
 #!/usr/bin/env bash
-# The screens of the clients: the list, and links and files.
+# The screens of the clients: the list, creating, revoking and sharing a client, links and files, and who is
+# connected. Each asks, then calls the act_ functions of lib/darban/clients.sh.
 # A part of bin/darban, which sources it after lib/darban/paths.sh and lib/darban/config.sh.
 
-list_menu() {
-    list_clients
+scr_list() {
+    # The client table, darban list and menu 2. darban-core lays it out in one call (act_client_table); here the rows
+    # are put in the order of this locale, by rank and name, as before, and the reasons a valid certificate cannot be
+    # revoked are worded. When setup left the CA key for later, darban list checks it first, from the same call.
+    local data kind value cakey=unknown hidden=0 empty=0 head='' tail='' rows text out problem cn code serial reason pending=''
+    { data=$(act_client_table 3>&1 1>&4); } 4>&1 || {
+        value=$?
+        if (( SERVER_CHECK_LATER )); then scr_check_later unknown; fi
+        return "$value"
+    }
+    while IFS=$'\t' read -r kind value; do
+        case $kind in
+            cakey) cakey=$value ;;
+            hidden) hidden=$value ;;
+            empty) empty=1 ;;
+            head) head=$value ;;
+            tail) tail=$value ;;
+            *) break ;;
+        esac
+    done <<<"$data"
+    if (( SERVER_CHECK_LATER )); then scr_check_later "$cakey"; fi
+    LIST_HIDDEN=$hidden
+    if (( empty )); then info 'No clients yet. Create one with menu 1.'; return 0; fi
+    # The rank, then the name, then the whole row, as sort compared them before: darban-core writes each row as it
+    # gave it, with its line after it.
+    rows=$(sed -n 's/^row\t//p' <<<"$data" | sort -t $'\t' -k1,1n -k2,2 | cut -f8-)
+    text=$head
+    if [[ -n $rows ]]; then text+=$rows'\n'; fi
+    printf -v out '%b' "$text$tail"
+    # By name, as the names were sorted before.
+    if [[ $data == *$'\n'block$'\t'* ]]; then
+        while IFS=$'\t' read -r cn code serial; do
+            reason=$(revoke_reason_text "$code" "$cn" "$serial")
+            if [[ -n $reason ]]; then out+=$'\n'"  $C_YELLOW$S_WARN$C_RESET $(safe_text "$cn") cannot be revoked here: $reason"; fi
+        done < <(sed -n 's/^block\t//p' <<<"$data" | sort -t $'\t' -k1,1)
+    fi
+    if [[ $data == *$'\n'pending$'\t'* ]]; then pending=$(sed -n 's/^pending\t//p' <<<"$data" | join_lines) || pending=''; fi
+    if [[ -n $pending ]]; then out+=$'\n'"  $C_RED$S_WARN$C_RESET Revoked but NOT blocked yet: $(safe_text "$pending") $S_ARROW Maintenance $S_CRUMB 2"; fi
+    out+=$'\n'
+    emit "$out"
+}
+scr_check_later() {
+    # scr_check_later <ok|unknown>: the checks setup left to darban list, from the CA key on, with darban-core's word
+    # on the key. A problem is said as bin/darban says one, and ends the command.
+    local problem
+    problem=$(server_files_problem "$SERVER_SERIAL" "$1")
+    if [[ -n $problem ]]; then
+        fail "$problem"
+        info 'Details: sudo darban status'
+        exit 1
+    fi
+    SERVER_CHECK_LATER=0
+}
+scr_list_menu() {
+    scr_list
     (( UI_TTY && LIST_HIDDEN > 0 )) || return 0
     say
     confirm_choice 'Show revoked clients too?' 'No, back to the menu' "Show $LIST_HIDDEN revoked" normal || no_pause
     clear_screen
     section 'Clients, including revoked'
     LIST_ALL=1
-    list_clients
+    scr_list
 }
-links_and_files() {
+scr_create_client() {
+    # scr_create_client [suggested name]: with a suggestion, Enter takes it; without one, Enter cancels.
+    local suggested=${1:-} name similar reason reused=0
+    local hint='Use 1-64 letters, digits, _ or -, starting with a letter or digit. It cannot be "server" or only digits.'
+    profile_preconditions || return 1
+    info 'A name for this person or device, such as ali-phone. Letters, digits, _ and - only.'
+    if [[ -n $suggested ]]; then info "Press Enter to use $suggested, or type a name and press Enter."; fi
+    say
+    while :; do
+        if [[ -n $suggested ]]; then
+            ask "Client name [$suggested]: " || { cancelled; return 0; }
+            REPLY=${REPLY:-$suggested}
+            if ! valid_name "$REPLY"; then warn "$hint"; continue; fi
+        else
+            prompt_valid 'New client name (Enter = cancel): ' valid_name "$hint" || return 0
+        fi
+        name=$REPLY
+        reused=0
+        if name_taken "$name"; then
+            reason=$(name_reuse_block_reason "$name")
+            if [[ -n $reason ]]; then
+                warn "\"$name\" cannot be used: $reason"
+                continue
+            fi
+            confirm_name_reuse "$name" || { say; continue; }
+            reused=1
+        fi
+        break
+    done
+    similar=$(similar_names "$name")
+    if [[ -n $similar ]]; then
+        warn "Existing name(s) differing only in letter case: $similar"
+        confirm_choice "Create \"$name\" anyway?" 'No, do not create it' "Create $name" caution || { cancelled; return 0; }
+    fi
+    act_client_create "$name" "$reused"
+    say
+    if (( ! UI_TTY )); then
+        # A script has nobody to answer the sharing questions.
+        download_panel "$OUT_DIR/$name.ovpn" "Client \"$name\" created and verified"
+        no_pause
+    fi
+    ok "Client \"$name\" created and verified"
+    say
+    share_client "$name"
+    if ! { (( SHARED )) && wait_for_connection "$name"; }; then pause; fi
+    no_pause
+}
+scr_revoke_client() {
+    local name state client_serial db_serial pending unknown data rc=0
+    pending=$(revocation_pending_names | join_lines) || pending=''
+    if [[ -n $pending ]]; then
+        urgent "Revoked but NOT blocked yet: $(safe_text "$pending"). Finish this first: Maintenance $S_CRUMB 2, or: sudo darban repair-crl"
+        say
+    fi
+    pick_client 'Revoke which client?' can_revoke revoke_block_reason || return 0
+    name=$PICKED
+    state=$(client_index_status "$name")
+    [[ $state == V ]] || { warn "Client is not uniquely valid: ${state:-not found}"; return 1; }
+    client_cert_safe "$name" || {
+        warn 'Refused: this is the OpenVPN server certificate or a certificate usable for server authentication.'; return 1;
+    }
+    darban_crl_configured || { warn "server.conf lacks a single 'crl-verify $DARBAN_CRL'; revocation would not be enforced. Fix the server first."; return 1; }
+    # Publishing would be refused after the permanent step, so a rolled-back database stops it here.
+    if darban_crl_signature_ok "$DARBAN_CRL"; then
+        unknown=$(darban_crl_unknown_serials "$DARBAN_CRL") || { fail 'Could not compare the CA database with the published CRL. No changes made.'; return 1; }
+        if [[ -n $unknown ]]; then fail "No changes made. $(darban_rollback_hint)"; return 1; fi
+    fi
+    # A broken CRL must not block an emergency revocation: a complete new CRL is generated and verified below.
+    if ! darban_verify_crl "$DARBAN_CRL"; then
+        warn 'The published CRL is currently unhealthy; this revocation will replace it with a freshly generated, fully verified CRL.'
+    fi
+    client_serial=$(openssl x509 -in "$DARBAN_PKI/issued/$name.crt" -noout -serial | sed 's/^serial=//') || return 1
+    db_serial=$(client_index_serial "$name")
+    [[ $(darban_norm_serial "$client_serial") == "$(darban_norm_serial "$db_serial")" ]] || {
+        warn 'Client certificate serial does not match the CA index. No changes made.'; return 1;
+    }
+    say
+    printf '%sRevoking %s is PERMANENT:%s\n' "$C_BOLD" "$name" "$C_RESET"
+    bullet 'every copy of its .ovpn profile stops working for new connections'
+    bullet 'this certificate can never be restored; only a new one can be issued later'
+    bullet 'the server-side copy is deleted; copies on devices cannot be deleted remotely'
+    say
+    confirm_choice "Revoke $name permanently?" 'No, keep this client' "Revoke $name" danger "$name" || { cancelled; return 0; }
+    capture_records data act_client_revoke "$name" "$client_serial" "$db_serial" || rc=$?
+    if (( rc != 0 && rc != ACT_PARTIAL )); then return "$rc"; fi
+    if [[ $'\n'$data$'\n' == *$'\n'open_session$'\t'* ]]; then restart_for_revoked "$name"; fi
+    say
+    if (( rc == ACT_PARTIAL )); then
+        warn "$name is revoked; link cleanup unfinished. Finish it: Maintenance $S_CRUMB 2, or: sudo darban repair-crl"
+        return 1
+    fi
+    ok "$name is revoked."
+}
+scr_share_profile() {
+    profile_preconditions || return 1
+    pick_client 'Share which client?' can_reexport export_block_reason || return 0
+    act_profile_write "$PICKED" 'profile rebuilt'
+    clear_screen
+    share_client "$PICKED"
+    if (( SHARED )) && wait_for_connection "$PICKED"; then no_pause; fi
+}
+scr_links_and_files() {
     # Menu 6: the links still open and the profile files kept on the server. Choosing a row shows what can be
     # done with it; nothing is removed by its number alone.
-    local meta name state expires now left i cn path serial label any_read=0
+    local data kind name ref expires state label now left i any_read=0
     local -a kinds=() refs=() names=() details=()
     # A file made before this version gets its record, and one whose time is up goes, as the five-minute check
     # would do: the list then shows only what is still there.
-    if ca_lock; then sweep_files 2>/dev/null || true; expire_schedule 2>/dev/null || true; ca_unlock; fi
+    act_files_sweep
     now=$(date -u +%s)
-    if [[ -d $LINK_DIR ]]; then
-        for meta in "$LINK_DIR"/*.meta; do
-            [[ -e $meta ]] || continue
-            expires=$(awk -F= '$1=="expires" {print $2}' "$meta")
-            if [[ ! $expires =~ ^[0-9]+$ ]] || (( expires <= now )); then
-                if ca_lock; then links_locked rm -f -- "$meta" "${meta%.meta}.ovpn" "${meta%.meta}.url" || true; ca_unlock; fi
-                continue
-            fi
-            name=$(awk -F= '$1=="name" {print $2}' "$meta")
-            state=$(awk -F= '$1=="downloads" {print $2}' "$meta")
-            if [[ $state =~ ^[1-9][0-9]*$ ]]; then state='downloaded'; else state='not downloaded yet'; fi
-            left=$(time_left "$expires" "$now")
-            kinds+=(link) refs+=("$meta") names+=("$name") details+=("$left left $S_SEP $state")
-        done
-    fi
-    while IFS=$'\t' read -r cn _ _ serial; do
-        if is_server_serial "$serial"; then continue; fi
-        path=$(profile_path "$cn") || continue
-        if share_record_read "$path"; then
-            left="$(time_left "$SR_EXPIRES" "$now") left"
-            label=$(kept_read_label "$cn")
-            if [[ $label == "file read" ]]; then any_read=1; fi
-            kinds+=(file) refs+=("$path") names+=("$cn") details+=("$left${label:+ $S_SEP $label}")
-        else
-            kinds+=(file) refs+=("$path") names+=("$cn") details+=("$path")
-        fi
-    done < <(client_effective_rows)
+    capture_records data act_shares_list "$now"
+    while IFS=$'\t' read -r kind name ref expires state; do
+        case $kind in
+            link)
+                if [[ $state =~ ^[1-9][0-9]*$ ]]; then state='downloaded'; else state='not downloaded yet'; fi
+                if [[ $name == - ]]; then name=''; fi
+                left=$(time_left "$expires" "$now")
+                kinds+=(link) refs+=("$ref") names+=("$name") details+=("$left left $S_SEP $state") ;;
+            file)
+                if [[ $expires != - ]]; then
+                    left="$(time_left "$expires" "$now") left"
+                    case $state in read) label='file read' ;; unread) label='not read yet' ;; *) label='' ;; esac
+                    if [[ $label == "file read" ]]; then any_read=1; fi
+                    kinds+=(file) refs+=("$ref") names+=("$name") details+=("$left${label:+ $S_SEP $label}")
+                else
+                    kinds+=(file) refs+=("$ref") names+=("$name") details+=("$ref")
+                fi ;;
+        esac
+    done <<<"$data"
     info 'A link works until its time is up, or until the client connects.'
     info 'A file on the server goes the same way. At its time it is deleted within seconds as a rule, and by the next five-minute check at the latest.'
     if (( any_read )); then info 'file read: the file was read after it was made; Darban cannot tell by whom.'; fi
@@ -70,7 +217,7 @@ links_and_files() {
 }
 link_actions() {
     # link_actions <meta> <name>: show the link again, or cancel it.
-    local meta=$1 name=$2 saved=${1%.meta}.url url='' locked=''
+    local meta=$1 name=$2 saved=${1%.meta}.url url='' locked='' rc=0
     if [[ -s $saved ]]; then { IFS= read -r url; IFS= read -r locked; } <"$saved" || true; fi
     if [[ -n $url ]]; then
         choose_one "The link for $name" 'Show the link again and copy it' 'Cancel the link' 'Back' || return 0
@@ -88,15 +235,9 @@ link_actions() {
             hr
             present_link "$url" '' "$(link_note)" ;;
         2)
-            # The CA lock first, then the lock of the link files, which a download holds while it claims the link: in
-            # that order everywhere, so the cancel waits for a download in progress and never meets half of it.
-            ca_lock || return 1
-            # Checked again under the lock: the link may have ended meanwhile, at its client's first connection.
-            if [[ ! -e $meta ]]; then ca_unlock; info "The link for \"$(safe_text "$name")\" has already ended."; return 0; fi
-            links_locked rm -f -- "$meta" "${meta%.meta}.ovpn" "$saved" || return 1
-            ca_unlock
-            audit "temporary link cancelled: $name"
-            ok "Link for \"$(safe_text "$name")\" cancelled." ;;
+            act_link_cancel "$meta" "$name" || rc=$?
+            if (( rc == ACT_NOT_FOUND )); then return 0; fi
+            return "$rc" ;;
     esac
 }
 file_actions() {
@@ -105,6 +246,40 @@ file_actions() {
     choose_one "The file for $name" 'Show the download commands and copy one' 'Delete the file' 'Back' || return 0
     case $CHOSEN in
         1) say; share_by_download "$name" ;;
-        2) delete_server_copy "$name" ;;
+        2) scr_file_delete "$name" ;;
     esac
+}
+scr_file_delete() {
+    # scr_file_delete <name>: the .ovpn file kept on the server, and the copy made for the SSH user.
+    local name=$1 path home_copy=''
+    path=$OUT_DIR/$name.ovpn
+    if share_record_read "$path"; then home_copy=$(home_copy_of_share "$SR_ID") || home_copy=''; fi
+    info 'The certificate stays valid, and the profile can be shared again later.'
+    info 'Copies already downloaded to devices are not affected.'
+    if [[ -n $home_copy ]]; then info "The copy made for ${HC_USER:-$DOWNLOAD_SSH_USER} is deleted too: $home_copy"; fi
+    confirm_choice "Delete $path?" 'No, keep it' 'Delete the file' danger || { cancelled; return 0; }
+    act_file_delete "$name"
+}
+scr_connected() {
+    local data rc=0 kind name address since epoch received sent transport protocol out line
+    { data=$(act_sessions 3>&1 1>&4); } 4>&1 || rc=$?
+    if (( rc == ACT_UNAVAILABLE )); then
+        info "Not available: this needs $(engine_sessions_need)."
+        return 0
+    fi
+    if (( rc != 0 )); then fail 'The OpenVPN management interface did not answer.'; return 1; fi
+    if [[ -z $data ]]; then info 'No client is connected right now.'; return 0; fi
+    # Built first and written at once, like the client list: a reader that stops early, such as grep -q, then
+    # finds everything already in the pipe, and the tool does not end on a closed pipe halfway through.
+    printf -v out '  %s%-20s %-15s %-8s %-13s %s%s\n' "$C_BOLD" CLIENT ADDRESS PROTOCOL 'CONNECTED FOR' 'TRAFFIC (down / up)' "$C_RESET"
+    while IFS=$'\t' read -r kind name address since epoch received sent transport; do
+        if [[ $address == - ]]; then address=''; fi
+        case $transport in udp) protocol=UDP ;; tcp) protocol=TCP ;; *) protocol='?' ;; esac
+        printf -v line '  %-20s %-15s %-8s %-13s %s\n' "$(safe_text "$name")" "$(safe_text "$address")" "$protocol" \
+            "$(duration_since "$epoch")" "$(human_bytes "$sent") / $(human_bytes "$received")"
+        out+=$line
+    done <<<"$data"
+    printf '%s' "$out" || true
+    # The note is for a person; a script reads the table alone.
+    if (( UI_TTY )); then info 'Traffic is for this session only, as the server counts it: down is what the client received.'; fi
 }

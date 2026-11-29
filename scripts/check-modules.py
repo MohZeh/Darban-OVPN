@@ -18,6 +18,11 @@
    CLIENT_LIST, "status 3"), the openvpn binary, a push line of server.conf, and the client-connect and
    client-disconnect lines. The other modules call the engine_* functions instead. ENGINE_ALLOWED lists the few
    exceptions, each with its reason.
+6. An act_ function never asks and never reads the terminal, itself or through any function it calls, however deep: it
+   reaches no prompt of lib/ui.sh (PROMPTS), no read whose input is not redirected or piped, no select and no
+   /dev/tty. The calls are found by name in each body, outside comments, quoted text and here-documents; a function
+   called by a name held in a variable is not followed. --self-test plants such calls, two deep among them, and
+   fails unless each is caught and the reads from files, here-strings and pipes are not.
 """
 import collections
 import os
@@ -164,7 +169,264 @@ def base_functions(base):
     return names
 
 
+PROMPTS = ('ask', 'prompt_valid', 'confirm_line', 'confirm_choice', 'choose_one', 'pause')
+ACTION_PREFIX = 'act_'
+NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
+HEREDOC = re.compile(r'(?<!<)<<-?\s*([\'"]?)([A-Za-z_][A-Za-z0-9_]*)\1')
+READ = re.compile(r'(?<![\w$.{/=-])read(?![\w=)-])')
+SELECT = re.compile(r'(?:^|[;&|({]|\b(?:then|do|else)\b)\s*select\s+\w+\s+in\b')
+
+
+def function_bodies(text):
+    """Each function of a file, by name: the lines of its body, the line of its name first, and its line number."""
+    lines = text.splitlines()
+    found = {}
+    number = 0
+    while number < len(lines):
+        match = FUNCTION.match(lines[number])
+        if match and not lines[number][:1].isspace():
+            start = number
+            if not (lines[number].rstrip().endswith('}') and lines[number].count('{') <= lines[number].count('}')):
+                number += 1
+                while number < len(lines) and lines[number].rstrip() != '}':
+                    number += 1
+            body = lines[start:number + 1]
+            body[0] = body[0][match.end():]
+            found[match.group(1)] = (start + 1, body)
+        number += 1
+    return found
+
+
+def code_lines(lines):
+    """The lines of a body as Bash runs them: no comments, no here-document, no text in quotes. What a "$(...)" inside
+    double quotes runs is kept, so a call there still counts."""
+    kept = []
+    waiting = None
+    for line in lines:
+        if waiting is not None:
+            kept.append('')
+            if line.strip() == waiting:
+                waiting = None
+            continue
+        kept.append(line)
+        if (match := HEREDOC.search(line)) and not line.lstrip().startswith('#'):
+            waiting = match.group(2)
+    text = '\n'.join(kept)
+    out = []
+    stack = [['code', 0]]
+    i = 0
+    while i < len(text):
+        c = text[i]
+        state = stack[-1][0]
+        if c == '\n':
+            out.append(c)
+            if state == 'comment':
+                stack.pop()
+            i += 1
+            continue
+        if state == 'comment':
+            i += 1
+            continue
+        if state in ('sq', 'ansi'):
+            if state == 'ansi' and c == '\\':
+                out.append('  ')
+                i += 2
+                continue
+            if c == "'":
+                stack.pop()
+            out.append(' ')
+            i += 1
+            continue
+        if state == 'dq':
+            if c == '\\':
+                out.append('  ')
+                i += 2
+                continue
+            if c == '"':
+                stack.pop()
+                out.append(' ')
+            elif text.startswith('$(', i) and not text.startswith('$((', i):
+                stack.append(['code', 1])
+                out.append('$(')
+                i += 2
+                continue
+            else:
+                out.append(' ')
+            i += 1
+            continue
+        # code, at the top or inside "$(...)"
+        if c == '\\':
+            out.append(text[i:i + 2])
+            i += 2
+            continue
+        if c == "'":
+            stack.append(['ansi' if i > 0 and text[i - 1] == '$' else 'sq', 0])
+            out.append(' ')
+        elif c == '"':
+            stack.append(['dq', 0])
+            out.append(' ')
+        elif c == '#' and (i == 0 or text[i - 1] in ' \t\n;&|('):
+            stack.append(['comment', 0])
+        elif c == '(':
+            stack[-1][1] += 1
+            out.append(c)
+        elif c == ')':
+            out.append(c)
+            if len(stack) > 1:
+                stack[-1][1] -= 1
+                if stack[-1][1] == 0:
+                    stack.pop()
+        else:
+            out.append(c)
+        i += 1
+    return ''.join(out).split('\n')
+
+
+def terminal_reads(raw, code):
+    """Where a body reads the terminal: a read whose input is not redirected or piped, select, or /dev/tty."""
+    found = []
+    for number, line in enumerate(raw):
+        if '/dev/tty' in line and not line.lstrip().startswith('#'):
+            found.append((number, '/dev/tty'))
+    for number, line in enumerate(code):
+        if SELECT.search(line):
+            found.append((number, 'select'))
+        for match in READ.finditer(line):
+            before, after = line[:match.start()], line[match.end():]
+            if '<' in after or re.search(r'(?<!\|)\|(?!\|)', before):
+                continue
+            if re.search(r'\b(?:while|until)\b', before) and loop_redirected(code, number):
+                continue
+            found.append((number, 'read'))
+    return found
+
+
+def loop_redirected(code, number):
+    """Whether the while or until loop that starts on this line has its input redirected at its done."""
+    depth = 0
+    for line in code[number:]:
+        for word in re.findall(r'(?<![\w$-])(do|done)(?![\w-])', line):
+            depth += 1 if word == 'do' else -1
+            if depth == 0:
+                return bool(re.search(r'\bdone\b\s*<', line))
+    return False
+
+
+def action_problems(files):
+    """No act_ function calls a prompt of lib/ui.sh or reads the terminal, itself or through any function it calls."""
+    bodies = {}
+    for path, text in files.items():
+        for name, (start, body) in function_bodies(text).items():
+            bodies.setdefault(name, []).append((path, start, body))
+    problems = []
+    ui = function_bodies(files.get('lib/ui.sh', ''))
+    for prompt in PROMPTS:
+        if prompt not in ui:
+            problems.append(f'lib/ui.sh: no {prompt}(), which this check counts as a prompt; update PROMPTS')
+    calls, reads = {}, {}
+    for name, places in bodies.items():
+        calls[name] = set()
+        for path, start, body in places:
+            code = code_lines(body)
+            for line in code:
+                for match in NAME.finditer(line):
+                    word, a, b = match.group(), match.start(), match.end()
+                    if word not in bodies or (a and line[a - 1] in '$-./{@:') or line[b:b + 1] in '=[-./' or line[b:b + 2] == '+=':
+                        continue
+                    calls[name].add(word)
+            for number, what in terminal_reads(body, code):
+                reads.setdefault(name, f'{path}:{start + number}: {what}')
+    for action in sorted(name for name in bodies if name.startswith(ACTION_PREFIX)):
+        parent = {action: None}
+        queue = [action]
+        while queue:
+            name = queue.pop(0)
+            why = 'a prompt of lib/ui.sh' if name in PROMPTS else (f'reads the terminal ({reads[name]})' if name in reads else '')
+            if why:
+                chain = []
+                step = name
+                while step is not None:
+                    chain.append(step)
+                    step = parent[step]
+                path, start, _ = bodies[action][0]
+                problems.append(f'{path}:{start}: {action} asks or reads the terminal: {" -> ".join(reversed(chain))}, {why}; '
+                                f'an act_ function takes its answers as arguments, and its screen asks')
+                continue
+            for callee in sorted(calls.get(name, ())):
+                if callee not in parent:
+                    parent[callee] = name
+                    queue.append(callee)
+    return problems
+
+
+SELF_TEST = {
+    'lib/ui.sh': '''ask() {
+    read -r -p "$1" REPLY
+}
+prompt_valid() { ask "$1"; }
+confirm_line() { ask "$1"; }
+confirm_choice() { ask "$1"; }
+choose_one() { ask "$1"; }
+pause() { ask 'Enter'; }
+info() { printf '%s\\n' "$*"; }
+''',
+    'lib/darban/planted.sh': '''act_planted() {
+    local name
+    name=$(planted_helper "$1")
+}
+planted_helper() { planted_inner; }
+planted_inner() {
+    # ask, in a comment, is no call
+    info 'ask nobody'
+    ask 'Name: '
+}
+act_reads() { planted_reader; }
+planted_reader() { other_reader; }
+other_reader() {
+    IFS= read -r line
+}
+act_selects() { select x in a b; do break; done; }
+act_tty() { planted_tty; }
+planted_tty() { printf x >/dev/tty; }
+act_clean() {
+    local line a b pause=1
+    while IFS= read -r line; do
+        info "$line"
+    done <"$1"
+    IFS=$'\\t' read -r a b <<<"$2"
+    printf '%s\\n' "$1" | while read -r line; do :; done
+    { IFS= read -r a; IFS= read -r b; } <"$1"
+    info "Not asked: $(printf 'ask %s' "$a")" "$pause" ${#a} $#
+    cat <<EOF
+ask
+EOF
+}
+''',
+}
+
+
+def self_test():
+    """A planted prompt two calls deep, and a read, select and /dev/tty, are caught; reads from files are not."""
+    problems = action_problems(SELF_TEST)
+    text = '\n'.join(problems)
+    wanted = ['act_planted asks or reads the terminal: act_planted -> planted_helper -> planted_inner -> ask, a prompt',
+              'act_reads asks or reads the terminal: act_reads -> planted_reader -> other_reader, reads the terminal',
+              'act_selects asks or reads the terminal: act_selects, reads the terminal', 'act_tty asks or reads the terminal']
+    failed = [want for want in wanted if want not in text]
+    if any('act_clean' in problem for problem in problems):
+        failed.append('act_clean was reported, though it only reads files, here-strings and pipes')
+    if len(problems) != len(wanted):
+        failed.append(f'{len(problems)} problems, not {len(wanted)}: {problems}')
+    for problem in failed:
+        print(f'ERROR: self-test: {problem}', file=sys.stderr)
+    print(f'Self-test of the check of the actions: {len(wanted) - len(failed)} of {len(wanted)} caught as planted; '
+          f'{len(failed)} problem(s).')
+    return 1 if failed else 0
+
+
 def main():
+    if sys.argv[1:] == ['--self-test']:
+        return self_test()
     base = sys.argv[1] if len(sys.argv) > 1 else ''
     title = os.environ.get('TITLE', '').strip().splitlines()[0:1]
     title = title[0] if title else ''
@@ -174,6 +436,7 @@ def main():
     problems += found
     problems += global_problems(files)
     problems += engine_problems(files)
+    problems += action_problems(files)
     compared = 'not compared with a base'
     if base and not re.fullmatch(r'0+', base) and REFACTOR.match(title):
         before = base_functions(base)
