@@ -66,6 +66,10 @@ fi
 # that stopped half way owns the CA and OpenVPN, and its journal refuses this lock to anyone else; the files of the
 # tool are neither, so they are replaced all the same, and the restore is finished just below, once this lock is
 # given back: darban restore --resume takes it itself.
+# Each file goes in place by one rename, so a reader never meets half of it. bin/darban and darban-crl-maintain, and
+# every file they source, carry this generation, so a run that starts while they are replaced and meets two of them
+# waits and starts again instead of running a mix (#164). Each install has its own, even of the same version.
+GEN=$(date -u +%Y%m%dT%H%M%SZ).$$.$RANDOM$RANDOM
 DARBAN_RESTORE_OWNER=1 darban_lock 60 || { echo 'INSTALL INCOMPLETE: another Darban operation holds the lock. Nothing was replaced. Run the same command again.' >&2; exit 1; }
 # Written last, so a run that stops half way is repaired by the next one, even with the same version.
 rm -f -- "$LIB/.installed"
@@ -94,23 +98,23 @@ fi
 # run while this install goes on.
 darban_core_place "$CORE_NEW" "$LIB/darban-core"
 DARBAN_CORE=$LIB/darban-core
-install -o root -g root -m 600 lib/common.sh "$LIB/common.sh"
-install -o root -g root -m 600 lib/ui.sh "$LIB/ui.sh"
-install -o root -g root -m 600 lib/linkd.py "$LIB/linkd.py"
-install -o root -g root -m 600 lib/backup.py "$LIB/backup.py"
-install -o root -g root -m 600 lib/geolist.py "$LIB/geolist.py"
-install -o root -g root -m 700 setup/get.sh "$LIB/get.sh"
-install -o root -g root -m 700 setup/uninstall.sh "$LIB/uninstall.sh"
-install -o root -g root -m 700 setup/remove-server.sh "$LIB/remove-server.sh"
+darban_place_file 600 lib/common.sh "$LIB/common.sh" sourced "$GEN"
+darban_place_file 600 lib/ui.sh "$LIB/ui.sh" sourced "$GEN"
+darban_place_file 600 lib/linkd.py "$LIB/linkd.py"
+darban_place_file 600 lib/backup.py "$LIB/backup.py"
+darban_place_file 600 lib/geolist.py "$LIB/geolist.py"
+darban_place_file 700 setup/get.sh "$LIB/get.sh"
+darban_place_file 700 setup/uninstall.sh "$LIB/uninstall.sh"
+darban_place_file 700 setup/remove-server.sh "$LIB/remove-server.sh"
 # The manager's modules, which bin/darban sources from $LIB/modules. They come before the manager itself, so a run
 # that stops half way never leaves a manager that sources a module it does not have.
 # The screens are in a folder of their own, as in lib/darban.
 install -d -o root -g root -m 700 "$LIB/modules" "$LIB/modules/screens"
 for module in lib/darban/*.sh lib/darban/screens/*.sh; do
-    install -o root -g root -m 600 "$module" "$LIB/modules/${module#lib/darban/}"
+    darban_place_file 600 "$module" "$LIB/modules/${module#lib/darban/}" sourced "$GEN"
 done
-install -o root -g root -m 700 bin/darban-crl-maintain /usr/local/sbin/darban-crl-maintain
-install -o root -g root -m 700 bin/darban /usr/local/sbin/darban
+darban_place_file 700 bin/darban-crl-maintain /usr/local/sbin/darban-crl-maintain entry "$GEN"
+darban_place_file 700 bin/darban /usr/local/sbin/darban entry "$GEN"
 install -o root -g root -m 644 systemd/darban-crl.service /etc/systemd/system/darban-crl.service
 install -o root -g root -m 644 systemd/darban-crl.timer /etc/systemd/system/darban-crl.timer
 install -o root -g root -m 644 systemd/darban-links.service /etc/systemd/system/darban-links.service
@@ -121,7 +125,7 @@ install -o root -g root -m 644 systemd/darban-geo.timer /etc/systemd/system/darb
 # Connection events. The script OpenVPN runs lives outside $LIB, where OpenVPN's user can run it, so no uninstall
 # or restore of any version leaves server.conf naming a script that is gone.
 install -d -o root -g root -m 755 /usr/local/libexec
-install -o root -g root -m 755 bin/darban-ovpn-event /usr/local/libexec/darban-ovpn-event
+darban_place_file 755 bin/darban-ovpn-event /usr/local/libexec/darban-ovpn-event
 for unit in darban-events-setup.service darban-events.path darban-events.service darban-sweep.timer darban-sweep.service darban-expire.service; do
     install -o root -g root -m 644 "systemd/$unit" "/etc/systemd/system/$unit"
 done

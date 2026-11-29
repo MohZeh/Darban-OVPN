@@ -256,9 +256,10 @@ restore_previous() {
         systemctl disable --now darban-geo.timer >/dev/null 2>&1 || true
         rm -f -- "$UNIT_DIR/darban-geo.timer" "$UNIT_DIR/darban-geo.service"
     fi
-    # The library, with the modules of the manager, before the manager that sources them.
-    # darban-core by one rename, the copy that ran, never by a copy over the running file.
-    find "$newest/lib" -mindepth 1 -maxdepth 1 ! -name darban-core -exec cp -a -t "$DARBAN_LIB/" -- {} + && darban_core_place "$core_new" "$DARBAN_CORE" && cp -a -- "$newest/sbin/." "$SBIN_DIR/" && cp -a -- "$newest/units/." "$UNIT_DIR/" || {
+    # The library, with the modules of the manager, before the manager that sources them. Each file by one rename, as
+    # an update puts them, never a copy over a file a running script reads: a run that starts meanwhile and meets two
+    # versions waits for the manager of the one restored (#164). darban-core by one rename too, the copy that ran.
+    darban_place_tree "$newest/lib" "$DARBAN_LIB" darban-core && darban_core_place "$core_new" "$DARBAN_CORE" && darban_place_tree "$newest/sbin" "$SBIN_DIR" && cp -a -- "$newest/units/." "$UNIT_DIR/" || {
         critical_end
         urgent "The restore did not finish. The files are in $newest."
         return 1

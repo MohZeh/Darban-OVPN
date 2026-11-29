@@ -3034,9 +3034,9 @@ test_an_update_places_the_modules_before_the_manager() {
     # manager whose modules are not there yet: the modules go first, the manager last.
     local modules manager module sourced
     modules=$(grep -n '^for module in lib/darban/\*\.sh lib/darban/screens/\*\.sh; do$' "$REPO/setup/install.sh" | cut -d: -f1)
-    manager=$(grep -n '^install .* bin/darban /usr/local/sbin/darban$' "$REPO/setup/install.sh" | cut -d: -f1)
+    manager=$(grep -n '^darban_place_file 700 bin/darban /usr/local/sbin/darban entry "$GEN"$' "$REPO/setup/install.sh" | cut -d: -f1)
     [[ -n $modules && -n $manager ]] && (( modules < manager )); rc_is 'install.sh places the modules before the manager' 0 "$?"
-    grep -qF -- '-exec cp -a -t "$DARBAN_LIB/" -- {} + && darban_core_place "$core_new" "$DARBAN_CORE" && cp -a -- "$newest/sbin/." "$SBIN_DIR/"' "$REPO/lib/darban/tool.sh"
+    grep -qF -- 'darban_place_tree "$newest/lib" "$DARBAN_LIB" darban-core && darban_core_place "$core_new" "$DARBAN_CORE" && darban_place_tree "$newest/sbin" "$SBIN_DIR"' "$REPO/lib/darban/tool.sh"
     rc_is 'the previous version gets its library before its manager' 0 "$?"
     # The manager sources each module of lib/darban, its screens included, once, from where install.sh puts it,
     # paths.sh first.
@@ -3045,6 +3045,77 @@ test_an_update_places_the_modules_before_the_manager() {
     rc_is 'each module is sourced once' "$(cd "$REPO/lib/darban" && printf '%s\n' *.sh screens/*.sh | sort)" "$(sort <<<"$sourced")"
     for module in $sourced; do
         [[ -s $E/lib/modules/$module ]]; rc_is "the fake server has $module where install.sh puts it" 0 "$?"
+    done
+}
+
+test_each_run_loads_one_install() {
+    # N4 (#164): install.sh puts each file in place by one rename, and stamps bin/darban and every file it sources with
+    # the generation of the install. A run that met files of two installs runs nothing of them, waits, and starts
+    # again; once the files are whole, it runs.
+    local dir=$WORK/one-install out rc count module version file
+    rm -rf "$dir"; mkdir -p "$dir/lib/modules/screens"
+    count=$(grep -c '^source /usr/local/lib/darban/' "$REPO/bin/darban")
+    printf 'x=1\n' >"$dir/plain.sh"; printf 'x=1' >"$dir/no-newline.sh"
+    # As install.sh places them, without the chown to root this runner cannot do.
+    place_one() { bash -c 'set -Eeuo pipefail; source "$1/lib/common.sh"; chown() { :; }; shift; darban_place_file "$@"' _ "$REPO" "$@"; }
+    place_one 600 "$REPO/lib/common.sh" "$dir/lib/common.sh" sourced G1
+    place_one 600 "$REPO/lib/ui.sh" "$dir/lib/ui.sh" sourced G1
+    for module in "$REPO"/lib/darban/*.sh "$REPO"/lib/darban/screens/*.sh; do
+        place_one 600 "$module" "$dir/lib/modules/${module#"$REPO"/lib/darban/}" sourced G1
+    done
+    place_one 700 "$REPO/bin/darban" "$dir/darban" entry G1
+    place_one 755 "$REPO/bin/darban-ovpn-event" "$dir/event"
+    place_one 600 "$dir/plain.sh" "$dir/plain-g1.sh" sourced G1
+    place_one 600 "$dir/plain.sh" "$dir/plain-g0.sh" sourced G0
+    place_one 600 "$dir/no-newline.sh" "$dir/no-newline-g1.sh" sourced G1
+    cmp -s "$REPO/bin/darban-ovpn-event" "$dir/event"; rc_is 'a file nothing sources is placed as it is' 0 "$?"
+    rc_is 'with the mode given' 755 "$(stat -c %a "$dir/event")"
+    ok_if 'no temp file is left beside it' test -z "$(find "$dir" -maxdepth 1 -name '.*')"
+    cmp -s "$REPO/lib/ui.sh" <(sed '$d' "$dir/lib/ui.sh"); rc_is 'a sourced file is placed whole, with one line more' 0 "$?"
+    rc_is 'a file without a last newline gets its mark on a line of its own' 2 "$(wc -l <"$dir/no-newline-g1.sh")"
+    grep -qx "DARBAN_GEN='G1:$count'" "$dir/darban"; rc_is 'the manager gets the generation and how many files it sources' 0 "$?"
+    cmp -s <(grep -vx "DARBAN_GEN='G1:$count'" "$dir/darban") <(grep -vx "DARBAN_GEN=''" "$REPO/bin/darban"); rc_is 'and nothing else of it changes' 0 "$?"
+    out=$(bash -c 'set -Eeuo pipefail; DARBAN_GEN=G1:3; DARBAN_GEN_SEEN=0; source "$1/plain-g1.sh"; source "$1/no-newline-g1.sh"; source "$1/plain-g0.sh"; source "$1/plain.sh"; echo "seen $DARBAN_GEN_SEEN"' _ "$dir" 2>&1)
+    rc_is 'a file counts only for a manager of its own generation' 'seen 2' "$out"
+    bash -c 'set -Eeuo pipefail; source "$1/plain-g1.sh"; [[ -z ${DARBAN_GEN_SEEN+set} ]]' _ "$dir"; rc_is 'and outside a manager its mark does nothing' 0 "$?"
+    # The manager, sourcing these files instead of the installed ones, and starting itself again from here.
+    sed -i -e "s#^source /usr/local/lib/darban/#source $dir/lib/#" -e "s#exec /usr/local/sbin/darban #exec $dir/darban #" "$dir/darban"
+    version=$(sed -n 's/^DARBAN_VERSION=//p' "$REPO/bin/darban")
+    out=$(env -u DARBAN_GEN_WAIT bash "$dir/darban" version 2>&1); rc=$?
+    rc_is 'files of one install run' 0 "$rc"
+    rc_is 'and say their version' "$version" "$out"
+    # A file of another install, one of an install from before generations, and one of another install that fails
+    # while it is sourced: the run gives up only after its last wait, and runs nothing.
+    printf 'x=$NOT_SET_IN_THIS_INSTALL\n' >"$dir/fails.sh"
+    for kind in other unstamped failing; do
+        case $kind in
+            other) place_one 600 "$REPO/lib/darban/screens/maintenance.sh" "$dir/lib/modules/screens/maintenance.sh" sourced G0 ;;
+            unstamped) place_one 600 "$REPO/lib/darban/screens/maintenance.sh" "$dir/lib/modules/screens/maintenance.sh" ;;
+            failing) place_one 600 "$dir/fails.sh" "$dir/lib/modules/screens/main.sh" sourced G0 ;;
+        esac
+        out=$(DARBAN_GEN_WAIT=119 bash "$dir/darban" version 2>&1); rc=$?
+        rc_not0 "$kind: the run gives up after its last wait" "$rc"
+        has "$kind: it says why" 'The files of Darban OVPN come from two installs' "$out"
+        lacks "$kind: and ran nothing of them" "$version" "$out"
+    done
+    place_one 600 "$REPO/lib/darban/screens/main.sh" "$dir/lib/modules/screens/main.sh" sourced G1
+    # A run that meets a mix waits, and runs once the update has put the last file in place.
+    bash "$dir/darban" version >"$dir/run.out" 2>&1 &
+    sleep 1.5
+    place_one 600 "$REPO/lib/darban/screens/maintenance.sh" "$dir/lib/modules/screens/maintenance.sh" sourced G1
+    wait "$!"; rc=$?
+    out=$(cat "$dir/run.out")
+    rc_is 'a run that waited then runs' 0 "$rc"
+    has 'it said it waits for the update' 'Darban OVPN is being updated; this command starts again in a moment.' "$out"
+    has 'and ran the version that is whole' "$version" "$out"
+    # darban-crl-maintain the same: it sources lib/common.sh only.
+    place_one 700 "$REPO/bin/darban-crl-maintain" "$dir/crl" entry G1
+    grep -qx "DARBAN_GEN='G1:1'" "$dir/crl"; rc_is 'darban-crl-maintain gets the generation, for its one file' 0 "$?"
+    # Each checks right after the last file it sources, before anything else runs.
+    for file in bin/darban bin/darban-crl-maintain; do
+        rc_is "$file checks right after its last source" 'trap - EXIT|one_generation' \
+            "$(awk '/^source \/usr\/local\/lib\/darban\// {seen=1; next} seen && !/^#/ {printf "%s%s", sep, $0; sep="|"; if (++n == 2) exit}' "$REPO/$file")"
+        rc_is "$file is checked when a source fails too" 'trap one_generation EXIT' "$(grep -B 1 -m 1 '^source /usr/local/lib/darban/' "$REPO/$file" | head -n 1)"
     done
 }
 

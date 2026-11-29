@@ -151,6 +151,64 @@ disconnect
 darban status >/dev/null
 echo 'PASS: installed again, it needs no restart, and the connection reaches the client record.'
 
+# N4 (#164): darban started again and again, while updates replace the files and Restore previous version puts the
+# last ones back, never runs files of two installs, and no run fails for that. Two copies of this code tell their
+# files apart: each file the manager sources adds the letter of its copy to PROBE, and "darban probe" prints the
+# letter of the manager, then those.
+probe_tree() {
+    local dir=$LOG/probe-$1 file
+    mkdir "$dir"
+    cp -r setup bin lib systemd VERSION "$dir/"
+    for file in "$dir"/lib/common.sh "$dir"/lib/ui.sh "$dir"/lib/darban/*.sh "$dir"/lib/darban/screens/*.sh; do
+        printf 'PROBE+=%s\n' "$1" >>"$file"
+    done
+    [[ $(tail -n 1 "$dir/bin/darban") == 'main "$@"' ]]
+    sed -i '$d' "$dir/bin/darban"
+    printf '%s\n' "if [[ \${1-} == probe ]]; then printf '%s\\n' \"$1\${PROBE-}\"; exit 0; fi" 'main "$@"' >>"$dir/bin/darban"
+}
+probe_runs() {
+    # probe_runs <log>: "darban probe" until $LOG/probe.stop is there; one line per run, its status and what it printed.
+    local out rc
+    while [[ ! -e $LOG/probe.stop ]]; do
+        rc=0; out=$(/usr/local/sbin/darban probe 2>>"$LOG/probe-wait.txt") || rc=$?
+        printf '%s %s\n' "$rc" "$out" >>"$1"
+    done
+}
+sourced=$(grep -c '^source /usr/local/lib/darban/' bin/darban)
+want_a=A$(printf "%${sourced}s" '' | tr ' ' A)
+want_b=B$(printf "%${sourced}s" '' | tr ' ' B)
+probe_tree A; probe_tree B
+(cd "$LOG/probe-A" && bash setup/install.sh) >"$LOG/probe-install-0.log" 2>&1
+[[ $(/usr/local/sbin/darban probe) == "$want_a" ]]
+grep -x "DARBAN_GEN='[^':]*:$sourced'" /usr/local/sbin/darban >/dev/null
+grep -x "DARBAN_GEN='[^':]*:1'" /usr/local/sbin/darban-crl-maintain >/dev/null
+probe_runs "$LOG/probe-runs-1.txt" & runner1=$!
+probe_runs "$LOG/probe-runs-2.txt" & runner2=$!
+for round in $(seq 1 10); do
+    letter=B; if (( round % 2 == 0 )); then letter=A; fi
+    (cd "$LOG/probe-$letter" && bash setup/install.sh) >"$LOG/probe-install-$round.log" 2>&1
+    /usr/local/sbin/darban-crl-maintain --check >/dev/null
+done
+# The last update put A in place; the way back goes to B, the version it replaced.
+printf '9\n4\n2\n' | /usr/local/sbin/darban >"$LOG/probe-restore.log" 2>&1
+grep 'Restored v' "$LOG/probe-restore.log" >/dev/null
+sleep 2
+touch "$LOG/probe.stop"; wait "$runner1" "$runner2"
+[[ $(/usr/local/sbin/darban probe) == "$want_b" ]]
+/usr/local/sbin/darban-crl-maintain --check >/dev/null
+cat "$LOG"/probe-runs-*.txt >"$LOG/probe-runs.txt"
+runs=$(wc -l <"$LOG/probe-runs.txt")
+bad=$(grep -cvx -e "0 $want_a" -e "0 $want_b" "$LOG/probe-runs.txt" || true)
+waited=$(grep -c '^Darban OVPN is being updated; this command starts again in a moment\.$' "$LOG/probe-wait.txt" || true)
+echo "darban probe ran $runs times during 10 updates and a way back; $waited run(s) met files of two installs and started again."
+if (( bad )); then
+    echo "FAIL: $bad run(s) mixed two installs or failed:"; grep -vx -e "0 $want_a" -e "0 $want_b" "$LOG/probe-runs.txt" | sort | uniq -c | head -n 20
+    exit 1
+fi
+grep -x "0 $want_a" "$LOG/probe-runs.txt" >/dev/null && grep -x "0 $want_b" "$LOG/probe-runs.txt" >/dev/null
+(( waited > 0 )) || { echo 'FAIL: no run met an update half way, so this proved nothing.'; exit 1; }
+echo 'PASS: runs during updates and a way back each ran the files of one install, and none failed for it.'
+
 # T1 (#116): a UDP server from v1.0.1, the release before TCP, keeps its server.conf byte for byte when this code
 # updates it, and its profiles keep connecting.
 REL=v1.0.1
