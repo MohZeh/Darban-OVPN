@@ -1286,7 +1286,7 @@ test_t2_setup_opens_the_tcp_port_in_ufw() {
     out=$(setup_run --proto both --port 21194 --tcp-port 21443 --yes); rc=$?
     rc_is 'both with ufw active finishes' 0 "$rc"
     has 'without --open-ufw it prints both port commands' 'ufw allow 21194/udp, ufw allow 21443/tcp, and: ufw route allow in on tun0 out on eth0' "$out"
-    if grep -q 'ufw allow' "$STUB_LOG"; then result 1 '--yes alone leaves ufw alone'; else result 0 '--yes alone leaves ufw alone'; fi
+    if grep -q 'ufw allow' "$STUB_LOG"; then result 0 '--yes alone leaves ufw alone'; else result 1 '--yes alone leaves ufw alone'; fi
 
     fresh
     prepare_blank_server
@@ -1357,12 +1357,15 @@ test_t2_share_asks_the_protocol_only_with_both() {
     lacks 'a profile shared for one protocol is not called out of date' 'Share it again (menu 5) first' "$out"
 }
 test_t2_share_profiles_have_the_endpoints_of_the_choice() {
+    local out
     with_listeners 'local * 1543 udp' 'local * 443 tcp'
     t2_share_choice '' >/dev/null
     same_profile 'automatic (Enter): the profile of before, byte for byte' profile-both.txt alice
     with_listeners 'local * 1194 udp' 'local * 443 tcp'
-    t2_share_choice 2 >/dev/null
+    out=$(t2_share_choice 2)
     same_profile 'UDP only: the one remote, as a server with UDP only gives' profile-udp.txt alice
+    grep -qx 'protocol=udp' "$E/clients/alice.share"; rc_is 'its record says it was shared for UDP only' 0 "$?"
+    lacks 'and the download panel does not call it old' 'This file points to' "$out"
     t2_share_choice 3 >/dev/null
     same_profile 'TCP only: the one remote, as a server with TCP only gives' profile-tcp.txt alice
     t2_share_choice 1 >/dev/null
@@ -1391,13 +1394,16 @@ test_t2_share_choice_filters_the_endpoint_list() {
     has 'and says so too' 'Unknown protocol for a profile: sctp' "$out"
 }
 test_t2_a_profile_for_one_protocol_matches_the_server() {
-    # The file of a profile shared for UDP only or TCP only still points where the server listens.
+    # The file of a profile shared for UDP only or TCP only still points where the server listens, when its record
+    # says which protocol it was shared for; without that, every remote is compared.
     local both=$'h.example 1194 udp\nh.example 443 tcp'
     in_manager endpoints_current "$both" "$both"; rc_is 'the same endpoints match' 0 "$?"
-    in_manager endpoints_current 'h.example 1194 udp' "$both"; rc_is 'the UDP endpoints alone match' 0 "$?"
-    in_manager endpoints_current 'h.example 443 tcp' "$both"; rc_is 'the TCP endpoints alone match' 0 "$?"
-    in_manager endpoints_current 'h.example 1195 udp' "$both"; rc_is 'a UDP port that changed does not match' 1 "$?"
-    in_manager endpoints_current 'h.example 443 tcp' 'h.example 1194 udp'; rc_is 'a protocol the server lost does not match' 1 "$?"
+    in_manager endpoints_current 'h.example 1194 udp' "$both" udp; rc_is 'the UDP endpoints alone match a UDP only share' 0 "$?"
+    in_manager endpoints_current 'h.example 443 tcp' "$both" tcp; rc_is 'the TCP endpoints alone match a TCP only share' 0 "$?"
+    in_manager endpoints_current 'h.example 1194 udp' "$both"; rc_is 'the UDP endpoints alone, with no protocol in the record, are old' 1 "$?"
+    in_manager endpoints_current 'h.example 443 tcp' "$both" udp; rc_is 'a TCP profile recorded as UDP only does not match' 1 "$?"
+    in_manager endpoints_current 'h.example 1195 udp' "$both" udp; rc_is 'a UDP port that changed does not match' 1 "$?"
+    in_manager endpoints_current 'h.example 443 tcp' 'h.example 1194 udp' tcp; rc_is 'a protocol the server lost does not match' 1 "$?"
     in_manager endpoints_current "$both" 'h.example 1194 udp'; rc_is 'a profile with both, on a server with UDP only, does not match' 1 "$?"
 }
 test_server_setup_keeps_an_apt_source_the_owner_changed() {

@@ -238,15 +238,12 @@ server_endpoints() {
     done <<<"$rows"
 }
 endpoints_current() {
-    # endpoints_current <endpoints of a profile> <endpoints of the server now>: the profile points where the server
-    # listens: at all of it, or at all of what one protocol of it gives, as a profile shared for UDP only or for TCP
-    # only does.
-    local only
-    [[ $1 == "$2" ]] && return 0
-    for only in udp tcp; do
-        [[ $1 == "$(awk -v p="$only" '$3 == p' <<<"$2")" ]] && return 0
-    done
-    return 1
+    # endpoints_current <endpoints of a profile> <endpoints of the server now> [udp|tcp]: the profile points where the
+    # server listens: at all of it, or, for a profile shared for UDP only or TCP only (the protocol its record
+    # names), at all of what that protocol of it gives.
+    local expected=$2
+    if [[ ${3:-} == udp || ${3:-} == tcp ]]; then expected=$(awk -v p="$3" '$3 == p' <<<"$2"); fi
+    [[ $1 == "$expected" ]]
 }
 endpoints_record() {
     # endpoints_record <endpoints>: the "remote" field of a share record, "remote HOST PORT udp|tcp" joined by ";".
@@ -298,7 +295,7 @@ write_profile() {
     # A file written again is a new share: the copy of the one before ends with it.
     home_copy_end_share "$old" 'shared again' || true
     home_copy_report
-    share_record_write "$name" "$share" "$serial" "$(endpoints_record "$endpoints")" || { warn "Could not record when $outfile is deleted; the five-minute check gives it $(hours_label "$(link_hours)")."; return 0; }
+    share_record_write "$name" "$share" "$serial" "$(endpoints_record "$endpoints")" '' "$only" || { warn "Could not record when $outfile is deleted; the five-minute check gives it $(hours_label "$(link_hours)")."; return 0; }
     expire_schedule || warn "The timer that deletes $outfile on time could not be set; the five-minute check deletes it once its time is up."
 }
 security_note() {
@@ -307,14 +304,14 @@ security_note() {
 download_panel() {
     # download_panel <file> <title> [windows|unix|sftp]. Commands are printed uncolored, unindented and one
     # per line, so copying them from the terminal never picks up escape codes or frame characters.
-    local file=$1 title=$2 only=${3:-all} name filename current_remote='' expected cert_exp fetch=${DOWNLOAD_FILE:-$1}
+    local file=$1 title=$2 only=${3:-all} name filename current_remote='' shared_for='' expected cert_exp fetch=${DOWNLOAD_FILE:-$1}
     filename=${file##*/}
     name=${filename%.ovpn}
     ok "$title"
     hr
     # From the record of the file, never from the file itself: a read is what "file read" shows. Without a record,
     # where it points is not known.
-    if share_record_read "$file"; then current_remote=$(record_endpoints "$SR_REMOTE"); fi
+    if share_record_read "$file"; then current_remote=$(record_endpoints "$SR_REMOTE"); shared_for=$SR_PROTOCOL; fi
     kv File "$fetch"
     if [[ -n $current_remote ]]; then
         kv Server "$(endpoints_label "$current_remote")"
@@ -324,7 +321,7 @@ download_panel() {
     if cert_exp=$(cert_end_epoch "$DARBAN_PKI/issued/$name.crt"); then kv 'Valid to' "$(describe_expiry "$cert_exp")"; fi
     # Every remote is compared, in order: a file that lacks the TCP remote of a server with both is old too.
     expected=$(server_endpoints "$(domain)" 2>/dev/null) || expected=''
-    if [[ -n $current_remote ]] && ! endpoints_current "$current_remote" "$expected"; then
+    if [[ -n $current_remote ]] && ! endpoints_current "$current_remote" "$expected" "$shared_for"; then
         warn "This file points to $(endpoints_label "$current_remote") but the server is now $(if [[ -n $expected ]]; then endpoints_label "$expected"; else printf 'in a form this tool cannot read'; fi). Share it again (menu 5) first."
     fi
     say
