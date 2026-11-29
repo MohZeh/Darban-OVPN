@@ -8301,6 +8301,118 @@ test_install_replaces_the_files_under_the_lock() {
     rc_is 'nothing in between takes the lock again' 0 "$?"
 }
 
+# ---------- G4: one profile writer, the endpoint list and the engine boundary ----------
+golden_profile() {
+    # golden_profile <fixture> <name> [share]: the profile the tool wrote before the engine boundary, for this fake
+    # server, from tests/fixtures: each placeholder line is what it stands for, @NAME@ and @SHARE@ the values given.
+    local line
+    while IFS= read -r line; do
+        case $line in
+            @CA@) openssl x509 -in "$PKI/ca.crt" -outform PEM ;;
+            @CERT@) openssl x509 -in "$PKI/issued/$2.crt" -outform PEM ;;
+            @KEY@) cat -- "$PKI/private/$2.key" ;;
+            @TLS@) cat -- "$E/server/tls-crypt.key" ;;
+            *) line=${line//@NAME@/$2}; printf '%s\n' "${line//@SHARE@/${3:-}}" ;;
+        esac
+    done <"$HERE/fixtures/$1"
+}
+same_profile() {
+    # same_profile <check> <fixture> <name> [share]: the profile of <name> is the fixture, byte for byte.
+    if cmp -s <(golden_profile "$2" "$3" "${4:-}") "$E/clients/$3.ovpn"; then result 1 "$1"; return; fi
+    result 0 "$1"
+    diff <(golden_profile "$2" "$3" "${4:-}" | scrub) <(scrub <"$E/clients/$3.ovpn") | head -20 | sed 's/^/    | /'
+}
+test_g4_profiles_are_as_before() {
+    with_listeners 'port 1194' 'proto udp4'
+    menu '1\nudpgold\n0\n' >/dev/null
+    same_profile 'UDP only: the profile is the one of before, byte for byte' profile-udp.txt udpgold
+    with_listeners 'port 443' 'proto tcp4-server'
+    menu '1\ntcpgold\n0\n' >/dev/null
+    same_profile 'TCP only: the profile is the one of before, byte for byte' profile-tcp.txt tcpgold
+    with_listeners 'local * 1543 udp' 'local * 443 tcp'
+    menu '1\nbothgold\n0\n' >/dev/null
+    same_profile 'both: the profile is the one of before, byte for byte' profile-both.txt bothgold
+    with_listeners 'port 1194' 'proto udp4'
+    echo 'SHARE_ID_IN_PROFILE=yes' >> "$E/cfg/config"
+    menu '1\nsharegold\n0\n' >/dev/null
+    same_profile 'with the share in the profile: the one of before, byte for byte' profile-share.txt sharegold \
+        "$(sed -n 's/^share_id=//p' "$E/clients/sharegold.share")"
+    [[ ! -e $E/cfg/endpoints ]]; rc_is 'this server has no stored endpoint list' 0 "$?"
+}
+test_g4_profile_refuses_control_characters() {
+    local value before out rc forged=$E/clients/forged.ovpn good=$'vpn.example.com 1194 udp' ciphers=AES-256-GCM
+    with_listeners 'port 1194' 'proto udp4'
+    menu '1\nalice\n0\n' >/dev/null
+    before=$(cksum <"$E/clients/alice.ovpn")
+    # A client or profile name with a line break, a carriage return or another control character: nothing is written.
+    for value in $'x\nup /bin/sh' $'x\r\nscript-security 2' $'x\x01up' $'alice\nup /bin/sh'; do
+        out=$(in_manager write_profile "$value" yes); rc=$?
+        rc_is "the name $(printf '%q' "$value") is refused" 1 "$rc"
+        has 'and says why' 'The profile was not written' "$out"
+    done
+    [[ -z $(find "$E/clients" -maxdepth 1 \( -name 'x*' -o -name '.profile.*' \) -print) ]]
+    rc_is 'no profile and no temporary file was left' 0 "$?"
+    [[ $(cksum <"$E/clients/alice.ovpn") == "$before" ]]; rc_is "alice's profile is as it was" 0 "$?"
+    out=$(in_manager write_profile 'مریم' yes)
+    rc_is 'a Persian name never reaches a directive' 1 "$?"
+    has 'it is not a client name' 'is not a client name' "$out"
+    # Every other value that reaches the file: the endpoints, the ciphers and the share.
+    for value in $'vpn.example.com 1194 udp\nup /bin/sh' $'vpn.example.com 1194 udp\r\nscript-security 2' $'vpn.example.com\x0b 1194 udp'; do
+        in_manager engine_profile_write "$forged" alice "$value" "$ciphers" >/dev/null; rc=$?
+        rc_is "the endpoint $(printf '%q' "$value") is refused" 1 "$rc"
+    done
+    for value in $'AES-256-GCM\nup /bin/sh' $'AES-256-GCM\r\nscript-security 2' $'AES-256-GCM\x1b'; do
+        in_manager engine_profile_write "$forged" alice "$good" "$value" >/dev/null; rc=$?
+        rc_is "the cipher list $(printf '%q' "$value") is refused" 1 "$rc"
+    done
+    for value in $'0123456789abcdef\nup /bin/sh' $'0123456789abcdef\r\nscript-security 2' $'0123456789abcde\x7f'; do
+        in_manager engine_profile_write "$forged" alice "$good" "$ciphers" "$value" >/dev/null; rc=$?
+        rc_is "the share $(printf '%q' "$value") is refused" 1 "$rc"
+    done
+    [[ ! -e $forged ]]; rc_is 'and no file was written for any of them' 0 "$?"
+    # The address of the server, and a stored endpoint list.
+    printf 'vpn.example.com\r\nup /bin/sh\n' >"$E/cfg/domain"
+    in_manager write_profile alice yes >/dev/null; rc_is 'an address with a carriage return is refused' 1 "$?"
+    echo vpn.example.com >"$E/cfg/domain"
+    printf '1 direct vpn.example.com 1194 udp\r\n' >"$E/cfg/endpoints"
+    in_manager write_profile alice yes >/dev/null; rc_is 'an endpoint row with a carriage return is refused' 1 "$?"
+    rm -f -- "$E/cfg/endpoints"
+    [[ $(cksum <"$E/clients/alice.ovpn") == "$before" ]]; rc_is "alice's profile is still as it was" 0 "$?"
+    [[ -z $(find "$E/clients" -maxdepth 1 -name '.profile.*' -print) ]]; rc_is 'no temporary file was left' 0 "$?"
+    # The finished file holds allowed directives only.
+    in_manager profile_allowed "$E/clients/alice.ovpn" >/dev/null; rc_is 'a profile of the tool has allowed lines only' 0 "$?"
+    sed '/^verb 3$/a up /bin/sh' "$E/clients/alice.ovpn" >"$E/forged.ovpn"
+    in_manager profile_allowed "$E/forged.ovpn" >/dev/null; rc_is 'an up directive is not allowed' 1 "$?"
+    { cat -- "$E/clients/alice.ovpn"; printf 'verb 3\r\n'; } >"$E/forged.ovpn"
+    in_manager profile_allowed "$E/forged.ovpn" >/dev/null; rc_is 'nor a carriage return' 1 "$?"
+    sed '/^<\/ca>$/i script-security 2' "$E/clients/alice.ovpn" >"$E/forged.ovpn"
+    in_manager profile_allowed "$E/forged.ovpn" >/dev/null; rc_is 'nor a directive inside a block' 1 "$?"
+}
+test_g4_endpoint_list() {
+    local profile
+    with_listeners 'port 1194' 'proto udp4'
+    [[ $(in_manager endpoint_list vpn.example.com) == '1 direct vpn.example.com 1194 udp' ]]
+    rc_is 'without a stored list: one direct row' 0 "$?"
+    with_listeners 'local * 1543 udp' 'local * 443 tcp'
+    [[ $(in_manager endpoint_list vpn.example.com) == $'1 direct vpn.example.com 1543 udp\n2 direct vpn.example.com 443 tcp' ]]
+    rc_is 'both: a direct row for each listener, UDP first' 0 "$?"
+    printf '%s\n' '# the relay first' '2 direct vpn.example.com 1543 udp' '1 relay relay.example.net 8443 tcp' >"$E/cfg/endpoints"
+    [[ $(in_manager server_endpoints vpn.example.com) == $'relay.example.net 8443 tcp\nvpn.example.com 1543 udp' ]]
+    rc_is 'a stored list goes by its order, and a relay keeps a port of its own' 0 "$?"
+    menu '1\nrelayed\n0\n' >/dev/null
+    profile=$(cat "$E/clients/relayed.ovpn")
+    has 'the profile tries the relay first' $'remote relay.example.net 8443 tcp4\nremote vpn.example.com 1543 udp4\n' "$profile"
+    has 'its record keeps both' 'remote=remote relay.example.net 8443 tcp;remote vpn.example.com 1543 udp' "$(cat "$E/clients/relayed.share")"
+    printf '1 relay relay.example.net 8443 tcp\n1 direct vpn.example.com 1543 udp\n' >"$E/cfg/endpoints"
+    in_manager endpoint_list vpn.example.com >/dev/null; rc_is 'two rows of one order are refused' 1 "$?"
+    printf '1 bridge relay.example.net 8443 tcp\n' >"$E/cfg/endpoints"
+    in_manager endpoint_list vpn.example.com >/dev/null; rc_is 'a kind other than direct or relay is refused' 1 "$?"
+    printf '1 relay relay.example.net 70000 tcp\n' >"$E/cfg/endpoints"
+    in_manager endpoint_list vpn.example.com >/dev/null; rc_is 'a port out of range is refused' 1 "$?"
+    printf '# nothing\n' >"$E/cfg/endpoints"
+    in_manager endpoint_list vpn.example.com >/dev/null; rc_is 'a stored list without a row is refused' 1 "$?"
+}
+
 # RUN_TESTS_EXTRA=<file>: more tests, for Lint's checks of this runner itself.
 # shellcheck source=/dev/null  # The file is named only at run time.
 if [[ -n ${RUN_TESTS_EXTRA:-} ]]; then source "$RUN_TESTS_EXTRA"; fi

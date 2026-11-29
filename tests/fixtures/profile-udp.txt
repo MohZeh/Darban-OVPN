@@ -1,0 +1,28 @@
+client
+dev tun
+proto udp4
+remote vpn.example.com 1194
+explicit-exit-notify 1
+resolv-retry infinite
+nobind
+remote-cert-tls server
+tls-version-min 1.2
+data-ciphers AES-256-GCM:CHACHA20-POLY1305
+auth-nocache
+persist-tun
+verb 3
+# The name OpenVPN Connect shows for this profile, instead of the server address. Other clients ignore it.
+setenv FRIENDLY_NAME "@NAME@"
+
+<ca>
+@CA@
+</ca>
+<cert>
+@CERT@
+</cert>
+<key>
+@KEY@
+</key>
+<tls-crypt>
+@TLS@
+</tls-crypt>

@@ -52,6 +52,8 @@ CONF_TEMP=''
 OUT_DIR=/root/openvpn-clients
 CONFIG_DIR=/etc/darban
 DOMAIN_FILE=$CONFIG_DIR/domain
+# The endpoint list of new profiles (lib/darban/clients.sh): without it, one direct row for each listener.
+ENDPOINTS_FILE=$CONFIG_DIR/endpoints
 UPDATE_CACHE=$CONFIG_DIR/.latest-version
 # After a failed check: "<epoch of the next try> <offline|limited|bad>". Gone once a check works again.
 UPDATE_FAILED=$CONFIG_DIR/.update-check-failed

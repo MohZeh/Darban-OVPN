@@ -459,9 +459,9 @@ set_routing() {
     dns=$(conf_dns)
     new_conf_file || return 1
     cat -- "$DARBAN_SERVER_CONF" >"$CONF_TEMP"
-    printf 'push "redirect-gateway def1 bypass-dhcp"\n' >>"$CONF_TEMP"
+    engine_push 'redirect-gateway def1 bypass-dhcp' >>"$CONF_TEMP"
     if [[ -z $dns ]]; then
-        for item in $DEFAULT_CLIENT_DNS; do printf 'push "dhcp-option DNS %s"\n' "$item" >>"$CONF_TEMP"; done
+        for item in $DEFAULT_CLIENT_DNS; do engine_push "dhcp-option DNS $item" >>"$CONF_TEMP"; done
     fi
     conf_apply 'full tunnel' "$CONF_TEMP"
 }
@@ -494,7 +494,7 @@ set_dns() {
     confirm_choice "Use $DNS_LIST for clients?" 'No, keep the current DNS' 'Apply and restart OpenVPN' caution "$DNS_LIST" || { cancelled; return 0; }
     new_conf_file || return 1
     awk '!($1=="push" && $2=="\"dhcp-option" && $3=="DNS")' "$DARBAN_SERVER_CONF" >"$CONF_TEMP"
-    for item in $DNS_LIST; do printf 'push "dhcp-option DNS %s"\n' "$item" >>"$CONF_TEMP"; done
+    for item in $DNS_LIST; do engine_push "dhcp-option DNS $item" >>"$CONF_TEMP"; done
     conf_apply "DNS $DNS_LIST" "$CONF_TEMP"
 }
 valid_dns_choice() { valid_dns "$(preset_value "$1")"; }

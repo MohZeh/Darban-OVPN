@@ -153,7 +153,7 @@ health() {
         exec 2>/dev/null
     fi
     group 'OpenVPN'
-    version=$(openvpn --version 2>/dev/null | awk 'NR==1 {print $1, $2}' || true)
+    version=$(engine_version_line || true)
     if [[ -n $version ]]; then check info "$version"; else check warn 'openvpn binary not found in PATH'; fi
     state=$(systemctl is-active "$DARBAN_UNIT" 2>/dev/null || true)
     enabled=$(systemctl is-enabled "$DARBAN_UNIT" 2>/dev/null || true)
@@ -183,7 +183,7 @@ health() {
     check info "DCO kernel module: ${dco:-not loaded}"
     if server_tls_ok; then check ok 'tls-crypt key matches what profiles embed'; else check bad "server.conf tls-crypt does not use $TLS_KEY"; fi
     if value=$(server_data_ciphers); then check info "Data ciphers: $value"; else check bad 'data-ciphers is repeated or malformed'; fi
-    if mgmt_available; then check ok 'Management interface: single-client disconnect available'; else check info 'Management interface: not configured (revocation offers a full restart instead)'; fi
+    if engine_sessions_available; then check ok 'Management interface: single-client disconnect available'; else check info 'Management interface: not configured (revocation offers a full restart instead)'; fi
 
     group 'Certificates'
     if e=$(cert_end_epoch "$DARBAN_PKI/ca.crt"); then check_expiry 'CA certificate' "$e"; else check bad 'CA certificate unreadable'; fi

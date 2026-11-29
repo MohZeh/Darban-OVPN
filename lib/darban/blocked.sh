@@ -379,7 +379,7 @@ blocked_health() {
         check warn "The daily update of the lists of countries is off $S_ARROW sudo systemctl enable --now darban-geo.timer"
     fi
     [[ $COUNTRY_DIRECT != no ]] || return 0
-    want=$(grep -c '^push "route ' "$DIRECT_ROUTES" 2>/dev/null) || want=0
+    want=$(engine_pushed_routes "$DIRECT_ROUTES") || want=0
     if (( want == 0 )) || [[ ! -s $DIRECT_ROUTES_SMALL ]]; then
         check bad "Their sites should go outside the VPN, but the routes are not on this server, so every client sends them through the VPN, where they are blocked $S_ARROW sudo darban, then Settings > Blocked destinations > 5"
     elif ! events_lines_on; then

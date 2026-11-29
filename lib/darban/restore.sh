@@ -224,7 +224,7 @@ restore_commit() {
     if ! restore_nat; then journal_write nat=failed || return 1; fi
     # Connection events, when this server can have them: the lines go into the new server.conf while OpenVPN is off.
     if ! events_lines_on && ! events_blocker >/dev/null; then
-        printf 'script-security 2\nclient-connect %s\nclient-disconnect %s\n' "$EVENT_SCRIPT" "$EVENT_SCRIPT" >>"$DARBAN_SERVER_CONF" || return 1
+        engine_event_lines >>"$DARBAN_SERVER_CONF" || return 1
     fi
     chmod 644 "$DARBAN_CRL" 2>/dev/null || true
     if [[ -n $(server_files_problem) ]]; then RESTORE_WHY="the restored server cannot run: $(server_files_problem)"; return 1; fi

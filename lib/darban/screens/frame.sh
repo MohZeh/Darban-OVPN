@@ -31,7 +31,7 @@ status_block() {
     clients="$valid valid $S_SEP $revoked revoked"
     if (( expired > 0 )); then clients+=" $S_SEP $expired expired"; fi
     if (( soon > 0 )); then clients+=" $S_SEP $C_YELLOW$soon expiring soon$C_RESET"; fi
-    if mgmt_available && e=$(connected_rows 2>/dev/null) && [[ -n $e ]]; then clients+=" $S_SEP $(wc -l <<<"$e") connected"; fi
+    if engine_sessions_available && e=$(engine_sessions 2>/dev/null) && [[ -n $e ]]; then clients+=" $S_SEP $(wc -l <<<"$e") connected"; fi
     kv Clients "$clients"
     # Alerts live in the header so clearing the screen can never hide them.
     {
