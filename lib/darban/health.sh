@@ -105,11 +105,28 @@ network_rules_health() {
     blocked_health "$net"
     dns_server_health "$net"
 }
+conntrack_drops() {
+    # The kernel's count of connections it dropped since boot, summed over CPUs. The column is found by the name
+    # "drop" in the header line, because the order of columns differs between kernels; 0 when the file, the header
+    # or the column is missing.
+    local total=0 col=-1 i first=1 h
+    while read -r -a h; do
+        if (( first )); then
+            first=0
+            for i in "${!h[@]}"; do [[ ${h[i]} == drop ]] && col=$i; done
+            (( col >= 0 )) || break
+            continue
+        fi
+        [[ ${h[col]:-} =~ ^[0-9a-fA-F]+$ ]] && total=$((total + 16#${h[col]}))
+    done < <(cat "$CONNTRACK_STAT" 2>/dev/null)
+    echo "$total"
+}
 conntrack_health() {
     # NAT keeps one entry per connection in the kernel's tracking table. When it is full, the kernel drops new
     # connections and logs only a line in the kernel log, so nothing tells the owner. The size is the kernel's own;
     # this tool does not change it. 80% is early enough to act before users notice; at 95% drops are about to start.
-    local count max pct
+    # The drop counter is how the tool knows they have started.
+    local count max pct dropped
     count=$(cat "$CONNTRACK_DIR/nf_conntrack_count" 2>/dev/null) || count=''
     max=$(cat "$CONNTRACK_DIR/nf_conntrack_max" 2>/dev/null) || max=''
     if [[ ! $count =~ ^[0-9]+$ || ! $max =~ ^[0-9]+$ ]] || (( max == 0 )); then
@@ -118,7 +135,9 @@ conntrack_health() {
     fi
     pct=$((count * 100 / max))
     if (( pct >= 95 )); then
-        check bad "Connection tracking table is $pct% full ($count of $max): new connections are being dropped, so VPN users cannot open sites $S_ARROW find what floods it (a client with a runaway app, or a scan) and disconnect it; or raise the limit: sudo sysctl -w net.netfilter.nf_conntrack_max=<number>"
+        dropped=$(conntrack_drops)
+        if (( dropped > 0 )); then dropped="the kernel has dropped $dropped new connections since boot"; else dropped='new connections are about to be dropped'; fi
+        check bad "Connection tracking table is $pct% full ($count of $max): $dropped, so VPN users cannot open sites $S_ARROW find what floods it (a client with a runaway app, or a scan) and disconnect it; or raise the limit: sudo sysctl -w net.netfilter.nf_conntrack_max=<number>"
     elif (( pct >= 80 )); then
         check warn "Connection tracking table is $pct% full ($count of $max): when it is full, new connections are dropped $S_ARROW look for a client that opens too many connections, or fewer clients per server"
     else

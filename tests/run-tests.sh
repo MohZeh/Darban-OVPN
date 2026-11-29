@@ -3532,11 +3532,11 @@ STUB
     chmod +x "$E/bin/nft"
     lacks 'nothing is said while it is off' 'DNS on this server' "$(mgr status)"
     printf 'DNS_SERVER=yes\n' >> "$E/cfg/config"
-    has 'a missing file is named' "Unbound's file does not answer on 10.8.0.1" "$(mgr status)"
+    has 'a missing file is named' "Unbound's file does not set 10.8.0.1 as its address" "$(mgr status)"
     mkdir -p "$E/unbound"
     printf 'server:\n    interface: 10.8.0.1\n' > "$E/unbound/darban.conf"
     out=$(mgr status)
-    has 'a running Unbound is seen' 'DNS on this server answers on 10.8.0.1 and asks 1.1.1.1 9.9.9.9' "$out"
+    has 'a running Unbound is seen' 'DNS on this server runs on 10.8.0.1 and asks 1.1.1.1 9.9.9.9' "$out"
     has 'rules that do not send DNS here are named' 'Clients can still use another DNS' "$out"
     printf '\t\tip saddr 10.8.0.0/24 ip daddr != 10.8.0.1 udp dport 53 dnat to 10.8.0.1\n\t\tip saddr 10.8.0.0/24 ip daddr != 10.8.0.1 tcp dport 53 dnat to 10.8.0.1\n' > "$E/live-pre"
     printf '\t\tip saddr 10.8.0.0/24 tcp dport 853 reject with tcp reset\n' > "$E/live-forward"
@@ -5765,7 +5765,22 @@ test_diagnostics_of_connection_events() {
     has 'a table at 80% warns' 'Connection tracking table is 80% full (52429 of 65536): when it is full, new connections are dropped' "$out"
     echo 62260 > "$E/conntrack/nf_conntrack_count"
     out=$(mgr status); rc_is 'a table at 95% is a failure' 1 "$?"
-    has 'and says what users see' 'Connection tracking table is 95% full (62260 of 65536): new connections are being dropped' "$out"
+    has 'without drops it says they are about to be' 'Connection tracking table is 95% full (62260 of 65536): new connections are about to be dropped' "$out"
+    lacks 'and not that they are dropping now' 'since boot' "$out"
+    printf 'entries searched found new invalid ignore delete delete_list insert insert_failed drop early_drop
+00000010 0 0 0 0 0 0 0 0 0 00000000 0
+00000010 0 0 0 0 0 0 0 0 0 0000000a 0
+' > "$E/conntrack-stat"
+    has 'with drops counted it says they are' 'Connection tracking table is 95% full (62260 of 65536): the kernel has dropped 10 new connections since boot' "$(mgr status)"
+    printf 'entries drop searched
+00000010 00000007 0
+' > "$E/conntrack-stat"
+    has 'the drop column is found by its name' 'dropped 7 new connections since boot' "$(mgr status)"
+    printf 'no header here
+1 2 3
+' > "$E/conntrack-stat"
+    has 'a file without the column counts as no drops' 'about to be dropped' "$(mgr status)"
+    rm -f "$E/conntrack-stat"
     echo abc > "$E/conntrack/nf_conntrack_count"
     has 'an unreadable count is the neutral line, not a partial one' 'Connection tracking table: not available' "$(mgr status)"
     rm -rf "$E/conntrack"
