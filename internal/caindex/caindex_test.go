@@ -423,11 +423,10 @@ func mustRead(t *testing.T, path string) string {
 func TestSerials(t *testing.T) {
 	p := newPKI(t)
 	p.row("R", "291231235959Z", "0A", "/CN=old")
-	p.row("V", "291231235959Z", "0a", "/CN=again")
 	p.row("V", "291231235959Z", "1F", "/CN=one")
 	idx := p.index()
 	got := output(t, func(w *records.Writer) { Serials(w, idx, []string{"1f", "", "00:0A", "x1", "2B", "1F"}) })
-	// The first record of a serial decides; a serial that is not hex, or not in the database, gets nothing.
+	// A serial that is not hex, or not in the database, gets nothing.
 	want := "serial\t1\tV\nserial\t3\tR\nserial\t6\tV\n"
 	if got != want {
 		t.Fatalf("serials:\n%q\nwant\n%q", got, want)

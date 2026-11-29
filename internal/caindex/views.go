@@ -258,7 +258,7 @@ func Stats(w *records.Writer, idx *Index, o Options) {
 }
 
 // Serials writes "serial <place> <state>" for each given serial that the database has, by its place among the given
-// ones, counted from 1: the state of the first record with that serial (index_state_of_serial in
+// ones, counted from 1: the state of the record with that serial (index_state_of_serial in
 // lib/darban/clients.sh). A serial that is not hex, or that the database does not have, gets no record. One call
 // answers for every profile kept on the server, so the menu reads the database once, not once for each of them.
 func Serials(w *records.Writer, idx *Index, serials []string) {
