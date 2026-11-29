@@ -136,6 +136,8 @@ PORT_SHARE_TMPFILES=/etc/tmpfiles.d/darban-port-share.conf
 LINK_UNIT_DROPIN=$UNIT_DIR/darban-links.service.d/darban-port-share.conf
 # The kernel's connection tracking table, which NAT uses; Diagnostics read how full it is.
 CONNTRACK_DIR=/proc/sys/net/netfilter
+# The same table's counters, one line per CPU in hex; the 11th column is the connections the kernel dropped.
+CONNTRACK_STAT=/proc/net/stat/nf_conntrack
 EXPIRY_WARN_DAYS=30
 # Download hints; overridden by $CONFIG_FILE (see load_config). Empty host disables them.
 DOWNLOAD_SSH_HOST=''

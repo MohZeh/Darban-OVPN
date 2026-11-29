@@ -360,15 +360,15 @@ set_dns_dnssec() {
 }
 dns_server_health() {
     # dns_server_health <VPN network>: Unbound runs with the tool's file, clients are told to ask it, and the rules
-    # that send their DNS here run.
+    # that send their DNS here run. Nothing here sends a question, so the lines say "runs", not "answers".
     local gateway=${1%.0}.1 pushed
     [[ $DNS_SERVER == yes ]] || return 0
     if [[ ! -f $UNBOUND_CONF ]] || ! grep -q "^    interface: $gateway\$" "$UNBOUND_CONF"; then
-        check bad "DNS on this server is on, but Unbound's file does not answer on $gateway $S_ARROW sudo darban, then Settings > DNS on this server > 2, and choose the same DNS"
+        check bad "DNS on this server is on, but Unbound's file does not set $gateway as its address $S_ARROW sudo darban, then Settings > DNS on this server > 2, and choose the same DNS"
     elif ! systemctl is-active --quiet unbound.service 2>/dev/null; then
         check bad "DNS on this server does not run, so clients cannot open any name $S_ARROW sudo systemctl restart unbound; then: journalctl -u unbound"
     else
-        check ok "DNS on this server answers on $gateway and asks $(dns_upstream)$([[ $DNS_TLS == yes ]] && printf ' over TLS')"
+        check ok "DNS on this server runs on $gateway and asks $(dns_upstream)$([[ $DNS_TLS == yes ]] && printf ' over TLS')"
     fi
     pushed=$(conf_dns)
     if [[ $pushed != "$gateway" ]]; then

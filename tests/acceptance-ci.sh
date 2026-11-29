@@ -820,7 +820,7 @@ ip netns exec "$NS" python3 -I "$LOG/ask.py" "$dns_gateway"
 # 192.0.2.53 is a documentation address: no DNS answers there, unless the server sends the question to its own.
 ip netns exec "$NS" python3 -I "$LOG/ask.py" 192.0.2.53
 darban status >"$LOG/dns-status.log" 2>&1 || true
-grep -q "DNS on this server answers on $dns_gateway" "$LOG/dns-status.log"
+grep -q "DNS on this server runs on $dns_gateway" "$LOG/dns-status.log"
 if grep -q 'Clients can still use another DNS' "$LOG/dns-status.log"; then echo 'FAIL: Diagnostics do not see the rules that send DNS here.'; exit 1; fi
 # A name of the owner's own: the real Unbound answers "no such name" for it, and answers again once it is removed.
 printf '7\n8\n7\nexample.com\n0\n0\n0\n' | darban | tee "$LOG/name-block.log"
