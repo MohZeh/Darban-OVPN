@@ -132,7 +132,8 @@ begin=$(now_us)
 # client's own and does not wait for the others to be started.
 for (( i = 1; i <= COUNT; i++ )); do
     (
-        ip netns exec "$NSP$i" openvpn --config "$WORK/client-$i.ovpn" --route-nopull --dev tun0 --daemon \n            --writepid "$WORK/client-$i.pid" --log "$WORK/client-$i.log" --verb 3
+        ip netns exec "$NSP$i" openvpn --config "$WORK/client-$i.ovpn" --route-nopull --dev tun0 --daemon \
+            --writepid "$WORK/client-$i.pid" --log "$WORK/client-$i.log" --verb 3
         while ! grep -q 'Initialization Sequence Completed' "$WORK/client-$i.log" 2>/dev/null; do
             (( $(now_us) - begin < CONNECT_LIMIT * 1000000 )) || exit 0
             sleep 0.02
