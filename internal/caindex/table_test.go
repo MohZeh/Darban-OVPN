@@ -64,8 +64,8 @@ func TestTableWithNoClient(t *testing.T) {
 func TestTableText(t *testing.T) {
 	utf := TableOptions{}
 	bytes := TableOptions{Bytes: true}
-	name := "علی‌-x\x01"
-	if got := utf.printable(name); got != "علی‌-x?" {
+	name := "علی\u200c-x\x01"
+	if got := utf.printable(name); got != "علی\u200c-x?" {
 		t.Errorf("printable in UTF-8: %q", got)
 	}
 	if got := bytes.printable("علی"); got != "??????" {
