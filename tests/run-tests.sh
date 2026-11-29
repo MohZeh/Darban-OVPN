@@ -588,7 +588,11 @@ same_list_as_before() {
 test_list_table_is_the_same_as_before() {
     local soon day locale
     old_list_harness >"$E/old-list.sh"
-    soon=$(date -u -d '+10 days' +%y%m%d%H%M%SZ)
+    # The days left of a certificate drop by one at the time of day it was made. The fake server made alice's just
+    # before this test, so the two tables could fall on each side of it: one second later they cannot. carol-soon
+    # ends half a day away from now, for the same reason.
+    sleep 1
+    soon=$(date -u -d '+10 days 12 hours' +%y%m%d%H%M%SZ)
     day=$(( ($(date -u +%s) - 7200) * 1000000 ))
     # Every kind of row: valid, expiring soon, expired by date and by state, revoked, a name issued again after its
     # revocation, a name too long for the column, Persian letters with a zero-width non-joiner, a byte that is not
