@@ -102,7 +102,6 @@ darban_place_file 600 lib/common.sh "$LIB/common.sh" sourced "$GEN"
 darban_place_file 600 lib/ui.sh "$LIB/ui.sh" sourced "$GEN"
 darban_place_file 600 lib/linkd.py "$LIB/linkd.py"
 darban_place_file 600 lib/backup.py "$LIB/backup.py"
-darban_place_file 600 lib/geolist.py "$LIB/geolist.py"
 darban_place_file 700 setup/get.sh "$LIB/get.sh"
 darban_place_file 700 setup/uninstall.sh "$LIB/uninstall.sh"
 darban_place_file 700 setup/remove-server.sh "$LIB/remove-server.sh"
@@ -115,6 +114,8 @@ for module in lib/darban/*.sh lib/darban/screens/*.sh; do
 done
 darban_place_file 700 bin/darban-crl-maintain /usr/local/sbin/darban-crl-maintain entry "$GEN"
 darban_place_file 700 bin/darban /usr/local/sbin/darban entry "$GEN"
+# The lists of blocked destinations are made by darban-core now; the script that made them in an older version goes.
+rm -f -- "$LIB/geolist.py"
 install -o root -g root -m 644 systemd/darban-crl.service /etc/systemd/system/darban-crl.service
 install -o root -g root -m 644 systemd/darban-crl.timer /etc/systemd/system/darban-crl.timer
 install -o root -g root -m 644 systemd/darban-links.service /etc/systemd/system/darban-links.service

@@ -22,6 +22,12 @@ country_names() {
     printf '%s' "${out:-none}"
 }
 country_list() { printf '%s/%s.v4' "$GEO_DIR" "$1"; }
+# geo_core <command> [options]: the lists of blocked destinations and of blocked names, made by darban-core
+# (internal/geo). It exits 2, and says why alone on standard error, for a list or an entry it refuses.
+geo_core() {
+    [[ -x $DARBAN_CORE ]] || { echo "$DARBAN_CORE is missing, so the lists cannot be made. Install the tool again." >&2; return 1; }
+    "$DARBAN_CORE" geo "$@"
+}
 # country_value <code> <date|ranges>: empty for a country not downloaded yet. awk would fail on the missing file, and
 # with errexit on, that would end the action that asked.
 country_value() { [[ -f $GEO_DIR/$1.info ]] || return 0; awk -v k="$2" '$1==k {print $2}' "$GEO_DIR/$1.info" 2>/dev/null || true; }
@@ -57,7 +63,7 @@ geo_migrate() {
     fi
     return 0
 }
-valid_block_entry() { [[ $1 =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?$ ]] && python3 -I "$GEO_PY" entry "$1" >/dev/null 2>&1; }
+valid_block_entry() { [[ $1 =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?$ ]] && geo_core entry "$1" >/dev/null 2>&1; }
 blocked_needs_full_tunnel() {
     conf_full_tunnel && return 0
     info 'In a split tunnel, clients reach the internet without this server, so there is nothing to block here. Switch to the full tunnel first (Settings > Advanced > 1).'
@@ -90,8 +96,8 @@ blocked_apply() {
     darban_tmp_register "$nat_old"
     block_old=$(mktemp) || return 1
     darban_tmp_register "$block_old"
-    # With no range left, geolist.py removes the file it was given.
-    if ! python3 -I "$GEO_PY" merge --out "$block_new" "${lists[@]}" --extra "$BLOCK_EXTRA" >/dev/null; then
+    # With no range left, darban-core geo merge removes the file it was given.
+    if ! geo_core merge --out "$block_new" "${lists[@]}" --extra "$BLOCK_EXTRA" >/dev/null; then
         fail "Could not write the list of blocked destinations.${BLOCKED_NOTE- Nothing was changed.}"
         return 1
     fi
@@ -148,8 +154,8 @@ direct_write() {
     fi
     if [[ $COUNTRY_DIRECT == no-android ]]; then android=no; fi
     for cc in $BLOCK_COUNTRIES; do lists+=(--list "$(country_list "$cc")"); done
-    if ! python3 -I "$GEO_PY" routes "${lists[@]}" --out "$DIRECT_ROUTES_SMALL" --android "$android" --budget "$DIRECT_BUDGET_SMALL" >/dev/null \
-        || ! out=$(python3 -I "$GEO_PY" routes "${lists[@]}" --out "$DIRECT_ROUTES" --android "$android" --budget "$DIRECT_BUDGET"); then
+    if ! geo_core routes "${lists[@]}" --out "$DIRECT_ROUTES_SMALL" --android "$android" --budget "$DIRECT_BUDGET_SMALL" >/dev/null \
+        || ! out=$(geo_core routes "${lists[@]}" --out "$DIRECT_ROUTES" --android "$android" --budget "$DIRECT_BUDGET"); then
         fail "Could not write the routes for their sites to $DIRECT_ROUTES; see: sudo darban status"
         return 1
     fi
@@ -170,11 +176,11 @@ direct_coverage() {
     done 2>/dev/null <"$DIRECT_INFO" || true
 }
 country_fetch() {
-    # country_fetch <code>: a new list of that country in place, or the last one kept: geolist.py replaces it only
+    # country_fetch <code>: a new list of that country in place, or the last one kept: darban-core geo replaces it only
     # when every check passes. Runs without the lock: it may wait for the network, and the file changes in one step.
     local out rc=0 ranges info
     install -d -m 700 "$GEO_DIR" || return 1
-    out=$(python3 -I "$GEO_PY" fetch --source "$GEO_SOURCE" --country "$1" --out "$(country_list "$1")" 2>&1) || rc=$?
+    out=$(geo_core fetch --source "$GEO_SOURCE" --country "$1" --out "$(country_list "$1")" 2>&1) || rc=$?
     if (( rc != 0 )); then
         GEO_WHY=$(tail -n 1 <<<"$out")
         GEO_WHY=$(safe_text "${GEO_WHY:-the download failed}")
@@ -330,7 +336,7 @@ act_block_address() {
     local entry
     valid_block_entry "$1" || { warn 'Enter a public IPv4 address, or a range of them no larger than /8, such as 203.0.114.0/24.'; return "$ACT_INVALID"; }
     if (( $(blocked_extra_count) >= BLOCK_EXTRA_MAX )); then fail "At most $BLOCK_EXTRA_MAX addresses of your own can be blocked. Unblock one first."; return "$ACT_CONFLICT"; fi
-    entry=$(python3 -I "$GEO_PY" entry "$1") || return 1
+    entry=$(geo_core entry "$1") || return 1
     if [[ " $BLOCK_EXTRA " == *" $entry "* ]]; then info "$entry is already blocked; nothing changed."; return 0; fi
     blocked_commit "$BLOCK_COUNTRIES" "${BLOCK_EXTRA:+$BLOCK_EXTRA }$entry" || return 1
     record blocked "$entry"

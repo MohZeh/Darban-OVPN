@@ -3064,7 +3064,7 @@ test_release_assets_know_their_version() {
     # Listed whole first: grep -q stops reading at its match, and tar then fails on the closed pipe.
     local listed
     listed=$(tar -tzf "$out/darban-ovpn.tar.gz")
-    grep -qx 'lib/geolist.py' <<<"$listed"; rc_is 'the archive has the lists of blocked destinations' 0 "$?"
+    if grep -qx 'lib/geolist.py' <<<"$listed"; then result 0 'the archive has no script for the lists: darban-core makes them'; else result 1 'the archive has no script for the lists: darban-core makes them'; fi
     grep -qx 'systemd/darban-geo.timer' <<<"$listed"; rc_is 'the archive has their daily update' 0 "$?"
     local module
     for module in "$REPO"/lib/darban/*.sh "$REPO"/lib/darban/screens/*.sh; do
@@ -3651,6 +3651,12 @@ STUB
     printf 'date 2026-01-01\nranges 243\n' > "$E/cfg/geo/af.info"
     printf '37.1.0.0/24\n' > "$E/cfg/geo/ir.v4"; printf '37.2.0.0/24\n' > "$E/cfg/geo/af.v4"
     has 'the oldest list is named' 'The list of Afghanistan is' "$(mgr status)"
+    # A list that missed two refreshes in a row is named: over 7 days for a country, which is renewed each day.
+    lacks 'a list made today is not named' 'The list of Iran is' "$(mgr status)"
+    printf 'date %s\nranges 243\n' "$(date -u -d '7 days ago' +%Y-%m-%d)" > "$E/cfg/geo/af.info"
+    lacks 'a country list of 7 days is not named' 'days old: its daily update fails' "$(mgr status)"
+    printf 'date %s\nranges 243\n' "$(date -u -d '8 days ago' +%Y-%m-%d)" > "$E/cfg/geo/af.info"
+    has 'a country list of 8 days is named' 'The list of Afghanistan is 8 days old: its daily update fails' "$(mgr status)"
     # Their sites outside the VPN: the routes, and the script that gives them.
     printf 'COUNTRY_DIRECT=yes\n' >> "$E/cfg/config"
     has 'missing routes are named' 'but the routes are not on this server' "$(mgr status)"
@@ -3696,6 +3702,15 @@ STUB
     printf 'x.example CNAME .\n*.x.example CNAME .\n' > "$E/unbound-zone/darban.rpz"
     printf 'rpz:\n' >> "$E/unbound/darban.conf"
     has 'a zone in use is seen' 'DNS on this server blocks 1 names' "$(mgr status)"
+    # The name lists are renewed too: one over 14 days old is named, a fresher one is not.
+    printf 'NAME_LISTS=ads\n' >> "$E/cfg/config"
+    mkdir -p "$E/cfg/geo"
+    printf 'date %s\nnames 3\n' "$(date -u +%Y-%m-%d)" > "$E/cfg/geo/names-ads.info"
+    lacks 'a name list made today is not named' 'days old: its update fails' "$(mgr status)"
+    printf 'date %s\nnames 3\n' "$(date -u -d '14 days ago' +%Y-%m-%d)" > "$E/cfg/geo/names-ads.info"
+    lacks 'a name list of 14 days is not named' 'days old: its update fails' "$(mgr status)"
+    printf 'date %s\nnames 3\n' "$(date -u -d '15 days ago' +%Y-%m-%d)" > "$E/cfg/geo/names-ads.info"
+    has 'a name list of 15 days is named' 'The list Ads and trackers is 15 days old: its update fails' "$(mgr status)"
 }
 
 test_live_rule_checks_read_all_of_nft() {
