@@ -423,16 +423,33 @@ func mustRead(t *testing.T, path string) string {
 func TestSerials(t *testing.T) {
 	p := newPKI(t)
 	p.row("R", "291231235959Z", "0A", "/CN=old")
-	p.row("V", "291231235959Z", "0a", "/CN=again")
 	p.row("V", "291231235959Z", "1F", "/CN=one")
 	idx := p.index()
 	got := output(t, func(w *records.Writer) { Serials(w, idx, []string{"1f", "", "00:0A", "x1", "2B", "1F"}) })
-	// The first record of a serial decides; a serial that is not hex, or not in the database, gets nothing.
+	// A serial that is not hex, or not in the database, gets nothing.
 	want := "serial\t1\tV\nserial\t3\tR\nserial\t6\tV\n"
 	if got != want {
 		t.Fatalf("serials:\n%q\nwant\n%q", got, want)
 	}
 	if got := output(t, func(w *records.Writer) { Serials(w, idx, nil) }); got != "" {
 		t.Fatalf("no serials: %q", got)
+	}
+}
+
+func TestParseRejectsARepeatedSerial(t *testing.T) {
+	row := func(serial, cn string) string { return "V\t291231235959Z\t\t" + serial + "\tunknown\t/CN=" + cn + "\n" }
+	for name, text := range map[string]string{
+		"same":          row("0A", "a") + row("0A", "b"),
+		"case":          row("0a", "a") + row("0A", "b"),
+		"leading zeros": row("0A", "a") + row("000A", "b"),
+	} {
+		_, err := Parse("/pki/index.txt", []byte(text))
+		if err == nil || err.Error() != "CA database lists a serial twice: /pki/index.txt (line 2)" {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	text := "V\t291231235959Z\t\t01\tunknown\t/CN=a\nR\t291231235959Z\t261101000000Z\t02\tunknown\t/CN=b\nE\t200101000000Z\t\t03\tunknown\t/CN=c\n"
+	if idx, err := Parse("/pki/index.txt", []byte(text)); err != nil || len(idx.Rows) != 3 {
+		t.Fatalf("valid, revoked and expired rows: %v", err)
 	}
 }
