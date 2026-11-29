@@ -5,7 +5,7 @@
 package records
 
 import (
-	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -20,16 +20,18 @@ func Valid(field string) bool {
 	return field != "" && !strings.ContainsAny(field, "\t\n\x00")
 }
 
-// Writer buffers records. Nothing reaches the output before Flush, so a command that fails half way prints no
-// partial list: the caller exits with an error instead, and Bash never sees a list that looks complete.
+// Writer holds every record in memory. Nothing reaches the output before Flush, whatever the size of the list, and
+// nothing at all when a Write failed: the caller exits with an error instead, and Bash never sees a list that
+// looks complete.
 type Writer struct {
-	buf *bufio.Writer
+	out io.Writer
+	buf bytes.Buffer
 	err error
 }
 
 // NewWriter returns a Writer to w.
 func NewWriter(w io.Writer) *Writer {
-	return &Writer{buf: bufio.NewWriterSize(w, 1<<20)}
+	return &Writer{out: w}
 }
 
 // Write adds one record. The first error is kept, and later records are ignored.
@@ -47,7 +49,8 @@ func (w *Writer) Write(fields ...string) {
 			return
 		}
 	}
-	_, w.err = w.buf.WriteString(strings.Join(fields, "\t") + "\n")
+	w.buf.WriteString(strings.Join(fields, "\t"))
+	w.buf.WriteByte('\n')
 }
 
 // Err is the first error of Write.
@@ -58,5 +61,7 @@ func (w *Writer) Flush() error {
 	if w.err != nil {
 		return w.err
 	}
-	return w.buf.Flush()
+	_, err := w.out.Write(w.buf.Bytes())
+	w.buf.Reset()
+	return err
 }
