@@ -155,7 +155,8 @@ darban_place_tree() {
     # darban_place_copy; a file of that name at the top of the folder is left out.
     local rel
     while IFS= read -r -d '' rel; do
-        mkdir -p -m 700 -- "$2/$rel" || return 1
+        # find names a folder before the folders in it.
+        [[ -d $2/$rel ]] || mkdir -m 700 -- "$2/$rel" || return 1
     done < <(find "$1" -mindepth 1 -type d -printf '%P\0')
     while IFS= read -r -d '' rel; do
         if [[ -n ${3-} && $rel == "$3" ]]; then continue; fi
