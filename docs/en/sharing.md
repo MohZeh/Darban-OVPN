@@ -71,6 +71,10 @@ The app asks for it when connecting. So that it asks only once, turn on **Save p
 
 The key is locked so that each guess takes a long time, which makes a short password hard to guess from a stolen file. It is not impossible: if a link was used by someone else, revoke the client anyway.
 
+## UDP only or TCP only
+
+When the server listens on both UDP and TCP, menu `5` asks once which protocol the profile uses. Enter, **Automatic**, gives the profile as before: UDP first, then TCP after 5 seconds without an answer. **UDP only** and **TCP only** give a profile with only the endpoints of that protocol, for a client that should never fall back, or must not try UDP at all. With one protocol on the server, nothing is asked.
+
 ## After changing the address or port
 
 Profiles keep the address they were made with. Send them again from menu `5`.

@@ -51,6 +51,8 @@ sudo bash -c 'set -o pipefail; curl -fsSL https://github.com/MohZeh/Darban-OVPN/
 | `--yes` | Ask nothing; use the defaults |
 | `--host NAME\|IP` | The address clients connect to |
 | `--port N` | The UDP port |
+| `--proto udp\|tcp\|both` | What OpenVPN listens on: UDP (the default), TCP only, or both. The setup never asks about it. `both` needs OpenVPN `2.7.5` or newer |
+| `--tcp-port N` | The TCP port, with `--proto tcp` or `both`: from 1024 to 65535, or `443`. Without it, a random free port from 1024 to 1999, never 1194 or the UDP port. With `--proto tcp`, `--port` is not used |
 | `--subnet A.B.C.0` | The VPN network, a private `/24` |
 | `--dns "IP [IP]"` | DNS for clients |
 | `--split-tunnel` | Send only VPN traffic through the server |

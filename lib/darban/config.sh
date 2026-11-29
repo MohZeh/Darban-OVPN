@@ -81,7 +81,7 @@ ACME_STAGING_DATA=$ACME_HOME/staging
 # The timer that renews what acme.sh got, instead of a line in root's crontab.
 ACME_UNIT=darban-acme
 # lib/darban/shares.sh
-SR_ID='' SR_SERIAL='' SR_CREATED='' SR_BOOT='' SR_CS='' SR_US='' SR_EXPIRES='' SR_REMOTE='' SR_FILE='' SR_HOME='' SR_HOME_FILE=''
+SR_ID='' SR_SERIAL='' SR_CREATED='' SR_BOOT='' SR_CS='' SR_US='' SR_EXPIRES='' SR_REMOTE='' SR_PROTOCOL='' SR_FILE='' SR_HOME='' SR_HOME_FILE=''
 # lib/darban/sessions.sh
 # Seconds the management interface may take to answer; the five-minute check waits 3 at most.
 MGMT_TIMEOUT=10

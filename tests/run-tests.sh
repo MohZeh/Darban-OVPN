@@ -1168,6 +1168,244 @@ Anywhere on eth0  ALLOW FWD  Anywhere on tun0  # Darban-OVPN
     grep -q 'ufw delete allow 21194/udp' "$STUB_LOG"; rc_is 'the port rule it added is removed' 0 "$?"
     grep -q 'ufw route delete allow in on tun0 out on eth0' "$STUB_LOG"; rc_is 'the forwarding rule it added is removed' 0 "$?"
 }
+test_t2_setup_checks_its_protocol_options() {
+    # T2 (#117): bad --proto and --tcp-port values are refused with a clear message before anything is changed.
+    local out rc
+    prepare_blank_server
+    out=$(setup_run --proto sctp --yes); rc=$?
+    rc_not0 'an unknown protocol is refused' "$rc"
+    has 'it names the choices' '--proto must be udp, tcp or both: sctp' "$out"
+    out=$(setup_run --tcp-port 4443 --yes); rc=$?
+    rc_not0 'a TCP port without a protocol is refused' "$rc"
+    has 'it says which protocol needs it' '--tcp-port needs --proto tcp or --proto both.' "$out"
+    out=$(setup_run --proto udp --tcp-port 4443 --yes); rc=$?
+    rc_not0 'a TCP port with UDP only is refused' "$rc"
+    has 'it says so too' '--tcp-port needs --proto tcp or --proto both.' "$out"
+    out=$(setup_run --proto both --port 21194 --tcp-port 80 --yes); rc=$?
+    rc_not0 'TCP port 80 is refused' "$rc"
+    has 'it names the range' 'The TCP port must be a number from 1024 to 65535, or 443: 80' "$out"
+    out=$(setup_run --proto both --port 21194 --tcp-port web --yes); rc=$?
+    rc_not0 'a TCP port that is not a number is refused' "$rc"
+    out=$(setup_run --proto tcp --port 21194 --tcp-port 4443 --yes); rc=$?
+    rc_not0 'a UDP port with TCP only is refused' "$rc"
+    has 'it points to --tcp-port' 'With --proto tcp, give the TCP port with --tcp-port.' "$out"
+    out=$(FAKE_BUSY_TCP=21443 setup_run --proto both --port 21194 --tcp-port 21443 --yes); rc=$?
+    rc_not0 'a TCP port another program holds is refused' "$rc"
+    has 'it names the port' 'TCP 21443 is already in use.' "$out"
+    ok_if 'nothing was configured by the refusals' test ! -e "$SERVER_CONF"
+    ok_if 'and no setup record was made' test ! -e "$E/cfg/.server-setup-started"
+    out=$(FAKE_OPENVPN_VERSION=2.7.4 setup_run --proto both --port 21194 --tcp-port 21443 --yes); rc=$?
+    rc_not0 'both with OpenVPN 2.7.4 stops the setup' "$rc"
+    has 'it names the version needed' 'UDP and TCP together need OpenVPN 2.7.5 or newer' "$out$(cat "$E/setup.log" 2>/dev/null)"
+    ok_if 'and writes no server.conf' test ! -e "$SERVER_CONF"
+}
+test_t2_setup_writes_each_protocol() {
+    local out rc tcp
+    prepare_blank_server
+    out=$(setup_run --host vpn.example.com --port 21194 --yes); rc=$?
+    rc_is 'UDP, the default, finishes' 0 "$rc"
+    has 'it says where it listens' 'OpenVPN is running on UDP 21194' "$out"
+    grep -qx 'port 21194' "$SERVER_CONF" && grep -qx 'proto udp4' "$SERVER_CONF"; rc_is 'the UDP server.conf has one port and proto' 0 "$?"
+    [[ $(sed -n '/^keepalive/,+2p' "$SERVER_CONF") == $'keepalive 10 60\nexplicit-exit-notify 1\npersist-key' ]]
+    rc_is 'and explicit-exit-notify where it always was' 0 "$?"
+
+    fresh
+    prepare_blank_server
+    out=$(setup_run --host vpn.example.com --proto tcp --tcp-port 443 --yes); rc=$?
+    rc_is 'TCP only finishes' 0 "$rc"
+    has 'it says where it listens' 'OpenVPN is running on TCP 443' "$out"
+    has 'the plan shows the TCP port' '443/TCP' "$out"
+    grep -qx 'port 443' "$SERVER_CONF" && grep -qx 'proto tcp4-server' "$SERVER_CONF"; rc_is 'the TCP server.conf has one port and proto tcp4-server' 0 "$?"
+    if grep -q '^explicit-exit-notify' "$SERVER_CONF"; then result 0 'TCP only has no explicit-exit-notify'; else result 1 'TCP only has no explicit-exit-notify'; fi
+    [[ $(in_manager listeners_label) == 'TCP 443' ]]; rc_is 'the manager reads it as TCP 443' 0 "$?"
+    menu '1\ntcpclient\n0\n' >/dev/null
+    grep -qx 'proto tcp4' "$E/clients/tcpclient.ovpn" && grep -qx 'remote vpn.example.com 443' "$E/clients/tcpclient.ovpn"
+    rc_is 'a profile of it has the TCP remote only' 0 "$?"
+
+    fresh
+    prepare_blank_server
+    out=$(setup_run --host vpn.example.com --proto both --port 21194 --tcp-port 21443 --yes); rc=$?
+    rc_is 'both finishes' 0 "$rc"
+    has 'it says where it listens' 'OpenVPN is running on UDP 21194 and TCP 21443' "$out"
+    has 'the plan shows both ports' '21194/UDP + 21443/TCP' "$out"
+    grep -qx 'local \* 21194 udp' "$SERVER_CONF" && grep -qx 'local \* 21443 tcp' "$SERVER_CONF"; rc_is 'the server.conf of both has two local lines' 0 "$?"
+    if grep -q -e '^port ' -e '^proto ' "$SERVER_CONF"; then result 0 'and no port or proto line'; else result 1 'and no port or proto line'; fi
+    grep -qx 'explicit-exit-notify 1' "$SERVER_CONF"; rc_is 'and explicit-exit-notify stays with the UDP listener' 0 "$?"
+    [[ $(in_manager server_mode) == both ]]; rc_is 'the manager reads it as both' 0 "$?"
+    menu '1\nbothclient\n0\n' >/dev/null
+    grep -qx 'remote vpn.example.com 21194 udp4' "$E/clients/bothclient.ovpn" && grep -qx 'remote vpn.example.com 21443 tcp4' "$E/clients/bothclient.ovpn"
+    rc_is 'a profile of it has both remotes' 0 "$?"
+
+    fresh
+    prepare_blank_server
+    out=$(setup_run --host vpn.example.com --proto BOTH --port 21194 --yes); rc=$?
+    rc_is 'both, without --tcp-port, finishes; the protocol is not case sensitive' 0 "$rc"
+    tcp=$(awk '$1 == "local" && $4 == "tcp" {print $3}' "$SERVER_CONF")
+    [[ $tcp =~ ^[0-9]+$ ]] && (( tcp >= 1024 && tcp <= 1999 && tcp != 21194 && tcp != 1194 ))
+    rc_is 'its TCP port is a random free one from 1024 to 1999, not the UDP port nor 1194' 0 "$?"
+}
+test_t2_setup_asks_nothing_new() {
+    local out
+    prepare_blank_server
+    out=$(printf '\n21194\n3\n' | bash "$E/setup/server-setup.sh" --proto both 2>&1)
+    has 'with both, the UDP port is the one asked' 'VPN port (UDP)' "$out"
+    lacks 'and no TCP question comes with it' 'VPN port (TCP)' "$out"
+    has 'the TCP port is in the plan' '/TCP' "$out"
+    has 'answering No ends cleanly' 'Cancelled; nothing was changed' "$out"
+    out=$(printf '\n21194\n3\n' | bash "$E/setup/server-setup.sh" 2>&1)
+    has 'UDP, the default, asks the question of before' 'VPN port (UDP)' "$out"
+    lacks 'and says nothing of TCP' '/TCP' "$out"
+    out=$(printf '\n21443\n3\n' | bash "$E/setup/server-setup.sh" --proto tcp 2>&1)
+    has 'with TCP only, the one port question is about TCP' 'VPN port (TCP)' "$out"
+    has 'and 443 is allowed' 'or 443 where only web ports are open' "$out"
+    lacks 'and UDP is not asked' 'VPN port (UDP)' "$out"
+    ok_if 'no server.conf after No' test ! -e "$SERVER_CONF"
+}
+test_t2_setup_cloudflare_note_does_not_say_udp() {
+    local out
+    prepare_blank_server
+    out=$(setup_run --host vpn.example.com --port 21194 --yes)
+    has 'the note says the record must not be proxied' 'Cloudflare must be DNS only' "$out"
+    has 'and that VPN traffic is not web traffic' 'VPN traffic is not web traffic' "$out"
+    lacks 'it no longer says the traffic is UDP' 'this is UDP traffic' "$out"
+}
+t2_ufw_stub() {
+    # A ufw that is active, and lists the rules the test puts in $STUB_LOG.rules.
+    cat > "$E/bin/ufw" <<'STUB'
+#!/usr/bin/env bash
+echo "ufw $*" >> "$STUB_LOG"
+if [[ ${1:-} == status ]]; then echo 'Status: active'; cat "$STUB_LOG.rules" 2>/dev/null; fi
+STUB
+    chmod +x "$E/bin/ufw"
+    : > "$STUB_LOG"
+}
+test_t2_setup_opens_the_tcp_port_in_ufw() {
+    local out rc
+    prepare_blank_server
+    t2_ufw_stub
+    out=$(setup_run --proto both --port 21194 --tcp-port 21443 --yes); rc=$?
+    rc_is 'both with ufw active finishes' 0 "$rc"
+    has 'without --open-ufw it prints both port commands' 'ufw allow 21194/udp, ufw allow 21443/tcp, and: ufw route allow in on tun0 out on eth0' "$out"
+    if grep -q 'ufw allow' "$STUB_LOG"; then result 0 '--yes alone leaves ufw alone'; else result 1 '--yes alone leaves ufw alone'; fi
+
+    fresh
+    prepare_blank_server
+    t2_ufw_stub
+    out=$(setup_run --proto both --port 21194 --tcp-port 21443 --open-ufw --yes); rc=$?
+    rc_is 'both with --open-ufw finishes' 0 "$rc"
+    grep -q 'ufw allow 21194/udp comment Darban-OVPN' "$STUB_LOG"; rc_is 'the UDP rule is added, with the tag' 0 "$?"
+    grep -q 'ufw allow 21443/tcp comment Darban-OVPN' "$STUB_LOG"; rc_is 'the TCP rule is added, with the tag' 0 "$?"
+    grep -q 'ufw route allow in on tun0 out on eth0 comment Darban-OVPN' "$STUB_LOG"; rc_is 'and the forwarding rule' 0 "$?"
+    grep -qx 'ufw_tcp_port 21443 tagged' "$E/cfg/.server-setup-started"; rc_is 'the TCP rule is in the setup record' 0 "$?"
+    grep -qx 'ufw_port 21194 tagged' "$E/cfg/.server-setup-started"; rc_is 'and so is the UDP rule' 0 "$?"
+
+    fresh
+    prepare_blank_server
+    t2_ufw_stub
+    out=$(setup_run --proto tcp --tcp-port 21443 --open-ufw --yes); rc=$?
+    rc_is 'TCP only with --open-ufw finishes' 0 "$rc"
+    grep -q 'ufw allow 21443/tcp comment Darban-OVPN' "$STUB_LOG"; rc_is 'the TCP rule is added' 0 "$?"
+    if grep -q 'ufw allow .*/udp' "$STUB_LOG"; then result 0 'and no UDP rule'; else result 1 'and no UDP rule'; fi
+    if grep -q '^ufw_port ' "$E/cfg/.server-setup-started"; then result 0 'and no UDP rule in the record'; else result 1 'and no UDP rule in the record'; fi
+}
+test_t2_removal_deletes_only_the_tcp_rule_it_added() {
+    prepare_blank_server
+    t2_ufw_stub
+    setup_run --proto both --port 21194 --tcp-port 21443 --open-ufw --yes >/dev/null
+    install_removal_scripts
+    # The UDP rule is the owner's now (another comment); the TCP rule and the forwarding rule are still the setup's.
+    printf '21194/udp  ALLOW  Anywhere  # mine\n21443/tcp  ALLOW  Anywhere  # Darban-OVPN\nAnywhere on eth0  ALLOW FWD  Anywhere on tun0  # Darban-OVPN\n' > "$STUB_LOG.rules"
+    : > "$STUB_LOG"
+    bash "$E/lib/remove-server.sh" --yes >/dev/null 2>&1 </dev/null; rc_is 'removal finishes' 0 "$?"
+    grep -q 'ufw delete allow 21443/tcp' "$STUB_LOG"; rc_is 'the TCP rule it added is removed' 0 "$?"
+    if grep -q 'ufw delete allow 21194/udp' "$STUB_LOG"; then result 0 "the owner's UDP rule stays"; else result 1 "the owner's UDP rule stays"; fi
+    grep -q 'ufw route delete allow in on tun0 out on eth0' "$STUB_LOG"; rc_is 'the forwarding rule it added is removed' 0 "$?"
+
+    fresh
+    prepare_blank_server
+    t2_ufw_stub
+    setup_run --proto both --port 21194 --tcp-port 21443 --open-ufw --yes >/dev/null
+    install_removal_scripts
+    # The owner replaced the TCP rule with one of their own: it stays.
+    printf '21194/udp  ALLOW  Anywhere  # Darban-OVPN\n21443/tcp  ALLOW  Anywhere  # mine\n' > "$STUB_LOG.rules"
+    : > "$STUB_LOG"
+    bash "$E/lib/remove-server.sh" --yes >/dev/null 2>&1 </dev/null; rc_is 'a second removal finishes' 0 "$?"
+    if grep -q 'ufw delete allow 21443/tcp' "$STUB_LOG"; then result 0 "the owner's TCP rule stays"; else result 1 "the owner's TCP rule stays"; fi
+    grep -q 'ufw delete allow 21194/udp' "$STUB_LOG"; rc_is 'the UDP rule it added is removed' 0 "$?"
+}
+t2_share_choice() {
+    # t2_share_choice <answer to the protocol question>: menu 5 for alice, keeping the file on the server.
+    menu "5\nalice\n$1\n2\n0\n"
+}
+test_t2_share_asks_the_protocol_only_with_both() {
+    local out
+    with_listeners 'port 1194' 'proto udp4'
+    out=$(menu '5\nalice\n2\n0\n')
+    lacks 'UDP only: no protocol question' 'Which protocol should this profile use?' "$out"
+    has 'UDP only: the menu reads as before' 'How will alice get this profile?' "$out"
+    with_listeners 'port 443' 'proto tcp4-server'
+    out=$(menu '5\nalice\n2\n0\n')
+    lacks 'TCP only: no protocol question' 'Which protocol should this profile use?' "$out"
+    with_listeners 'local * 1194 udp' 'local * 443 tcp'
+    out=$(menu '5\nalice\n\n2\n0\n')
+    has 'both: it asks once' 'Which protocol should this profile use?' "$out"
+    has 'with automatic first' 'Automatic: UDP first, TCP when UDP is blocked' "$out"
+    has 'and UDP only' 'UDP only' "$out"
+    has 'and TCP only' 'TCP only' "$out"
+    has 'and then how the profile travels' 'How will alice get this profile?' "$out"
+    [[ $(grep -c 'Which protocol should this profile use?' <<<"$out") == 1 ]]; rc_is 'and only once' 0 "$?"
+    lacks 'a profile shared for one protocol is not called out of date' 'Share it again (menu 5) first' "$out"
+}
+test_t2_share_profiles_have_the_endpoints_of_the_choice() {
+    local out
+    with_listeners 'local * 1543 udp' 'local * 443 tcp'
+    t2_share_choice '' >/dev/null
+    same_profile 'automatic (Enter): the profile of before, byte for byte' profile-both.txt alice
+    with_listeners 'local * 1194 udp' 'local * 443 tcp'
+    out=$(t2_share_choice 2)
+    same_profile 'UDP only: the one remote, as a server with UDP only gives' profile-udp.txt alice
+    grep -qx 'protocol=udp' "$E/clients/alice.share"; rc_is 'its record says it was shared for UDP only' 0 "$?"
+    lacks 'and the download panel does not call it old' 'This file points to' "$out"
+    t2_share_choice 3 >/dev/null
+    same_profile 'TCP only: the one remote, as a server with TCP only gives' profile-tcp.txt alice
+    t2_share_choice 1 >/dev/null
+    grep -qx 'remote vpn.example.com 1194 udp4' "$E/clients/alice.ovpn" && grep -qx 'remote vpn.example.com 443 tcp4' "$E/clients/alice.ovpn"
+    rc_is 'automatic again gives both remotes' 0 "$?"
+    in_manager profile_allowed "$E/clients/alice.ovpn" >/dev/null; rc_is 'every profile still goes through the writer that allows known lines only' 0 "$?"
+    if grep -q '^proto ' "$E/clients/alice.ovpn"; then result 0 'a profile with two remotes has no proto line'; else result 1 'a profile with two remotes has no proto line'; fi
+}
+test_t2_share_choice_filters_the_endpoint_list() {
+    local out
+    printf '1 direct vpn.example.com 1194 udp\n2 relay relay.example.net 8443 tcp\n3 relay relay2.example.net 9443 tcp\n' >"$E/cfg/endpoints"
+    out=$(in_manager server_endpoints vpn.example.com)
+    [[ $out == $'vpn.example.com 1194 udp\nrelay.example.net 8443 tcp\nrelay2.example.net 9443 tcp' ]]; rc_is 'without a protocol: every endpoint, in order' 0 "$?"
+    out=$(in_manager server_endpoints vpn.example.com udp)
+    [[ $out == 'vpn.example.com 1194 udp' ]]; rc_is 'udp: the UDP endpoint' 0 "$?"
+    out=$(in_manager server_endpoints vpn.example.com tcp)
+    [[ $out == $'relay.example.net 8443 tcp\nrelay2.example.net 9443 tcp' ]]; rc_is 'tcp: the TCP endpoints, in order' 0 "$?"
+    with_listeners 'local * 1194 udp' 'local * 443 tcp'
+    in_manager write_profile alice yes tcp >/dev/null; rc_is 'a TCP profile is written from the filtered list' 0 "$?"
+    grep -qx 'remote relay.example.net 8443 tcp4' "$E/clients/alice.ovpn" && grep -qx 'remote relay2.example.net 9443 tcp4' "$E/clients/alice.ovpn"
+    rc_is 'with the relay remotes only' 0 "$?"
+    printf '1 direct vpn.example.com 1194 udp\n' >"$E/cfg/endpoints"
+    out=$(in_manager write_profile alice yes tcp); rc_is 'a protocol the list has no endpoint for refuses' 1 "$?"
+    has 'and says so' 'The server has no TCP endpoint' "$out"
+    out=$(in_manager write_profile alice yes sctp); rc_is 'an unknown protocol refuses' 1 "$?"
+    has 'and says so too' 'Unknown protocol for a profile: sctp' "$out"
+}
+test_t2_a_profile_for_one_protocol_matches_the_server() {
+    # The file of a profile shared for UDP only or TCP only still points where the server listens, when its record
+    # says which protocol it was shared for; without that, every remote is compared.
+    local both=$'h.example 1194 udp\nh.example 443 tcp'
+    in_manager endpoints_current "$both" "$both"; rc_is 'the same endpoints match' 0 "$?"
+    in_manager endpoints_current 'h.example 1194 udp' "$both" udp; rc_is 'the UDP endpoints alone match a UDP only share' 0 "$?"
+    in_manager endpoints_current 'h.example 443 tcp' "$both" tcp; rc_is 'the TCP endpoints alone match a TCP only share' 0 "$?"
+    in_manager endpoints_current 'h.example 1194 udp' "$both"; rc_is 'the UDP endpoints alone, with no protocol in the record, are old' 1 "$?"
+    in_manager endpoints_current 'h.example 443 tcp' "$both" udp; rc_is 'a TCP profile recorded as UDP only does not match' 1 "$?"
+    in_manager endpoints_current 'h.example 1195 udp' "$both" udp; rc_is 'a UDP port that changed does not match' 1 "$?"
+    in_manager endpoints_current 'h.example 443 tcp' 'h.example 1194 udp' tcp; rc_is 'a protocol the server lost does not match' 1 "$?"
+    in_manager endpoints_current "$both" 'h.example 1194 udp'; rc_is 'a profile with both, on a server with UDP only, does not match' 1 "$?"
+}
 test_server_setup_keeps_an_apt_source_the_owner_changed() {
     local out
     prepare_blank_server

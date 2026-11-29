@@ -356,6 +356,7 @@ def share_chooser_moves_with_keys(m):
     screen = plain(m.seen)
     check('it asks how to share', 'How will alice get this profile?' in screen, screen)
     check('with two answers', '2  Keep it on the server' in screen and '3  ' not in screen.split('How will alice')[-1], screen)
+    check('a server with one protocol asks no protocol question', 'Which protocol should this profile use?' not in screen, screen)
     m.drain()
     m.press(DOWN, ENTER)
     check('it shows where the file is', m.wait_for('Kept on the server'), m.seen)
@@ -370,6 +371,36 @@ def share_chooser_moves_with_keys(m):
     screen = plain(m.seen[start:])
     check('the Windows command is shown', 'USERPROFILE' in screen, screen)
     check('and only that one', '~/Downloads/' not in screen and 'sftp://' not in screen, screen)
+
+
+def share_asks_the_protocol_with_both(m):
+    # T2 (#117): a server with UDP and TCP asks once which protocol the profile uses; Enter is automatic.
+    conf = m.env['SERVER_CONF']
+    with open(conf, encoding='utf-8') as handle:
+        rest = [line for line in handle.read().splitlines() if line.split(' ')[0] not in ('port', 'proto', 'local', 'explicit-exit-notify')]
+    with open(conf, 'w', encoding='utf-8') as handle:
+        handle.write('\n'.join(['local * 1194 udp', 'local * 443 tcp', 'explicit-exit-notify 1'] + rest) + '\n')
+    assert m.wait_for('Choose [0-9]')
+    m.press('5', ENTER)
+    assert m.wait_for('Number or name')
+    m.press('alice', ENTER)
+    assert m.wait_for('Esc: Cancel')
+    screen = plain(m.seen)
+    asked = screen.split('Which protocol should this profile use?')[-1]
+    check('it asks which protocol the profile uses', 'Which protocol should this profile use?' in screen, screen)
+    check('with automatic first, UDP only and TCP only', '1  Automatic: UDP first, TCP when UDP is blocked' in asked
+          and '2  UDP only' in asked and '3  TCP only' in asked, screen)
+    check('and the hint says Enter is automatic', 'Enter: Automatic' in asked, screen)
+    m.drain()
+    m.press(DOWN, DOWN, ENTER)
+    assert m.wait_for('How will alice get this profile?')
+    m.drain()
+    m.press(DOWN, ENTER)
+    check('then the file is kept on the server', m.wait_for('Kept on the server'), m.seen)
+    with open(os.path.join(m.env_dir, 'clients', 'alice.ovpn'), encoding='utf-8') as handle:
+        profile = handle.read().splitlines()
+    check('TCP only gives the TCP remote alone', 'proto tcp4' in profile and 'remote vpn.example.com 443' in profile
+          and not any(line.startswith('remote ') and ' udp' in line for line in profile), '\n'.join(profile[:8]))
 
 
 def share_esc_means_later(m):
@@ -444,7 +475,7 @@ for function, options in [
     (hint_says_what_enter_does, {}), (rows_redraw_in_place, {}), (restart_needs_two_key_presses, {'colors': True}), (list_offers_revoked_history, {}),
     (name_reuse_asks_when_server_settings_exist, {}),
     (diagnostics_start_with_a_summary, {}),
-    (share_chooser_moves_with_keys, {}), (share_esc_means_later, {}), (settings_and_menu_six_name_the_share_time, {}),
+    (share_chooser_moves_with_keys, {}), (share_asks_the_protocol_with_both, {}), (share_esc_means_later, {}), (settings_and_menu_six_name_the_share_time, {}),
     (backup_now_asks_for_a_key_and_shows_the_fingerprint, {}),
     (ctrl_c_at_main_menu_exits, {}),
 ]:

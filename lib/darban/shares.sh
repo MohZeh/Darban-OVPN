@@ -4,9 +4,10 @@
 
 # ---------- sharing ----------
 share_client() {
-    # share_client <name>: asks how the profile travels and shows only that method. The QR code of a link is
-    # offered with the link itself, and the download commands come with keeping the file on the server.
-    local name=$1 method
+    # share_client <name> [auto|udp|tcp]: asks how the profile travels and shows only that method. The QR code of a
+    # link is offered with the link itself, and the download commands come with keeping the file on the server. The
+    # protocol is the one the profile was written for, which a rewrite with a password keeps.
+    local name=$1 only=${2:-auto} method
     choose_one "How will $name get this profile?" \
         'Temporary link: send it to the user' \
         'Keep it on the server: download it with scp or sftp' || {
@@ -26,7 +27,7 @@ share_client() {
     prepare_link || return 1
     if link_cert_is_trusted "$(domain)"; then choose_profile_password; else choose_profile_password untrusted; fi
     if [[ -n $PROFILE_PASSWORD ]]; then
-        act_profile_write "$name"
+        act_profile_write "$name" '' "$only"
     fi
     say
     share_by_link "$name" || return 1
@@ -340,22 +341,24 @@ file_id() { stat -c '%i:%Y:%s' -- "$1" 2>/dev/null; }
 share_record_read() {
     # share_record_read <profile>: the record of a kept file into SR_*, when it describes that very file.
     local record=${1%.ovpn}.share key value
-    SR_ID='' SR_SERIAL='' SR_CREATED='' SR_BOOT='' SR_CS='' SR_US='' SR_EXPIRES='' SR_REMOTE='' SR_FILE='' SR_HOME='' SR_HOME_FILE=''
+    SR_ID='' SR_SERIAL='' SR_CREATED='' SR_BOOT='' SR_CS='' SR_US='' SR_EXPIRES='' SR_REMOTE='' SR_PROTOCOL='' SR_FILE='' SR_HOME='' SR_HOME_FILE=''
     [[ -f $record && ! -L $record && -f $1 && ! -L $1 ]] || return 1
     while IFS='=' read -r key value; do
         case $key in
             share_id) SR_ID=$value ;; serial) SR_SERIAL=$value ;; created) SR_CREATED=$value ;; created_boot) SR_BOOT=$value ;;
-            created_cs) SR_CS=$value ;; created_us) SR_US=$value ;; expires) SR_EXPIRES=$value ;; remote) SR_REMOTE=$value ;;
+            created_cs) SR_CS=$value ;; created_us) SR_US=$value ;; expires) SR_EXPIRES=$value ;; remote) SR_REMOTE=$value ;; protocol) SR_PROTOCOL=$value ;;
             file) SR_FILE=$value ;; home) SR_HOME=$value ;; home_file) SR_HOME_FILE=$value ;;
         esac
     done <"$record" || return 1
     [[ $SR_ID =~ ^[0-9a-f]{16}$ && $SR_CREATED =~ ^[0-9]{1,12}$ && $SR_EXPIRES =~ ^[0-9]{1,12}$ ]] || return 1
     [[ $SR_SERIAL =~ ^[0-9A-F]+$ ]] || SR_SERIAL=''
+    [[ $SR_PROTOCOL == udp || $SR_PROTOCOL == tcp ]] || SR_PROTOCOL=''
     [[ -n $SR_FILE && $SR_FILE == "$(file_id "$1")" ]]
 }
 share_record_write() {
-    # share_record_write <name> <share id> <serial or ''> <remote line> [expires]: under the CA lock, once the file
-    # is in place. Without [expires], the share lasts the hours of Settings from now.
+    # share_record_write <name> <share id> <serial or ''> <remote line> [expires] [udp|tcp]: under the CA lock, once
+    # the file is in place. Without [expires], the share lasts the hours of Settings from now. A protocol says the
+    # file was shared for that protocol only; without one, it has every endpoint of the server.
     local name=$1 file=$OUT_DIR/$1.ovpn temp now expires boot cs us id
     now=$(date -u +%s)
     expires=${5:-$(( now + $(link_hours) * 3600 ))}
@@ -367,6 +370,7 @@ share_record_write() {
     darban_tmp_register "$temp"
     if ! {
         printf 'share_id=%s\nname=%s\nserial=%s\ncreated=%s\nexpires=%s\nremote=%s\nfile=%s\n' "$2" "$name" "$3" "$now" "$expires" "$4" "$id"
+        if [[ ${6:-} == udp || ${6:-} == tcp ]]; then printf 'protocol=%s\n' "$6"; fi
         if [[ $boot =~ ^[0-9a-f-]{36}$ && $cs =~ ^[0-9]+$ && $us =~ ^[0-9]{16}$ ]]; then
             printf 'created_boot=%s\ncreated_cs=%s\ncreated_us=%s\n' "$boot" "$cs" "$us"
         fi
