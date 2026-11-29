@@ -3,6 +3,7 @@ package records
 import (
 	"bytes"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -42,5 +43,21 @@ func TestNoFieldsIsRefused(t *testing.T) {
 	w.Write()
 	if !errors.Is(w.Err(), ErrField) {
 		t.Fatalf("got %v, want ErrField", w.Err())
+	}
+}
+
+func TestNothingReachesTheOutputWhenALaterRecordIsBad(t *testing.T) {
+	var out bytes.Buffer
+	w := NewWriter(&out)
+	big := strings.Repeat("x", 1000)
+	for i := 0; i < 2000; i++ { // more than 1 MiB
+		w.Write("row", big)
+	}
+	w.Write("bad\tfield")
+	if err := w.Flush(); !errors.Is(err, ErrField) {
+		t.Fatalf("Flush: %v", err)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("%d bytes reached the output", out.Len())
 	}
 }

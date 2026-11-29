@@ -67,6 +67,8 @@ func Read(pki string) (*Index, error) {
 
 // Parse checks the records of a database read from path. A record is malformed when it has fewer than six
 // fields, a state other than V, R, E or S, no expiry, or a serial that is not hex; an empty line is one too.
+// A serial listed twice, in any spelling NormSerial treats as the same, is rejected as well: the views would
+// otherwise disagree on which row it names.
 func Parse(path string, data []byte) (*Index, error) {
 	idx := &Index{Path: path}
 	if len(data) == 0 {
@@ -76,12 +78,17 @@ func Parse(path string, data []byte) (*Index, error) {
 		return nil, indexError("CA database has a malformed record: %s", path)
 	}
 	text := strings.TrimSuffix(string(data), "\n")
+	seen := make(map[string]bool)
 	for number, line := range strings.Split(text, "\n") {
 		fields := strings.Split(line, "\t")
 		if line == "" || len(fields) < 6 || !validState(fields[0]) || fields[1] == "" || !isHex(fields[3]) {
 			return nil, indexError("CA database has a malformed record: %s", path)
 		}
 		norm, _ := NormSerial(fields[3])
+		if seen[norm] {
+			return nil, indexError("CA database lists a serial twice: %s (line %d)", path, number+1)
+		}
+		seen[norm] = true
 		row := Row{Line: number + 1, State: fields[0], Expiry: fields[1], Serial: fields[3], Norm: norm, Subject: fields[5]}
 		if at := strings.LastIndex(row.Subject, "/CN="); at >= 0 {
 			row.HasCN = true
