@@ -3114,7 +3114,8 @@ test_each_run_loads_one_install() {
     # Each checks right after the last file it sources, before anything else runs.
     for file in bin/darban bin/darban-crl-maintain; do
         rc_is "$file checks right after its last source" 'trap - EXIT|one_generation' \
-            "$(awk '/^source \/usr\/local\/lib\/darban\// {seen=1; next} seen && !/^#/ {printf "%s%s", sep, $0; sep="|"; if (++n == 2) exit}' "$REPO/$file")"
+            "$(awk 'NR == FNR { if (/^source \/usr\/local\/lib\/darban\//) last = FNR; next }
+                FNR > last && NF && !/^#/ {printf "%s%s", sep, $0; sep="|"; if (++n == 2) exit}' "$REPO/$file" "$REPO/$file")"
         rc_is "$file is checked when a source fails too" 'trap one_generation EXIT' "$(grep -B 1 -m 1 '^source /usr/local/lib/darban/' "$REPO/$file" | head -n 1)"
     done
 }
