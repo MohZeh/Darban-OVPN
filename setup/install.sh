@@ -100,7 +100,6 @@ darban_core_place "$CORE_NEW" "$LIB/darban-core"
 DARBAN_CORE=$LIB/darban-core
 darban_place_file 600 lib/common.sh "$LIB/common.sh" sourced "$GEN"
 darban_place_file 600 lib/ui.sh "$LIB/ui.sh" sourced "$GEN"
-darban_place_file 600 lib/linkd.py "$LIB/linkd.py"
 darban_place_file 600 lib/backup.py "$LIB/backup.py"
 darban_place_file 700 setup/get.sh "$LIB/get.sh"
 darban_place_file 700 setup/uninstall.sh "$LIB/uninstall.sh"
@@ -114,8 +113,9 @@ for module in lib/darban/*.sh lib/darban/screens/*.sh; do
 done
 darban_place_file 700 bin/darban-crl-maintain /usr/local/sbin/darban-crl-maintain entry "$GEN"
 darban_place_file 700 bin/darban /usr/local/sbin/darban entry "$GEN"
-# The lists of blocked destinations are made by darban-core now; the script that made them in an older version goes.
-rm -f -- "$LIB/geolist.py"
+# The lists of blocked destinations are made by darban-core now, and so is the link service: the scripts that did
+# that in an older version go.
+rm -f -- "$LIB/geolist.py" "$LIB/linkd.py"
 install -o root -g root -m 644 systemd/darban-crl.service /etc/systemd/system/darban-crl.service
 install -o root -g root -m 644 systemd/darban-crl.timer /etc/systemd/system/darban-crl.timer
 install -o root -g root -m 644 systemd/darban-links.service /etc/systemd/system/darban-links.service
@@ -138,6 +138,13 @@ flock -u 9; exec 9>&-
 # A restore of the CA that stopped half way is finished before anything below touches OpenVPN or the CRL.
 if [[ -e $DARBAN_RESTORE_JOURNAL ]]; then
     /usr/local/sbin/darban restore --resume </dev/null || { echo 'INSTALL INCOMPLETE: a restore of the CA is unfinished. See: sudo darban status' >&2; exit 1; }
+fi
+# A link service from before this version runs lib/linkd.py, which is gone now. It is started again on darban-core
+# linkd, which serves the same link files, so the links that are open keep working; with port-share on it runs all
+# the time, so it would not wait for the next link. One restart cuts only a download in progress at that moment.
+links_pid=$(systemctl show -p MainPID --value darban-links.service 2>/dev/null) || links_pid=''
+if [[ $links_pid =~ ^[1-9][0-9]*$ ]] && tr '\0' ' ' <"/proc/$links_pid/cmdline" 2>/dev/null | grep -q '/linkd\.py '; then
+    systemctl restart darban-links.service || echo 'WARNING: the link service did not start again on this version; the next link starts it. See: journalctl -u darban-links.service' >&2
 fi
 
 # What the install writes in /etc/darban and the NAT file, it writes under the lock every writer of the server's

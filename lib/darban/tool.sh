@@ -282,6 +282,8 @@ act_restore_previous() {
         return 1
     }
     systemctl daemon-reload
+    # A link service that runs goes on with the program of the version restored, which serves the same link files.
+    if systemctl is-active --quiet darban-links.service 2>/dev/null; then systemctl restart darban-links.service >/dev/null 2>&1 || true; fi
     rm -rf -- "$newest"
     critical_end
     record restored_version "${version:-unknown}"

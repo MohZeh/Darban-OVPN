@@ -15,7 +15,8 @@ tcp_port_taken() {
             cmdline=$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null) || cmdline=''
             # A process that is ending, or already gone, has no command line left to tell what it was.
             if [[ -z $cmdline ]]; then ending=1; continue; fi
-            grep '/linkd\.py ' <<<"$cmdline" >/dev/null || return 0
+            # The link service of this version, or the one of a version before it, which an update restarts.
+            grep -E '/darban-core linkd |/linkd\.py ' <<<"$cmdline" >/dev/null || return 0
         done
         [[ -z $ending ]] && grep -q 'pid=' <<<"$listeners" && return 1
         # Held, but by no process this tool can see, or by one that is ending. The link service that ends after its

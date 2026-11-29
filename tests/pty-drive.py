@@ -55,7 +55,7 @@ def main():
         args = args[2:]
     separator = args.index('--')
     with open(args[0], encoding='utf-8') as handle:
-        steps = [line.rstrip('\n').split(' => ', 1) for line in handle if line.strip()]
+        steps = [line.rstrip('\n').split(' => ', maxsplit=1) for line in handle if line.strip()]
     command = args[separator + 1:]
 
     master, slave = pty.openpty()

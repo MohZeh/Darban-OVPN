@@ -1,0 +1,666 @@
+//go:build linux
+
+package linkd
+
+import (
+	"bufio"
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"fmt"
+	"io"
+	"math/big"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// syncBuffer is the journal of a service under test.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.String()
+}
+
+// writePair writes a self-signed certificate and its key, each by one rename, and returns the certificate's serial.
+func writePair(t *testing.T, cert, key string) *big.Int {
+	t.Helper()
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serial, _ := rand.Int(rand.Reader, big.NewInt(1<<62))
+	tmpl := &x509.Certificate{
+		SerialNumber: serial,
+		Subject:      pkix.Name{CommonName: "127.0.0.1"},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(24 * time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	place := func(path string, block *pem.Block) {
+		if err := os.WriteFile(path+".new", pem.EncodeToMemory(block), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(path+".new", path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	place(cert, &pem.Block{Type: "CERTIFICATE", Bytes: der})
+	place(key, &pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+	return serial
+}
+
+type testService struct {
+	*server
+	dir, addr string
+	journal   *syncBuffer
+}
+
+func startService(t *testing.T, change func(*options)) *testService {
+	t.Helper()
+	dir := t.TempDir()
+	links := filepath.Join(dir, "links")
+	if err := os.Mkdir(links, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cert, key := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
+	writePair(t, cert, key)
+	o := options{
+		dir: links, cert: cert, key: key, host: "127.0.0.1", port: 0, bind: "127.0.0.1",
+		serverConf: filepath.Join(dir, "server.conf"), interval: 100 * time.Millisecond,
+		eventScript: "/nonexistent", certCheck: time.Minute, deadline: 10 * time.Second,
+	}
+	if change != nil {
+		change(&o)
+	}
+	journal := &syncBuffer{}
+	s, err := start(o, journal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go s.serve()
+	go s.watch()
+	t.Cleanup(s.close)
+	return &testService{server: s, dir: dir, addr: s.listener.Addr().String(), journal: journal}
+}
+
+// addLink writes a link as darban does, and returns its token.
+func addLink(t *testing.T, dir, name string, extra string) string {
+	t.Helper()
+	b := make([]byte, 32)
+	rand.Read(b)
+	token := fmt.Sprintf("%x", b)
+	key := tokenHash(token)
+	if err := os.WriteFile(filepath.Join(dir, key+".ovpn"), []byte("profile of "+name+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	meta := fmt.Sprintf("name=%s\nexpires=%d\ncreated=1\ndownloads=0\n%s", name, time.Now().Unix()+3600, extra)
+	if err := os.WriteFile(filepath.Join(dir, key+".meta"), []byte(meta), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return token
+}
+
+func dialFrom(t *testing.T, source, addr string) net.Conn {
+	t.Helper()
+	d := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(source)}, Timeout: 5 * time.Second}
+	conn, err := d.Dial("tcp4", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return conn
+}
+
+func clientTLS(conn net.Conn) *tls.Conn {
+	return tls.Client(conn, &tls.Config{InsecureSkipVerify: true, ServerName: "127.0.0.1"})
+}
+
+// ask sends a whole request on a connection and returns the status code and the body; 0 when there was no answer.
+func ask(conn net.Conn, method, target string, headers ...string) (int, string) {
+	tc := clientTLS(conn)
+	defer tc.Close()
+	tc.SetDeadline(time.Now().Add(10 * time.Second))
+	req := method + " " + target + " HTTP/1.0\r\nHost: 127.0.0.1\r\n"
+	for _, h := range headers {
+		req += h + "\r\n"
+	}
+	if _, err := tc.Write([]byte(req + "\r\n")); err != nil {
+		return 0, ""
+	}
+	answer, _ := io.ReadAll(tc)
+	return parseAnswer(answer)
+}
+
+func parseAnswer(answer []byte) (int, string) {
+	head, body, ok := strings.Cut(string(answer), "\r\n\r\n")
+	if !ok || !strings.HasPrefix(head, "HTTP/1.0 ") {
+		return 0, ""
+	}
+	code, _ := strconv.Atoi(strings.Fields(head)[1])
+	return code, body
+}
+
+func get(t *testing.T, source, addr, target string, headers ...string) (int, string) {
+	t.Helper()
+	return ask(dialFrom(t, source, addr), "GET", target, headers...)
+}
+
+func TestLinkPageAndProfile(t *testing.T) {
+	s := startService(t, nil)
+	token := addLink(t, s.opts.dir, "alice", "")
+	code, body := get(t, "127.0.0.1", s.addr, "/l/"+token)
+	if code != 200 || !strings.Contains(body, "Download profile") || !strings.Contains(body, "/l/"+token+"/file") {
+		t.Fatalf("page: %d %q", code, body)
+	}
+	code, body = get(t, "127.0.0.1", s.addr, "/l/"+token+"/file")
+	if code != 200 || body != "profile of alice\n" {
+		t.Fatalf("profile: %d %q", code, body)
+	}
+	if !strings.Contains(s.journal.String(), "profile downloaded: alice from 127.0.0.1") {
+		t.Fatalf("journal: %s", s.journal)
+	}
+	for _, c := range []struct{ method, target string }{
+		{"POST", "/l/" + token}, {"GET", "/l/" + strings.Repeat("a", 64)}, {"GET", "/etc/passwd"}, {"GET", "/l/" + token + "?x"},
+	} {
+		if code, _ := ask(dialFrom(t, "127.0.0.1", s.addr), c.method, c.target); code != 410 {
+			t.Errorf("%s %s: %d, not 410", c.method, c.target, code)
+		}
+	}
+	if code, _ := ask(dialFrom(t, "127.0.0.1", s.addr), "HEAD", "/l/"+token); code != 501 {
+		t.Errorf("HEAD: %d, not 501 as before", code)
+	}
+	if strings.Contains(s.journal.String(), token) {
+		t.Error("a token reached the journal")
+	}
+}
+
+func TestLinkPageLanguageFollowsThePreferenceOrder(t *testing.T) {
+	for _, h := range []string{"fa", "fa-IR", "fa-IR,fa;q=0.9,en;q=0.8"} {
+		if got := language(h); got != "fa" {
+			t.Errorf("Persian for %q: got %s", h, got)
+		}
+	}
+	for _, h := range []string{"en-US,fa;q=0.9", "fa;q=0", "fa;q=0,de", "de-DE", "", "fa;q=abc", ";;;"} {
+		if got := language(h); got != "en" {
+			t.Errorf("English for %q: got %s", h, got)
+		}
+	}
+}
+
+// slowClient opens a connection from source that sends a request one byte at a time, and returns a channel that
+// gets how long the connection lasted once the service closes it.
+func slowClient(t *testing.T, source, addr string, handshake bool) <-chan time.Duration {
+	t.Helper()
+	began := time.Now()
+	conn := dialFrom(t, source, addr)
+	var rw io.ReadWriter = conn
+	if handshake {
+		tc := clientTLS(conn)
+		tc.SetDeadline(time.Now().Add(5 * time.Second))
+		if err := tc.Handshake(); err != nil {
+			t.Fatalf("slow client from %s: %v", source, err)
+		}
+		tc.SetDeadline(time.Time{})
+		rw = tc
+	}
+	done := make(chan time.Duration, 1)
+	go func() {
+		first := []byte("GET /l/")
+		for i := 0; ; i++ {
+			b := []byte{'0'}
+			if i < len(first) {
+				b = first[i : i+1]
+			}
+			if !handshake {
+				b = []byte{0x16} // the first byte of a TLS handshake, and nothing after it
+				if i > 0 {
+					break
+				}
+			}
+			if _, err := rw.Write(b); err != nil {
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}()
+	go func() {
+		conn.SetReadDeadline(time.Now().Add(20 * time.Second))
+		io.Copy(io.Discard, rw)
+		done <- time.Since(began)
+		conn.Close()
+	}()
+	return done
+}
+
+func TestSlowClientsAreCutAtTheDeadline(t *testing.T) {
+	const deadline = 1500 * time.Millisecond
+	s := startService(t, func(o *options) { o.deadline = deadline })
+	token := addLink(t, s.opts.dir, "alice", "")
+	var cut []<-chan time.Duration
+	for _, source := range []string{"127.0.0.1", "127.0.0.3"} {
+		for i := 0; i < perAddress; i++ {
+			cut = append(cut, slowClient(t, source, s.addr, i != 0))
+		}
+	}
+	// One address holds 8 connections, no more: the ninth is refused before its handshake.
+	ninth := clientTLS(dialFrom(t, "127.0.0.1", s.addr))
+	ninth.SetDeadline(time.Now().Add(5 * time.Second))
+	if err := ninth.Handshake(); err == nil {
+		t.Fatal("a ninth connection from one address was taken")
+	}
+	ninth.Close()
+	// A person elsewhere opens the link meanwhile.
+	if code, body := get(t, "127.0.0.2", s.addr, "/l/"+token); code != 200 || !strings.Contains(body, "Download profile") {
+		t.Fatalf("the link did not open beside slow clients: %d", code)
+	}
+	for _, c := range cut {
+		select {
+		case lasted := <-c:
+			if lasted < deadline-200*time.Millisecond || lasted > deadline+1500*time.Millisecond {
+				t.Errorf("a slow client lasted %v, with a deadline of %v", lasted, deadline)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("a slow client was never cut")
+		}
+	}
+	// Once they are gone, that address opens it again.
+	if code, _ := get(t, "127.0.0.1", s.addr, "/l/"+token); code != 200 {
+		t.Fatalf("after the slow clients: %d", code)
+	}
+	journal := s.journal.String()
+	if !strings.Contains(journal, "connection refused: 8 already open from an address in 127.0.0.0/24") {
+		t.Fatalf("the refusal is not in the journal: %s", journal)
+	}
+	for _, line := range strings.Split(journal, "\n") {
+		if strings.HasPrefix(line, "connection refused") && strings.Contains(line, "127.0.0.1") {
+			t.Errorf("a refusal names the whole address: %s", line)
+		}
+	}
+}
+
+func TestFailingDiskAnswersGone(t *testing.T) {
+	s := startService(t, nil)
+	dir := s.opts.dir
+	record := func(token string) string {
+		data, _ := os.ReadFile(filepath.Join(dir, tokenHash(token)+".meta"))
+		return string(data)
+	}
+	expect := func(what, target string, want int) {
+		t.Helper()
+		if code, _ := get(t, "127.0.0.1", s.addr, target); code != want {
+			t.Errorf("%s: %d, not %d", what, code, want)
+		}
+	}
+
+	// A record that cannot be written: the download is refused as gone, and the record stays as it was.
+	token := addLink(t, dir, "alice", "")
+	before := record(token)
+	tmp := filepath.Join(dir, tokenHash(token)+".tmp")
+	os.Mkdir(tmp, 0o700)
+	expect("a record whose temp file cannot be made", "/l/"+token+"/file", 410)
+	expect("the page, which writes nothing", "/l/"+token, 200)
+	if record(token) != before {
+		t.Error("the record changed")
+	}
+	if !strings.Contains(s.journal.String(), "link record not written, download refused: alice: ") {
+		t.Errorf("journal: %s", s.journal)
+	}
+	os.Remove(tmp)
+
+	// The disk fails as the record is made durable.
+	syncHook.Store(func(*os.File) error { return syscall.EIO })
+	expect("a record the disk does not keep", "/l/"+token+"/file", 410)
+	syncHook.Store(func(f *os.File) error { return f.Sync() })
+	if record(token) != before {
+		t.Error("the record changed after a failed fsync")
+	}
+	if _, err := os.Stat(tmp); err == nil {
+		t.Error("a half-written record was left")
+	}
+	if !strings.Contains(s.journal.String(), "input/output error") {
+		t.Errorf("journal: %s", s.journal)
+	}
+
+	// A profile that cannot be read.
+	other := addLink(t, dir, "bob", "")
+	profile := filepath.Join(dir, tokenHash(other)+".ovpn")
+	os.Remove(profile)
+	os.Mkdir(profile, 0o700)
+	expect("a profile that cannot be read", "/l/"+other+"/file", 410)
+
+	// The lock of the link files cannot be taken: the page and the download both answer gone.
+	os.Remove(filepath.Join(dir, ".lock"))
+	os.Mkdir(filepath.Join(dir, ".lock"), 0o700)
+	expect("the page without the lock", "/l/"+token, 410)
+	expect("the download without the lock", "/l/"+token+"/file", 410)
+	if !strings.Contains(s.journal.String(), "link files not reachable, download refused: is a directory") {
+		t.Errorf("journal: %s", s.journal)
+	}
+	os.Remove(filepath.Join(dir, ".lock"))
+	expect("and once the disk is back", "/l/"+token+"/file", 200)
+}
+
+func TestPortShareFloodStaysWithinTheCap(t *testing.T) {
+	shared := t.TempDir()
+	s := startService(t, func(o *options) { o.portShareDir = shared; o.deadline = 5 * time.Second })
+	token := addLink(t, s.opts.dir, "alice", "")
+	// OpenVPN's file for a connection: named by the address the service sees, holding the client's real one.
+	name := func(conn net.Conn, real string) {
+		port := conn.LocalAddr().(*net.TCPAddr).Port
+		file := filepath.Join(shared, fmt.Sprintf("[AF_INET]127.0.0.1:%d", port))
+		os.WriteFile(file, []byte(fmt.Sprintf("[AF_INET]%s:40000\n", real)), 0o600)
+	}
+	// One address floods, and OpenVPN names each connection a moment after it opens.
+	var flood []net.Conn
+	for i := 0; i < 80; i++ {
+		d := net.Dialer{Timeout: 5 * time.Second}
+		conn, err := d.Dial("tcp4", s.addr)
+		if err != nil {
+			continue
+		}
+		flood = append(flood, conn)
+		go func(conn net.Conn) {
+			time.Sleep(100 * time.Millisecond)
+			name(conn, "203.0.113.9")
+		}(conn)
+	}
+	defer func() {
+		for _, conn := range flood {
+			conn.Close()
+		}
+	}()
+	waited := func() (pending, most, fromFlood int) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.pending, s.mostWaited, s.openFrom["203.0.113.9"]
+	}
+	for i := 0; i < 100; i++ {
+		if pending, _, _ := waited(); pending == 0 {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	pending, most, fromFlood := waited()
+	if most > maxPending || most == 0 {
+		t.Fatalf("%d connections waited for their address at once; the cap is %d", most, maxPending)
+	}
+	if pending != 0 || fromFlood > perAddress {
+		t.Fatalf("%d still wait, %d are counted for the flooding address", pending, fromFlood)
+	}
+	// A normal client, which OpenVPN names at once, still opens the link, counted for its real address.
+	conn := dialFrom(t, "127.0.0.1", s.addr)
+	name(conn, "198.51.100.7")
+	if code, _ := ask(conn, "GET", "/l/"+token+"/file"); code != 200 {
+		t.Fatalf("a normal link during the flood: %d", code)
+	}
+	if !strings.Contains(s.journal.String(), "profile downloaded: alice from 198.51.100.7") {
+		t.Fatalf("journal: %s", s.journal)
+	}
+	if !strings.Contains(s.journal.String(), "already open from an address in 203.0.113.0/24") {
+		t.Fatalf("the flood's refusals are not in the journal: %s", s.journal)
+	}
+}
+
+func servedSerial(t *testing.T, conn *tls.Conn) *big.Int {
+	t.Helper()
+	conn.SetDeadline(time.Now().Add(5 * time.Second))
+	if err := conn.Handshake(); err != nil {
+		t.Fatal(err)
+	}
+	return conn.ConnectionState().PeerCertificates[0].SerialNumber
+}
+
+func TestRenewedCertificateReachesNewConnections(t *testing.T) {
+	s := startService(t, func(o *options) { o.certCheck = 200 * time.Millisecond })
+	token := addLink(t, s.opts.dir, "alice", "")
+	cert, key := filepath.Join(s.dir, "cert.pem"), filepath.Join(s.dir, "key.pem")
+	// A request in progress, half sent, on the certificate of before.
+	open := clientTLS(dialFrom(t, "127.0.0.1", s.addr))
+	old := servedSerial(t, open)
+	open.Write([]byte("GET /l/" + token + " HTTP/1.0\r\n"))
+
+	renewed := writePair(t, cert, key)
+	var seen *big.Int
+	for i := 0; i < 50; i++ {
+		conn := clientTLS(dialFrom(t, "127.0.0.2", s.addr))
+		seen = servedSerial(t, conn)
+		conn.Close()
+		if seen.Cmp(renewed) == 0 {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if seen.Cmp(renewed) != 0 {
+		t.Fatalf("a new connection still gets serial %v, not the renewed %v", seen, renewed)
+	}
+	if seen.Cmp(old) == 0 {
+		t.Fatal("the renewed certificate is the old one")
+	}
+	// The request in progress finishes on the connection it began with.
+	open.SetDeadline(time.Now().Add(5 * time.Second))
+	open.Write([]byte("Host: 127.0.0.1\r\n\r\n"))
+	answer, _ := io.ReadAll(open)
+	if code, _ := parseAnswer(answer); code != 200 {
+		t.Fatalf("the request in progress got %d", code)
+	}
+	if !strings.Contains(s.journal.String(), "certificate reloaded: its files changed") {
+		t.Fatalf("journal: %s", s.journal)
+	}
+}
+
+func TestTheLinkServiceKeepsFieldsItDoesNotKnow(t *testing.T) {
+	dir := t.TempDir()
+	store := newStore(dir, t.Logf)
+	expires := time.Now().Unix() + 3600
+	token := strings.Repeat("b", 64)
+	key := tokenHash(token)
+	os.WriteFile(filepath.Join(dir, key+".meta"), []byte(fmt.Sprintf("name=alice\nexpires=%d\ncreated=1\ndownloads=0\ncreated_boot=abc\ncreated_cs=42\ncreated_us=1700000000000000\n", expires)), 0o600)
+	os.WriteFile(filepath.Join(dir, key+".ovpn"), []byte("profile\n"), 0o600)
+	if name, data, ok := store.Take(token); !ok || name != "alice" || string(data) != "profile\n" {
+		t.Fatalf("take: %q %q %v", name, data, ok)
+	}
+	got, _ := os.ReadFile(filepath.Join(dir, key+".meta"))
+	want := fmt.Sprintf("name=alice\nexpires=%d\ncreated=1\ndownloads=1\ncreated_boot=abc\ncreated_cs=42\ncreated_us=1700000000000000\n", expires)
+	if string(got) != want {
+		t.Fatalf("record:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestEventsOn(t *testing.T) {
+	dir := t.TempDir()
+	conf, script := filepath.Join(dir, "server.conf"), "/usr/local/libexec/darban-ovpn-event"
+	for _, c := range []struct {
+		what, lines string
+		want        bool
+	}{
+		{"without the lines it reads the management interface", "", false},
+		{"with them it leaves that to the events", "client-connect S\nclient-disconnect S\n", true},
+		{"the connect line alone is not enough", "client-connect S\n", false},
+		{"another path with the same name is not it", "client-connect /other/darban-ovpn-event\nclient-disconnect /other/darban-ovpn-event\n", false},
+		{"nor a line given twice", "client-connect S\nclient-disconnect S\nclient-connect S\n", false},
+	} {
+		os.WriteFile(conf, []byte("port 1194\nscript-security 2\n"+strings.ReplaceAll(c.lines, "S", script)), 0o600)
+		if got := eventsOn(conf, script); got != c.want {
+			t.Errorf("%s: got %v", c.what, got)
+		}
+	}
+	if eventsOn(filepath.Join(dir, "none"), script) {
+		t.Error("a server.conf it cannot read")
+	}
+}
+
+func TestManagementAddress(t *testing.T) {
+	dir := t.TempDir()
+	conf := filepath.Join(dir, "server.conf")
+	for _, c := range []struct{ line, network, address string }{
+		{"management mgmt.sock unix", "unix", filepath.Join(dir, "mgmt.sock")},
+		{"management /run/m.sock unix", "unix", "/run/m.sock"},
+		{"management 127.0.0.1 7505", "tcp", "127.0.0.1:7505"},
+		{"management 0.0.0.0 7505", "", ""},
+		{"management 127.0.0.1 7505 pw", "", ""},
+	} {
+		os.WriteFile(conf, []byte(c.line+"\n"), 0o600)
+		m := managementAddress(conf)
+		if (m == nil) != (c.network == "") || (m != nil && (m.network != c.network || m.address != c.address)) {
+			t.Errorf("%s: got %+v", c.line, m)
+		}
+	}
+}
+
+func TestLinkRemovalWaitsForTheLinkService(t *testing.T) {
+	// A download and a removal take turns on the link files, so the record of a removed link never comes back.
+	dir := t.TempDir()
+	store := newStore(dir, t.Logf)
+	token := addLink(t, dir, "alice", "")
+	key := tokenHash(token)
+	lock, err := os.OpenFile(filepath.Join(dir, ".lock"), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	// darban holds the lock and removes the link while a download is waiting for it.
+	go func() {
+		time.Sleep(time.Second)
+		os.Remove(filepath.Join(dir, key+".meta"))
+		os.Remove(filepath.Join(dir, key+".ovpn"))
+		lock.Close()
+	}()
+	began := time.Now()
+	if _, _, ok := store.Take(token); ok {
+		t.Fatal("the download found the link that was removed")
+	}
+	if took := time.Since(began); took < 900*time.Millisecond {
+		t.Fatalf("the download did not wait for the removal: %v", took)
+	}
+	if _, err := os.Stat(filepath.Join(dir, key+".meta")); err == nil {
+		t.Fatal("the record was written back")
+	}
+}
+
+func TestLinkStoreRemovesFilesLeftByACrash(t *testing.T) {
+	dir := t.TempDir()
+	store := newStore(dir, t.Logf)
+	os.WriteFile(filepath.Join(dir, "aaaa.ovpn"), []byte("key\n"), 0o600)
+	old := time.Now().Add(-2 * time.Minute)
+	os.Chtimes(filepath.Join(dir, "aaaa.ovpn"), old, old)
+	os.WriteFile(filepath.Join(dir, "bbbb.ovpn"), []byte("key\n"), 0o600)
+	if _, err := store.Purge(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "aaaa.ovpn")); err == nil {
+		t.Error("an old profile with no record stays")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "bbbb.ovpn")); err != nil {
+		t.Error("one being written right now is removed")
+	}
+}
+
+func TestTheLinkServiceNeverReadsTwoPairs(t *testing.T) {
+	// X04 and T21: a pair changed while the service reads it gives one whole pair or the other, never a mix.
+	dir := t.TempDir()
+	for _, side := range []string{"a", "b"} {
+		os.MkdirAll(filepath.Join(dir, "pairs", side), 0o700)
+		writePair(t, filepath.Join(dir, "pairs", side, "fullchain.pem"), filepath.Join(dir, "pairs", side, "privkey.pem"))
+	}
+	os.Symlink("pairs/a", filepath.Join(dir, "current"))
+	os.Symlink("current/fullchain.pem", filepath.Join(dir, "cert.pem"))
+	os.Symlink("current/privkey.pem", filepath.Join(dir, "key.pem"))
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		side := "b"
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			os.Symlink("pairs/"+side, filepath.Join(dir, "current.new"))
+			os.Rename(filepath.Join(dir, "current.new"), filepath.Join(dir, "current"))
+			side = map[string]string{"a": "b", "b": "a"}[side]
+		}
+	}()
+	failed := 0
+	for i := 0; i < 400; i++ {
+		if _, _, err := loadPair(filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")); err != nil {
+			failed++
+		}
+	}
+	close(stop)
+	<-done
+	if failed != 0 {
+		t.Fatalf("%d of 400 reads gave no whole pair", failed)
+	}
+}
+
+func TestRequestReading(t *testing.T) {
+	for _, c := range []struct {
+		raw  string
+		code int // 0: a request; -1: no answer
+	}{
+		{"GET /l/x HTTP/1.0\r\nHost: a\r\n\r\n", 0},
+		{"GET /l/x HTTP/1.1\r\nAccept-Language: fa\r\n\r\n", 0},
+		{"GET /l/x\r\n\r\n", 0},
+		{"POST /l/x\r\n\r\n", 400},
+		{"GET /l/x HTTP/2.0\r\n\r\n", 505},
+		{"GET /l/x FTP/1.0\r\n\r\n", 400},
+		{"GET\r\n\r\n", 400},
+		{"\r\n", -1},
+		{"", -1},
+		{"GET /" + strings.Repeat("a", maxLine) + " HTTP/1.0\r\n\r\n", 414},
+		{"GET / HTTP/1.0\r\n" + strings.Repeat("X-A: b\r\n", maxHeaders+1) + "\r\n", 431},
+	} {
+		req, err := readRequest(newReader(c.raw))
+		code := 0
+		if se, ok := err.(*statusError); ok {
+			code = se.code
+		} else if err != nil {
+			code = -1
+		}
+		if code != c.code {
+			t.Errorf("%.40q: got %d (%v), want %d", c.raw, code, err, c.code)
+		}
+		if c.code == 0 && req.target != "/l/x" {
+			t.Errorf("%.40q: target %q", c.raw, req.target)
+		}
+	}
+	req, _ := readRequest(newReader("GET //l/x HTTP/1.0\r\naccept-language: fa\r\nAccept-Language: en\r\n\r\n"))
+	if req.target != "/l/x" || req.header("Accept-Language") != "fa" {
+		t.Errorf("got %q and %q", req.target, req.header("Accept-Language"))
+	}
+}
+
+func newReader(s string) *bufio.Reader { return bufio.NewReader(strings.NewReader(s)) }

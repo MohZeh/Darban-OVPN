@@ -9,8 +9,9 @@ Type=simple
 User=root
 Group=root
 EnvironmentFile=/etc/darban/links.env
-ExecStart=/usr/bin/python3 -I /usr/local/lib/darban/linkd.py --dir /run/darban-links --cert /etc/darban/link-cert.pem --key /etc/darban/link-key.pem --host ${LINK_HOST} --port ${LINK_PORT} $LINK_EXTRA
-# A new certificate reaches new connections; a download in progress finishes.
+ExecStart=/usr/local/lib/darban/darban-core linkd --dir /run/darban-links --cert /etc/darban/link-cert.pem --key /etc/darban/link-key.pem --host ${LINK_HOST} --port ${LINK_PORT} $LINK_EXTRA
+# A new certificate reaches new connections; a download in progress finishes. The service also reads the
+# certificate again by itself when another tool renews its files.
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=no
 UMask=0077

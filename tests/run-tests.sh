@@ -2127,7 +2127,7 @@ if [[ " \$* " == *" restart darban-links.service "* ]]; then
         for (( try = 0; try < 50; try++ )); do kill -0 "\$old" 2>/dev/null || break; sleep 0.1; done
     fi
     source "$E/cfg/links.env"
-    python3 -I "$REPO/lib/linkd.py" --dir "$E/links" --cert "$E/cfg/link-cert.pem" --key "$E/cfg/link-key.pem" --host "\$LINK_HOST" --port "\$LINK_PORT" --server-conf "$SERVER_CONF" --event-script "$E/libexec/darban-ovpn-event" --interval 0.2 --idle-exit 1 >>"$E/links.log" 2>&1 </dev/null &
+    "$E/lib/darban-core" linkd --dir "$E/links" --cert "$E/cfg/link-cert.pem" --key "$E/cfg/link-key.pem" --host "\$LINK_HOST" --port "\$LINK_PORT" --server-conf "$SERVER_CONF" --event-script "$E/libexec/darban-ovpn-event" --interval 0.2 --idle-exit 1 >>"$E/links.log" 2>&1 </dev/null &
     echo \$! > "$LINKS_PIDFILE"
     exit 0
 fi
@@ -2343,22 +2343,23 @@ test_temporary_link_expiry_cancel_and_revoke() {
 
 test_link_removal_waits_for_the_link_service() {
     # A download and a removal take turns on the link files, so the record of a removed link never comes back.
-    local dir=$E/race key started took
-    mkdir -p "$dir"
-    key=$(printf '%s' "$(printf 'a%.0s' {1..64})" | sha256sum | awk '{print $1}')
-    printf 'name=alice\nexpires=%s\ncreated=1\ndownloads=0\n' "$(( $(date -u +%s) + 3600 ))" > "$dir/$key.meta"
-    echo profile > "$dir/$key.ovpn"
+    local url key started took code
+    start_links_stub
+    url=$(new_link alice)
+    key=$(printf '%s' "${url##*/}" | sha256sum | awk '{print $1}')
+    rm -f "$E/held"
     # darban holds the lock and removes the link while a download is waiting for it. The real flock: the
     # stand-in in $E/bin does not lock.
-    ( /usr/bin/flock 8; touch "$dir/held"; sleep 2; rm -f -- "$dir/$key.meta" "$dir/$key.ovpn" ) 8>"$dir/.lock" &
-    for started in 1 2 3 4 5 6 7 8 9 10; do [[ -e $dir/held ]] && break; sleep 0.1; done
-    took=$(python3 -I -c 'import sys, time; sys.path.insert(0, sys.argv[1]); import linkd
-start = time.time(); name, data = linkd.Store(sys.argv[2]).take("a" * 64)
-print(f"{time.time() - start:.1f} {name}")' "$REPO/lib" "$dir")
+    ( /usr/bin/flock 8; touch "$E/held"; sleep 2; rm -f -- "$E/links/$key.meta" "$E/links/$key.ovpn" ) 8>"$E/links/.lock" &
+    for started in 1 2 3 4 5 6 7 8 9 10; do [[ -e $E/held ]] && break; sleep 0.1; done
+    started=$(date +%s%N)
+    code=$(link_code "$url/file")
+    took=$(( ($(date +%s%N) - started) / 1000000 ))
     wait
-    [[ ${took%% *} != 0.* ]]; rc_is 'the download waits for the removal' 0 "$?"
-    [[ ${took#* } == None ]]; rc_is 'and then finds no link' 0 "$?"
-    ok_if 'and does not write its record back' test ! -e "$dir/$key.meta"
+    (( took >= 1000 )); rc_is "the download waits for the removal (${took} ms)" 0 "$?"
+    rc_is 'and then finds no link' 410 "$code"
+    ok_if 'and does not write its record back' test ! -e "$E/links/$key.meta"
+    stop_links_stub
 }
 
 test_link_certificate_heals_and_survives_failures() {
@@ -2413,13 +2414,17 @@ test_link_lifetime_setting() {
 }
 
 test_link_page_language_follows_the_preference_order() {
-    local h
+    local h url
+    start_links_stub
+    url=$(new_link alice)
     for h in 'fa' 'fa-IR' 'fa-IR,fa;q=0.9,en;q=0.8'; do
-        [[ $(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import linkd; print(linkd.language(sys.argv[2]))' "$REPO/lib" "$h") == fa ]]; rc_is "Persian for: $h" 0 "$?"
+        web -H "Accept-Language: $h" "$url" | grep 'dir="rtl"' >/dev/null; rc_is "Persian for: $h" 0 "$?"
     done
     for h in 'en-US,fa;q=0.9' 'fa;q=0' 'fa;q=0,de' 'de-DE' '' 'fa;q=abc' ';;;'; do
-        [[ $(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import linkd; print(linkd.language(sys.argv[2]))' "$REPO/lib" "$h") == en ]]; rc_is "English for: ${h:-no header}" 0 "$?"
+        if [[ -n $h ]]; then web -H "Accept-Language: $h" "$url"; else web "$url"; fi | grep 'dir="ltr"' >/dev/null
+        rc_is "English for: ${h:-no header}" 0 "$?"
     done
+    stop_links_stub
 }
 
 test_link_server_ends_when_idle() {
@@ -3066,6 +3071,7 @@ test_release_assets_know_their_version() {
     local listed
     listed=$(tar -tzf "$out/darban-ovpn.tar.gz")
     if grep -qx 'lib/geolist.py' <<<"$listed"; then result 0 'the archive has no script for the lists: darban-core makes them'; else result 1 'the archive has no script for the lists: darban-core makes them'; fi
+    if grep -qx 'lib/linkd.py' <<<"$listed"; then result 0 'the archive has no link service in Python: darban-core runs it'; else result 1 'the archive has no link service in Python: darban-core runs it'; fi
     grep -qx 'systemd/darban-geo.timer' <<<"$listed"; rc_is 'the archive has their daily update' 0 "$?"
     local module
     for module in "$REPO"/lib/darban/*.sh "$REPO"/lib/darban/screens/*.sh; do
@@ -4897,13 +4903,17 @@ STUB
 }
 
 test_link_store_removes_files_left_by_a_crash() {
-    local dir=$WORK/linkstore
-    mkdir -p "$dir"
-    echo key > "$dir/aaaa.ovpn"; touch -d '2 minutes ago' "$dir/aaaa.ovpn"
-    echo key > "$dir/bbbb.ovpn"
-    python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import linkd; linkd.Store(sys.argv[2]).purge()' "$REPO/lib" "$dir"
-    ok_if 'an old profile with no record is removed' test ! -e "$dir/aaaa.ovpn"
-    ok_if 'one being written right now stays' test -e "$dir/bbbb.ovpn"
+    # The running service removes a profile that has had no record for a while, as a crash between the two would
+    # leave it.
+    start_links_stub
+    new_link alice >/dev/null
+    echo key > "$E/links/aaaa.ovpn"; touch -d '2 minutes ago' "$E/links/aaaa.ovpn"
+    echo key > "$E/links/bbbb.ovpn"
+    sleep 1
+    ok_if 'an old profile with no record is removed' test ! -e "$E/links/aaaa.ovpn"
+    ok_if 'one being written right now stays' test -e "$E/links/bbbb.ovpn"
+    rm -f "$E/links/bbbb.ovpn"
+    stop_links_stub
 }
 
 test_version_order_is_the_same_everywhere() {
@@ -5329,43 +5339,8 @@ test_a_renewal_the_link_service_does_not_take_is_named() {
 }
 cert_end_date_of() { date -u -d "$(openssl x509 -in "$1" -noout -enddate | cut -d= -f2)" +%Y-%m-%d; }
 
-test_the_link_service_never_reads_two_pairs() {
-    # X04 and T21: a pair changed while the service reads it gives one whole pair or the other, never a mix.
-    local dir=$E/flip side out
-    mkdir -p "$dir/pairs/a" "$dir/pairs/b"
-    for side in a b; do
-        openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$dir/pairs/$side/privkey.pem" \
-            -out "$dir/pairs/$side/fullchain.pem" -days 30 -subj /CN=127.0.0.1 >/dev/null 2>&1
-    done
-    ln -s pairs/a "$dir/current"
-    ln -s current/fullchain.pem "$dir/cert.pem"; ln -s current/privkey.pem "$dir/key.pem"
-    out=$(python3 -I - "$REPO/lib" "$dir" <<'PY'
-import os, sys, threading
-sys.path.insert(0, sys.argv[1])
-import linkd
-d = sys.argv[2]
-stop = False
-def flip():
-    side = 'b'
-    while not stop:
-        os.symlink('pairs/' + side, d + '/current.new')
-        os.replace(d + '/current.new', d + '/current')
-        side = 'a' if side == 'b' else 'b'
-thread = threading.Thread(target=flip)
-thread.start()
-errors = 0
-for _ in range(400):
-    try:
-        linkd.tls_context(d + '/cert.pem', d + '/key.pem')
-    except Exception:
-        errors += 1
-stop = True
-thread.join()
-print(errors)
-PY
-)
-    [[ $out == 0 ]]; rc_is 'every read gives a whole pair' 0 "$?"
-}
+# X04 and T21, a pair changed while the link service reads it, is TestTheLinkServiceNeverReadsTwoPairs in
+# internal/linkd: the read is inside darban-core.
 
 # ---------- PR 3: this tool's hook in certbot's renewal file ----------
 renew_hook() {
@@ -5823,30 +5798,28 @@ test_the_client_list_says_when_each_was_last_seen() {
 }
 
 test_the_link_service_keeps_fields_it_does_not_know() {
-    # N17 and T42: a download writes the record back with the fields darban added; and the link service knows when
-    # connection events are on.
-    local dir=$E/keep key out
-    mkdir -p "$dir"
-    key=$(printf '%s' "$(printf 'b%.0s' {1..64})" | sha256sum | awk '{print $1}')
-    printf 'name=alice\nexpires=%s\ncreated=1\ndownloads=0\ncreated_boot=abc\ncreated_cs=42\ncreated_us=1700000000000000\n' "$(( $(date -u +%s) + 3600 ))" > "$dir/$key.meta"
-    echo profile > "$dir/$key.ovpn"
-    python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import linkd; print(linkd.Store(sys.argv[2]).take("b" * 64)[0])' "$REPO/lib" "$dir" >/dev/null
-    out=$(cat "$dir/$key.meta")
+    # N17 and T42: a download writes the record back with the fields darban added; and darban knows when connection
+    # events are on. The link service's own rule for the event lines is TestEventsOn in internal/linkd.
+    local url key before out line missing=''
+    start_links_stub
+    url=$(new_link alice)
+    key=$(printf '%s' "${url##*/}" | sha256sum | awk '{print $1}')
+    printf 'later_one=42\nlater_two=1700000000000000\n' >> "$E/links/$key.meta"
+    before=$(grep -v '^downloads=' "$E/links/$key.meta")
+    rc_is 'the download works' 200 "$(link_code "$url/file")"
+    out=$(cat "$E/links/$key.meta")
     has 'the download is counted' 'downloads=1' "$out"
-    has 'and the fields it does not know stay' 'created_cs=42' "$out"
-    has 'all of them' 'created_us=1700000000000000' "$out"
-    on() { python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import linkd; print(linkd.events_on(sys.argv[2], sys.argv[3]))' "$REPO/lib" "$SERVER_CONF" "$E/libexec/darban-ovpn-event"; }
-    [[ $(on) == False ]]; rc_is 'without the lines it reads the management interface' 0 "$?"
+    has 'and the fields it does not know stay' 'later_one=42' "$out"
+    while IFS= read -r line; do grep -qxF -- "$line" <<<"$out" || missing+=" $line"; done <<<"$before"
+    [[ -z $missing ]]; rc_is "all of them${missing:+, not:$missing}" 0 "$?"
+    stop_links_stub
+    rm -f "$E"/links/*.meta "$E"/links/*.ovpn "$E"/links/*.url
     cp "$SERVER_CONF" "$E/conf.plain"
     events_here
-    [[ $(on) == True ]]; rc_is 'with them it leaves that to the events' 0 "$?"
-    # P05: the same rule as darban's. Anything else leaves it watching the management interface.
+    # P05: the same rule as darban's. Anything else leaves the link service watching the management interface.
     cp "$E/conf.plain" "$SERVER_CONF"; printf 'client-connect %s\n' "$E/libexec/darban-ovpn-event" >> "$SERVER_CONF"
-    [[ $(on) == False ]]; rc_is 'the connect line alone is not enough' 0 "$?"
     cp "$E/conf.plain" "$SERVER_CONF"; printf 'client-connect /other/darban-ovpn-event\nclient-disconnect /other/darban-ovpn-event\n' >> "$SERVER_CONF"
-    [[ $(on) == False ]]; rc_is 'another path with the same name is not it' 0 "$?"
     cp "$E/conf.plain" "$SERVER_CONF"; events_here; printf 'client-connect %s\n' "$E/libexec/darban-ovpn-event" >> "$SERVER_CONF"
-    [[ $(on) == False ]]; rc_is 'nor a line given twice' 0 "$?"
     has 'and darban says the same' 'LAST SEEN' "$(mgr list)"
     lacks 'darban does not call them on either' 'never' "$(mgr list | grep -E '^  alice ')"
 }
@@ -8344,18 +8317,18 @@ test_a_claim_and_a_cancel_or_revocation_of_its_link_take_turns() {
 test_a_claim_whose_record_cannot_be_written_is_refused() {
     # CODE-03: a download whose record cannot be written gets an answer, the one of a link that is gone, instead of a
     # connection closed without one, and the record stays as it was.
-    local dir=$E/claim key out
-    mkdir -p "$dir"
-    key=$(printf '%s' "$(printf 'b%.0s' {1..64})" | sha256sum | awk '{print $1}')
-    printf 'name=alice\nexpires=%s\ncreated=1\ndownloads=0\n' "$(( $(date -u +%s) + 3600 ))" > "$dir/$key.meta"
-    echo profile > "$dir/$key.ovpn"
+    local url key before
+    start_links_stub
+    url=$(new_link alice)
+    key=$(printf '%s' "${url##*/}" | sha256sum | awk '{print $1}')
+    before=$(sha256sum < "$E/links/$key.meta")
     # A folder where the record's temp file goes: it cannot be written.
-    mkdir "$dir/$key.tmp"
-    out=$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import linkd
-print(linkd.Store(sys.argv[2]).take("b" * 64))' "$REPO/lib" "$dir" 2>&1)
-    has 'the download is refused as gone' '(None, None)' "$out"
-    has 'and the journal says why' 'link record not written, download refused: alice' "$out"
-    grep -q '^downloads=0$' "$dir/$key.meta"; rc_is 'the record is unchanged' 0 "$?"
+    mkdir "$E/links/$key.tmp"
+    rc_is 'the download is refused as gone' 410 "$(link_code "$url/file")"
+    grep -q 'link record not written, download refused: alice' "$E/links.log"; rc_is 'and the journal says why' 0 "$?"
+    rc_is 'the record is unchanged' "$before" "$(sha256sum < "$E/links/$key.meta")"
+    rmdir "$E/links/$key.tmp"
+    stop_links_stub
 }
 
 test_locks_nest_in_one_order_and_never_twice() {
@@ -8369,7 +8342,7 @@ test_locks_nest_in_one_order_and_never_twice() {
         if grep -Eq 'ca_lock|darban_lock|events_lock|with_link_lock' <<<"$body"; then bad+=" $fn"; fi
     done < <(grep -rhoE 'links_locked [a-z_]+' "$REPO/lib/darban" | awk '{print $2}' | sort -u)
     [[ -z $bad ]]; rc_is "nothing run under the lock of the link files takes the CA lock${bad:+:$bad}" 0 "$?"
-    ! grep -Eq 'darban_lock|/run/darban\.lock' "$REPO/lib/linkd.py"; rc_is 'the link service takes only the lock of the link files' 0 "$?"
+    ! grep -Eq 'darban_lock|/run/darban\.lock' "$REPO"/internal/linkd/*.go; rc_is 'the link service takes only the lock of the link files' 0 "$?"
     # ca_lock takes the lock once in a process; a second call while it is held changes nothing.
     grep -q 'if (( ! CA_LOCKED )); then darban_lock' "$REPO/lib/darban/core.sh"; rc_is 'ca_lock takes the lock only when it is not held' 0 "$?"
 }
