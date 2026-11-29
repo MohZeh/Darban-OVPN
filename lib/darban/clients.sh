@@ -198,37 +198,42 @@ pick_client() {
 }
 
 # ---------- profiles and downloads ----------
-server_endpoints() {
-    # server_endpoints <host>: where a new profile points, one "HOST PORT udp|tcp" a line, in the order a client
-    # tries them: UDP first. The only place the remotes of a profile come from, so a list of endpoints can take its
-    # place later.
-    local host=$1 listeners proto port
+endpoint_list() {
+    # endpoint_list <host>: the endpoints of the server, one row a line, "ORDER KIND ADDRESS PORT udp|tcp", by order.
+    # KIND is direct, the server itself, or relay, a host that passes connections on to it, whose public port may
+    # differ from the server's. From $ENDPOINTS_FILE when it is there; without it, one direct row for each listener
+    # of server.conf, at <host>, UDP first. A row that is malformed, or a second row of the same order, fails the
+    # whole list, and nothing is printed.
+    local rows='' line order kind address port proto listeners seen=' ' count=0
+    if [[ -e $ENDPOINTS_FILE ]]; then
+        while IFS= read -r line || [[ -n $line ]]; do
+            if [[ -z $line || $line == '#'* ]]; then continue; fi
+            [[ $line =~ $ENDPOINT_ROW_RE ]] || return 1
+            read -r order kind address port proto <<<"$line"
+            valid_endpoint "$address" && (( 10#$port >= 1 && 10#$port <= 65535 )) || return 1
+            [[ $seen != *" $((10#$order)) "* ]] || return 1
+            seen+="$((10#$order)) "
+            count=$((count + 1))
+            rows+="$((10#$order)) $kind $address $((10#$port)) $proto"$'\n'
+        done <"$ENDPOINTS_FILE" || return 1
+        (( count >= 1 && count <= ENDPOINT_MAX )) || return 1
+        sort -s -n -k1,1 <<<"${rows%$'\n'}"
+        return
+    fi
     listeners=$(server_listeners) || return 1
     while read -r proto port; do
-        printf '%s %s %s\n' "$host" "$port" "$proto"
+        count=$((count + 1))
+        printf '%s direct %s %s %s\n' "$count" "$1" "$port" "$proto"
     done <<<"$listeners"
 }
-profile_transport() {
-    # profile_transport <endpoints>: the lines of a profile that say where and how it connects. One endpoint: its
-    # proto and one remote. More: a remote each, with its protocol, and 5 seconds for each before the next.
-    # explicit-exit-notify with any UDP remote, so a client that stops ends its session at once; TCP has its own end.
-    # Nothing but checked endpoints reaches the file: no newline, no control character.
-    local endpoints=$1 count host port proto udp=0 line
-    count=$(grep -c . <<<"$endpoints")
-    (( count >= 1 )) || return 1
-    while IFS= read -r line; do
-        [[ $line =~ $ENDPOINT_RE ]] || return 1
-        read -r host port proto <<<"$line"
-        valid_endpoint "$host" && (( 10#$port >= 1 && 10#$port <= 65535 )) || return 1
-        if [[ $proto == udp ]]; then udp=1; fi
-        if (( count == 1 )); then
-            printf 'proto %s4\nremote %s %s\n' "$proto" "$host" "$((10#$port))" || return 1
-        else
-            printf 'remote %s %s %s4\n' "$host" "$((10#$port))" "$proto" || return 1
-        fi
-    done <<<"$endpoints"
-    if (( count > 1 )); then printf 'server-poll-timeout 5\n' || return 1; fi
-    if (( udp )); then printf 'explicit-exit-notify 1\n' || return 1; fi
+server_endpoints() {
+    # server_endpoints <host>: where a new profile points, one "HOST PORT udp|tcp" a line, in the order a client
+    # tries them. The only place the remotes of a profile come from: the endpoint list.
+    local rows order kind address port proto
+    rows=$(endpoint_list "$1") || return 1
+    while read -r order kind address port proto; do
+        printf '%s %s %s\n' "$address" "$port" "$proto"
+    done <<<"$rows"
 }
 endpoints_record() {
     # endpoints_record <endpoints>: the "remote" field of a share record, "remote HOST PORT udp|tcp" joined by ";".
@@ -245,57 +250,12 @@ endpoints_label() {
     # endpoints_label <endpoints>: "host:1543/UDP", or "host:1543/UDP + 443/TCP".
     awk '{printf "%s%s%s/%s", (NR > 1 ? " + " : ""), ($1 != h ? $1 ":" : ""), $2, toupper($3); h = $1} END {print ""}' <<<"$1"
 }
-assemble_profile() {
-    # assemble_profile <name> <endpoints> <ciphers> [share]. Every step is checked explicitly: callers use this from
-    # an if, where errexit does not apply.
-    local name=$1 endpoints=$2 ciphers=$3 share=${4:-} transport
-    transport=$(profile_transport "$endpoints") || return 1
-    cat <<EOF || return 1
-client
-dev tun
-$transport
-resolv-retry infinite
-nobind
-remote-cert-tls server
-tls-version-min 1.2
-data-ciphers $ciphers
-auth-nocache
-persist-tun
-verb 3
-# The name OpenVPN Connect shows for this profile, instead of the server address. Other clients ignore it.
-setenv FRIENDLY_NAME "$name"
-EOF
-    # Which share this copy is, sent to the server at each connection: a connection of another copy of the same
-    # client then leaves this one. Only with SHARE_ID_IN_PROFILE=yes.
-    if [[ -n $share ]]; then printf 'setenv UV_DARBAN_SHARE %s\npush-peer-info\n' "$share" || return 1; fi
-    cat <<EOF || return 1
-
-<ca>
-EOF
-    openssl x509 -in "$DARBAN_PKI/ca.crt" -outform PEM || return 1
-    printf '</ca>\n<cert>\n' || return 1
-    openssl x509 -in "$DARBAN_PKI/issued/$name.crt" -outform PEM || return 1
-    printf '</cert>\n<key>\n' || return 1
-    if [[ -n $PROFILE_PASSWORD ]]; then
-        # PBKDF2 with 600000 rounds: the password is short, so guessing it from a stolen file must be slow.
-        openssl pkcs8 -topk8 -in "$DARBAN_PKI/private/$name.key" -v2 aes-256-cbc -v2prf hmacWithSHA256 -iter 600000 \
-            -passout stdin <<<"$PROFILE_PASSWORD" || return 1
-    else
-        cat -- "$DARBAN_PKI/private/$name.key" || return 1
-    fi
-    printf '</key>\n<tls-crypt>\n' || return 1
-    cat -- "$TLS_KEY" || return 1
-    printf '</tls-crypt>\n'
-}
-profile_complete() {
-    awk '/^<(ca|cert|key|tls-crypt)>$/ {o[$0]++} /^<\/(ca|cert|key|tls-crypt)>$/ {c[$0]++}
-        END {exit !(o["<ca>"]==1 && o["<cert>"]==1 && o["<key>"]==1 && o["<tls-crypt>"]==1 &&
-                    c["</ca>"]==1 && c["</cert>"]==1 && c["</key>"]==1 && c["</tls-crypt>"]==1)}' "$1"
-}
 write_profile() {
     # write_profile <name> [replace]: under the CA lock. The file is a new share, kept on the server until its time
     # is up or the client connects, and its record says so.
     local name=$1 replace=${2:-no} host endpoints ciphers outfile tmp share serial uv='' old=''
+    # A name with a line break or a control character never reaches the file, nor its name.
+    engine_profile_name "$name" || return 1
     client_valid "$name" || { warn 'The client certificate/key is missing, expired, server-capable or does not match.'; return 1; }
     profile_preconditions || return 1
     host=$(domain)
@@ -307,9 +267,11 @@ write_profile() {
     serial=$(openssl x509 -in "$DARBAN_PKI/issued/$name.crt" -noout -serial 2>/dev/null | sed 's/^serial=//')
     serial=$(darban_norm_serial "$serial") || serial=''
     if [[ $SHARE_ID_IN_PROFILE == yes ]]; then uv=$share; fi
+    # Every value is checked before any file is made, so a refused one leaves nothing behind.
+    engine_profile_check "$name" "$endpoints" "$ciphers" "$uv" || return 1
     tmp=$(mktemp "$OUT_DIR/.profile.XXXXXXXX") || return 1
     darban_tmp_register "$tmp"
-    if ! assemble_profile "$name" "$endpoints" "$ciphers" "$uv" >"$tmp" || ! profile_complete "$tmp"; then
+    if ! engine_profile_write "$tmp" "$name" "$endpoints" "$ciphers" "$uv"; then
         rm -f -- "$tmp"; warn 'Could not assemble profile.'; return 1
     fi
     chmod 600 "$tmp" || return 1
@@ -390,7 +352,7 @@ list_clients() {
     local -a rows=() blocks=() options=() pendings=()
     printf -v now '%(%s)T' -1
     # Who is connected now, when the server can say: one look, not one per client.
-    if mgmt_available; then online=$'\n'$(connected_rows 2>/dev/null | cut -f1)$'\n'; fi
+    if engine_sessions_available; then online=$'\n'$(engine_sessions 2>/dev/null | cut -f1)$'\n'; fi
     # When each was last seen, from its connection events; never means not since they were turned on.
     if events_lines_on; then events=1; fi
     # The revoked clients not blocked yet come in the same call, as revocation_pending_names gives them: only a CRL
@@ -554,11 +516,7 @@ create_client() {
     if (( ! reused )) && name_taken "$name"; then warn "\"$name\" was created by another session just now. Choose another name."; return 1; fi
     info "Issuing a certificate and unencrypted private key for $name${S_ELL}"
     critical_begin
-    if [[ -n $CLIENT_CERT_DAYS ]]; then
-        EASYRSA_CERT_EXPIRE=$CLIENT_CERT_DAYS run_easyrsa build-client-full "$name" nopass || rc=$?
-    else
-        run_easyrsa build-client-full "$name" nopass || rc=$?
-    fi
+    engine_issue "$name" "$CLIENT_CERT_DAYS" || rc=$?
     critical_end
     if (( rc != 0 )); then fail 'Certificate issuance failed. Inspect the PKI state before trying again.'; return 1; fi
     if (( reused )); then audit "client created again with a used name: $name"; else audit "client created: $name"; fi

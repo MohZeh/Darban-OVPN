@@ -49,6 +49,11 @@ finally:
 '
 # lib/darban/clients.sh: one endpoint of a profile, "HOST PORT udp|tcp".
 ENDPOINT_RE='^[A-Za-z0-9.-]{1,253} [0-9]{1,5} (udp|tcp)$'
+# One row of the endpoint list, "ORDER KIND ADDRESS PORT udp|tcp", and how many rows it may have.
+ENDPOINT_ROW_RE='^[0-9]{1,3} (direct|relay) [A-Za-z0-9.-]{1,253} [0-9]{1,5} (udp|tcp)$'
+ENDPOINT_MAX=16
+# lib/darban/engine.sh: the only directives a profile holds, besides its four inline blocks.
+PROFILE_DIRECTIVES='client dev proto remote server-poll-timeout explicit-exit-notify resolv-retry nobind remote-cert-tls tls-version-min data-ciphers auth-nocache persist-tun verb setenv push-peer-info'
 # lib/darban/certs.sh
 CERT_NAME=darban-ovpn-links
 # Let's Encrypt issues IP address certificates from Certbot 5.3 on; a hostname works with any version.
@@ -329,13 +334,6 @@ endpoint_label() {
     local out
     out=$(server_listeners) || { printf '%s:?\n' "$1"; return 1; }
     awk -v h="$1" '{printf "%s%s/%s", (NR > 1 ? " + " : h ":"), $2, toupper($1)} END {print ""}' <<<"$out"
-}
-openvpn_version() { { openvpn --version 2>/dev/null || true; } | awk 'NR == 1 && $1 == "OpenVPN" && $2 ~ /^[0-9]+\.[0-9]+(\.[0-9]+)?/ {sub(/[^0-9.].*$/, "", $2); print $2}'; }
-openvpn_at_least() {
-    # openvpn_at_least <version>: the OpenVPN here is that version or newer. Unknown counts as older.
-    local have
-    have=$(openvpn_version) || return 1
-    [[ -n $have && $(printf '%s\n%s\n' "$1" "$have" | sort -V | head -n 1) == "$1" ]]
 }
 server_tls_ok() {
     # Profiles embed $TLS_KEY in a <tls-crypt> block, so the server must use exactly that mode and key.

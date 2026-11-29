@@ -123,7 +123,7 @@ dns_push_file() {
     local item
     new_conf_file || return 1
     awk '!($1=="push" && $2=="\"dhcp-option" && $3=="DNS")' "$DARBAN_SERVER_CONF" >"$CONF_TEMP" || return 1
-    for item in $1; do printf 'push "dhcp-option DNS %s"\n' "$item" >>"$CONF_TEMP" || return 1; done
+    for item in $1; do engine_push "dhcp-option DNS $item" >>"$CONF_TEMP" || return 1; done
 }
 dns_redirect_apply() {
     # The flag that sends clients' DNS here, then NAT written again from it. Needs the lock. It always follows
@@ -403,7 +403,7 @@ dns_restore_check() {
     valid_dns "${upstream:-$DEFAULT_CLIENT_DNS}" || upstream=$DEFAULT_CLIENT_DNS
     upstream=${upstream:-$DEFAULT_CLIENT_DNS}
     awk '!($1=="push" && $2=="\"dhcp-option" && $3=="DNS")' "$DARBAN_SERVER_CONF" >"$DARBAN_SERVER_CONF.dns" || return 1
-    for gateway in $upstream; do printf 'push "dhcp-option DNS %s"\n' "$gateway" >>"$DARBAN_SERVER_CONF.dns" || return 1; done
+    for gateway in $upstream; do engine_push "dhcp-option DNS $gateway" >>"$DARBAN_SERVER_CONF.dns" || return 1; done
     chmod 644 "$DARBAN_SERVER_CONF.dns" && mv -f -- "$DARBAN_SERVER_CONF.dns" "$DARBAN_SERVER_CONF" || return 1
     sed -i '/^DNS_SERVER=/d' "$CONFIG_FILE" 2>/dev/null || true
     rm -f -- "$DARBAN_DNS_REDIRECT"

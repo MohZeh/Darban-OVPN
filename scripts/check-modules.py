@@ -11,7 +11,13 @@
    which make sure every file it sourced comes from one install. Every other module only defines functions.
 4. A change whose title is a refactor ("refactor: ..." or "refactor(scope): ...") keeps the same set of functions as
    the commit it starts from: code moved between files, nothing gained or lost. This needs that commit and the
-   title: TITLE='refactor: ...' python3 scripts/check-modules.py <base>. Without them, only 1 and 2 run.
+   title: TITLE='refactor: ...' python3 scripts/check-modules.py <base>. Without them, only 1, 2, 3 and 5 run.
+5. What only OpenVPN has is used only behind the engine boundary: lib/darban/engine.sh and the modules it owns,
+   lib/darban/sessions.sh and lib/darban/pki.sh. Anywhere else in the manager, outside comments, none of these
+   appears: Easy-RSA, the management interface (mgmt_* and socat), the parsing of its status (connected_rows,
+   CLIENT_LIST, "status 3"), the openvpn binary, a push line of server.conf, and the client-connect and
+   client-disconnect lines. The other modules call the engine_* functions instead. ENGINE_ALLOWED lists the few
+   exceptions, each with its reason.
 """
 import collections
 import os
@@ -34,6 +40,18 @@ GLOBALS = {f'{MODULES}/{name}' for name in FIRST}
 MANAGER_GLOBALS = {'DARBAN_VERSION', 'DARBAN_GEN', 'DARBAN_GEN_SEEN', 'DARBAN_GEN_ARGS'}
 ASSIGNMENT = re.compile(r'^([A-Za-z_][A-Za-z0-9_]*)(?:\[[^]]*\])?\+?=')
 DECLARATION = re.compile(r'^(?:declare|typeset|readonly|export|local)\b')
+ENGINE = {f'{MODULES}/{name}' for name in ('engine.sh', 'sessions.sh', 'pki.sh')}
+ENGINE_DETAILS = {
+    'Easy-RSA': re.compile(r'\brun_easyrsa\b|\bDARBAN_EASYRSA\b|\beasyrsa\b'),
+    'the management interface': re.compile(r'\bmgmt_[a-z_]+\b|\bsocat\b'),
+    'the status of the management interface': re.compile(r'\bconnected_rows\b|\bCLIENT_LIST\b|status 3\b'),
+    'the openvpn binary': re.compile(r'(?<![\w/-])openvpn\s+--'),
+    'a push line': re.compile(r'(?<![\w-])push "'),
+    'the connection event lines': re.compile(r'\bclient-(?:connect|disconnect)\b'),
+}
+# A restore makes the CRL of the CA it restores with Easy-RSA, in a staging folder of its own, before that CA is the
+# server's: as setup does, outside the running engine.
+ENGINE_ALLOWED = {(f'{MODULES}/restore.sh', 'Easy-RSA')}
 
 
 def git(*args):
@@ -108,6 +126,21 @@ def global_problems(files):
     return problems
 
 
+def engine_problems(files):
+    problems = []
+    for path, text in files.items():
+        if path in ENGINE or path in LIBRARIES:
+            continue
+        for number, line in enumerate(text.splitlines(), 1):
+            if line.lstrip().startswith('#'):
+                continue
+            for what, pattern in ENGINE_DETAILS.items():
+                if (path, what) not in ENGINE_ALLOWED and pattern.search(line):
+                    problems.append(f'{path}:{number}: uses {what}, which only {MODULES}/engine.sh and the modules it '
+                                    f'owns may use; call an engine_* function')
+    return problems
+
+
 def duplicate_problems(files):
     where = collections.defaultdict(list)
     for path, text in files.items():
@@ -140,6 +173,7 @@ def main():
     found, names = duplicate_problems(files)
     problems += found
     problems += global_problems(files)
+    problems += engine_problems(files)
     compared = 'not compared with a base'
     if base and not re.fullmatch(r'0+', base) and REFACTOR.match(title):
         before = base_functions(base)

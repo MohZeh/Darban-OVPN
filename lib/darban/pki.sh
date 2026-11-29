@@ -23,7 +23,7 @@ disconnect_revoked() {
     if ! valid_existing_name "$name"; then info "Cannot address $(safe_text "$name") through the management interface."; return 0; fi
     if ! systemctl is-active --quiet "$DARBAN_UNIT"; then warn "OpenVPN service is not active; review its status (Maintenance $S_CRUMB 1)."; return 0; fi
     info "Disconnecting any active session of $name${S_ELL}"
-    mgmt_kill_client "$name" || rc=$?
+    engine_end_session "$name" || rc=$?
     case $rc in
         0) ok "Active session of $name disconnected (other users were not affected)."; audit "session disconnected: $name"; return 0 ;;
         3) ok "$name has no active VPN session."; return 0 ;;
@@ -165,7 +165,7 @@ revoke_client() {
     fi
     say
     critical_begin
-    revoke_and_publish "$name" "$client_serial" || rc=$?
+    engine_revoke "$name" "$client_serial" || rc=$?
     critical_end
     # The CA has revoked it either way, so its links go now. If the link service holds their files, everything
     # else still happens, and the repair removes the links later.

@@ -36,6 +36,8 @@ DARBAN_VERSION=1.0.1
 source /usr/local/lib/darban/modules/paths.sh
 # shellcheck source=lib/darban/config.sh
 source /usr/local/lib/darban/modules/config.sh
+# shellcheck source=lib/darban/engine.sh
+source /usr/local/lib/darban/modules/engine.sh
 # shellcheck source=lib/darban/core.sh
 source /usr/local/lib/darban/modules/core.sh
 # shellcheck source=lib/darban/clients.sh

@@ -9,97 +9,12 @@
 # and deletes it. A malformed entry goes to bad/ with its reason; one that cannot be applied now stays for a later
 # run. "darban sweep", every five minutes, takes what is left, ends expired links, and ends the links of a client
 # that is connected although no event said so. A connection may end with the identity of the share its profile
-# came from, when the profile carries one.
-events_user() {
-    # The user OpenVPN runs the script as: the one server.conf names, or root without one.
-    local user
-    user=$(darban_conf_single user 2>/dev/null) || user=root
-    [[ $user =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || return 1
-    printf '%s\n' "$user"
-}
-events_group() {
-    local group user
-    if ! group=$(darban_conf_single group 2>/dev/null); then
-        user=$(events_user) || return 1
-        group=$(id -gn "$user" 2>/dev/null) || return 1
-    fi
-    [[ $group =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || return 1
-    printf '%s\n' "$group"
-}
-events_lines_on() {
-    # server.conf runs this tool's script at each connection and at the end of each session, once each.
-    awk -v s="$EVENT_SCRIPT" '
-        $1=="client-connect" {c++; if ($2!=s || NF!=2) bad=1}
-        $1=="client-disconnect" {d++; if ($2!=s || NF!=2) bad=1}
-        END {exit !(c==1 && d==1 && !bad)}' "$DARBAN_SERVER_CONF" 2>/dev/null
-}
+# came from, when the profile carries one. The lines of server.conf that run the script, and the user it runs as,
+# are the engine's: lib/darban/engine.sh.
 events_units_installed() { [[ -e $UNIT_DIR/darban-events.path ]]; }
 events_mounted() {
     # The queue is a tmpfs, and the folders inside it are ready: a path alone, on /run itself, is not enough.
     [[ $(findmnt -n -o FSTYPE "$EVENT_DIR" 2>/dev/null) == tmpfs && -e $EVENT_DIR/.mounted ]]
-}
-events_blocker() {
-    # Prints why the lines for connection events cannot go into server.conf, and returns 0. Returns 1 when nothing
-    # stands in the way.
-    local value rc=0 user limit
-    if [[ $(head -n 1 "$DARBAN_SERVER_CONF" 2>/dev/null) != '# Created by Darban OVPN server-setup.' ]]; then
-        printf "server.conf was not made by this tool's setup, so no script is added to it\n"; return 0
-    fi
-    if awk -v s="$EVENT_SCRIPT" '($1=="client-connect" || $1=="client-disconnect") && $2!=s {f=1} END {exit !f}' "$DARBAN_SERVER_CONF"; then
-        printf 'server.conf already runs another client-connect or client-disconnect script\n'; return 0
-    fi
-    value=$(darban_conf_single script-security 2>/dev/null) || rc=$?
-    if (( rc == 2 )); then printf 'server.conf sets script-security more than once\n'; return 0; fi
-    if (( rc == 0 )) && [[ $value != 2 && $value != 3 ]]; then
-        printf 'server.conf sets script-security %s, which lets OpenVPN run no script\n' "$(safe_text "$value")"; return 0
-    fi
-    if ! user=$(events_user) || ! events_group >/dev/null; then printf 'server.conf names a user or group this tool cannot use\n'; return 0; fi
-    # The real script, as OpenVPN's user: a folder or a file system it cannot run from shows here. Without a client
-    # name it writes nothing.
-    if [[ ! -f $EVENT_SCRIPT ]] || ! runuser -u "$user" -- env -i script_type=client-connect "$EVENT_SCRIPT" </dev/null >/dev/null 2>&1; then
-        printf '%s cannot run %s\n' "$user" "$EVENT_SCRIPT"; return 0
-    fi
-    # The limit counts every process of that user on the server, so a small one can make the script fail to start,
-    # and OpenVPN then refuses the connection. 64 is a choice, not a proven line.
-    limit=$(systemctl show -p LimitNPROC --value "$DARBAN_UNIT" 2>/dev/null) || limit=''
-    if [[ $limit =~ ^[0-9]+$ ]] && (( limit <= 64 )); then
-        printf "OpenVPN's service lets %s run only %s processes (LimitNPROC), so the script could refuse connections\n" "$user" "$limit"; return 0
-    fi
-    # Without it, OpenVPN's user could link a file of root's into the queue; the worker refuses such a link anyway.
-    if [[ $(sysctl -n fs.protected_hardlinks 2>/dev/null) != 1 ]]; then
-        printf 'the kernel lets a user link files it does not own (fs.protected_hardlinks is not 1)\n'; return 0
-    fi
-    if ! events_mounted; then printf 'the event queue %s is not mounted\n' "$EVENT_DIR"; return 0; fi
-    return 1
-}
-enable_events() {
-    # darban enable-events, which install.sh runs once the script and the units are in place: the lines go into
-    # server.conf with one restart, and the previous file comes back if OpenVPN does not. Only when every check
-    # passes; otherwise it says why and changes nothing, and links end when they expire, or when the link service
-    # sees the connection.
-    local reason value rc=0
-    local -a add=()
-    value=$(darban_conf_single script-security 2>/dev/null) || value=''
-    if events_lines_on && [[ $value == 2 || $value == 3 ]]; then ok 'Connection events are on.'; return 0; fi
-    if reason=$(events_blocker); then info "Connection events stay off: $reason."; return 0; fi
-    conf_ready || { info 'Connection events stay off for now. Running the installer again tries once more.'; return 0; }
-    info 'Turning on connection events: OpenVPN restarts once, so connected users drop for a few seconds and reconnect by themselves.'
-    new_conf_file || return 1
-    if [[ -z $value ]]; then add+=('script-security 2'); fi
-    if ! events_lines_on; then add+=("client-connect $EVENT_SCRIPT" "client-disconnect $EVENT_SCRIPT"); fi
-    { awk 1 "$DARBAN_SERVER_CONF" && printf '%s\n' "${add[@]}"; } >"$CONF_TEMP" || return 1
-    conf_apply 'connection events' "$CONF_TEMP" || rc=$?
-    if (( rc != 0 )); then info 'Connection events stay off. Running the installer again tries once more.'; return 0; fi
-    printf '%s\n' "${add[@]}" >>"$EVENT_LINES_FILE" || true
-    chmod 600 "$EVENT_LINES_FILE" 2>/dev/null || true
-    ok 'Connection events are on: a link now ends at the first connection the server sees.'
-}
-event_lines_removal() {
-    # The command that takes this tool's lines out of server.conf, and then the script: in that order, since
-    # OpenVPN refuses connections while it names a script that is gone.
-    local expr="\\#$EVENT_SCRIPT#d"
-    if grep -qx 'script-security 2' "$EVENT_LINES_FILE" 2>/dev/null; then expr+="; /^script-security 2\$/d"; fi
-    printf "sudo sed -i '%s' %s && sudo systemctl restart %s && sudo rm %s" "$expr" "$DARBAN_SERVER_CONF" "$DARBAN_UNIT" "$EVENT_SCRIPT"
 }
 events_setup() {
     # darban events-setup (darban-events-setup.service): the folders of the queue inside its tmpfs, then the mark
@@ -523,7 +438,7 @@ sweep() {
     if compgen -G "$OUT_DIR/*.ovpn" >/dev/null || compgen -G "$OUT_DIR/*.share" >/dev/null || compgen -G "$OUT_DIR/.homecopy.*" >/dev/null; then files=1; fi
     if [[ -d $LINK_DIR ]] || (( files )); then
         # Asked before any lock is taken: the management interface may be slow, and nothing waits on it.
-        if mgmt_available; then rows=$(MGMT_TIMEOUT=3 connected_rows 2>/dev/null) || rows=''; fi
+        if engine_sessions_available; then rows=$(MGMT_TIMEOUT=3 engine_sessions 2>/dev/null) || rows=''; fi
         if events_lock; then
             if [[ -d $LINK_DIR ]]; then
                 links_locked sweep_links 2>/dev/null || true
@@ -600,7 +515,7 @@ events_health() {
         check info "Process limits of OpenVPN: LimitNPROC ${limit:-unknown}, TasksMax ${tasks:-unknown}; $user runs $count process(es)"
     fi
     # A session the server lists for over a minute, with no connect event since it began.
-    if mgmt_available && rows=$(connected_rows 2>/dev/null) && [[ -n $rows ]]; then
+    if engine_sessions_available && rows=$(engine_sessions 2>/dev/null) && [[ -n $rows ]]; then
         now=$(date -u +%s)
         while IFS=$'\t' read -r name _ _ since _; do
             [[ $since =~ ^[0-9]+$ ]] && (( now - since > 60 )) || continue
