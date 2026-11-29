@@ -344,98 +344,6 @@ download_command() {
         sftp) printf 'sftp://%s:%s%s' "$target" "$DOWNLOAD_SSH_PORT" "$fetch" ;;
     esac
 }
-list_clients() {
-    # darban-core reads the index, the certificates and the records of when each client was seen, once; this lays
-    # out the table. Its rows come in the order of index.txt and are sorted here, in this locale, as before.
-    local kind cn label e day state us rank days name_w=6 out line cell color profile shown reason pending data
-    local valid=0 revoked=0 expired=0 soon=0 hidden=0 online='' events=0 seen code serial now
-    local -a rows=() blocks=() options=() pendings=()
-    printf -v now '%(%s)T' -1
-    # Who is connected now, when the server can say: one look, not one per client.
-    if engine_sessions_available; then online=$'\n'$(engine_sessions 2>/dev/null | cut -f1)$'\n'; fi
-    # When each was last seen, from its connection events; never means not since they were turned on.
-    if events_lines_on; then events=1; fi
-    # The revoked clients not blocked yet come in the same call, as revocation_pending_names gives them: only a CRL
-    # this CA signed counts, and one darban-core cannot read gives none.
-    options=(--now "$now" --server-serial "$SERVER_SERIAL" --ledger "$LEDGER_DIR" --pending)
-    if darban_crl_signature_ok "$DARBAN_CRL"; then options+=(--crl "$DARBAN_CRL"); fi
-    if (( LIST_ALL )); then options+=(--all); fi
-    data=$(core_index list "${options[@]}") || return 1
-    while IFS=$'\t' read -r kind rank cn label e day state us; do
-        case $kind in
-            row)
-                rows+=("$rank"$'\t'"$cn"$'\t'"$label"$'\t'"$e"$'\t'"$day"$'\t'"$state"$'\t'"$us")
-                if (( ${#cn} > name_w )); then name_w=${#cn}; fi ;;
-            hidden) hidden=$rank ;;
-            # block <name> <reason> <serial>
-            block) blocks+=("$rank"$'\t'"$cn"$'\t'"$label") ;;
-            pending) pendings+=("$rank") ;;
-        esac
-    done <<<"$data"
-    LIST_HIDDEN=$hidden
-    revoked=$hidden
-    if (( ${#rows[@]} == 0 && hidden == 0 )); then info 'No clients yet. Create one with menu 1.'; return 0; fi
-    (( name_w <= 32 )) || name_w=32
-    if (( ${#rows[@]} > 0 )); then
-        printf -v out '  %s%-*s  %-8s  %-10s  %5s  %-10s  %s%s\n' "$C_BOLD" "$name_w" CLIENT STATUS EXPIRES DAYS 'LAST SEEN' PROFILE "$C_RESET"
-    else
-        out=$'  No active clients.\n'
-    fi
-    while IFS=$'\t' read -r rank cn label e day state us; do
-        [[ -n $cn ]] || continue
-        # safe_text, without a subshell for each row.
-        shown=${cn//[^[:print:]]/?}
-        if (( ${#shown} > name_w )); then shown="${shown:0:name_w-1}$S_ELL"; fi
-        case $label in VALID) color=$C_GREEN ;; REVOKED) color=$C_DIM ;; *) color=$C_RED ;; esac
-        printf -v cell '%-8s' "$label"
-        printf -v line '  %-*s  %s%s%s  ' "$name_w" "$shown" "$color" "$cell" "$C_RESET"
-        if (( e > 0 )); then line+=$day; else line+='?         '; fi
-        if [[ $label == VALID ]]; then
-            days=$(( (e - now) / 86400 ))
-            if (( days <= EXPIRY_WARN_DAYS )); then
-                soon=$((soon + 1)); printf -v cell '%5d' "$days"; line+="  $C_YELLOW$cell$C_RESET"
-            else
-                printf -v cell '%5d' "$days"; line+="  $cell"
-            fi
-            valid=$((valid + 1))
-        else
-            line+="      -"
-            if [[ $label == REVOKED ]]; then revoked=$((revoked + 1)); else expired=$((expired + 1)); fi
-        fi
-        seen='-'
-        if [[ $label == VALID ]]; then last_seen_label seen "$cn" "$online" "$events" "$us" "$now"; fi
-        printf -v cell '%-10s' "$seen"
-        line+="  $cell"
-        # The server copy belongs to a reissued name's valid certificate, not to its revoked history.
-        profile='-'
-        # profile_path, without a call for each row.
-        if { [[ $label == VALID ]] || [[ $state != V ]]; } && [[ -s $OUT_DIR/$cn.ovpn ]]; then profile="$S_OK on server"; fi
-        if [[ $label == VALID && $online == *$'\n'"$cn"$'\n'* ]]; then profile+="  $C_GREEN$S_DOT connected$C_RESET"; fi
-        out+="$line  $profile"$'\n'
-    done < <(printf '%s\n' "${rows[@]}" | sort -t $'\t' -k1,1n -k2,2)
-    printf -v line '\n  %d valid %s %d revoked %s %d expired' "$valid" "$S_SEP" "$revoked" "$S_SEP" "$expired"
-    out+=$line
-    if (( soon > 0 )); then out+=" $S_SEP $C_YELLOW$soon expiring within $EXPIRY_WARN_DAYS days$C_RESET"; fi
-    if (( LIST_ALL )); then
-        out+=$'\n'"  ${C_DIM}Revoked clients stay in the CA index because the CRL depends on them.${C_RESET}"$'\n'
-    elif (( hidden > 0 )); then
-        out+=$'\n'"  ${C_DIM}Revoked clients are hidden. To see them: sudo darban list --all${C_RESET}"$'\n'
-    else
-        out+=$'\n'
-    fi
-    # By name, as the names were sorted before.
-    if (( ${#blocks[@]} > 0 )); then
-        while IFS=$'\t' read -r cn code serial; do
-            reason=$(revoke_reason_text "$code" "$cn" "$serial")
-            if [[ -n $reason ]]; then out+=$'\n'"  $C_YELLOW$S_WARN$C_RESET $(safe_text "$cn") cannot be revoked here: $reason"; fi
-        done < <(printf '%s\n' "${blocks[@]}" | sort -t $'\t' -k1,1)
-    fi
-    pending=''
-    if (( ${#pendings[@]} > 0 )); then pending=$(printf '%s\n' "${pendings[@]}" | join_lines) || pending=''; fi
-    if [[ -n $pending ]]; then out+=$'\n'"  $C_RED$S_WARN$C_RESET Revoked but NOT blocked yet: $(safe_text "$pending") $S_ARROW Maintenance $S_CRUMB 2"; fi
-    out+=$'\n'
-    emit "$out"
-}
 name_reuse_block_reason() {
     # Why a name already in the CA history cannot get a new certificate; empty when it safely can.
     # OpenVPN rejects the old certificate by serial, so the old one must be proven blocked first.
@@ -477,43 +385,48 @@ confirm_name_reuse() {
     warn "Server settings for this name exist in $file and will apply to the new certificate."
     confirm_choice "Issue a new certificate for $name with those settings?" 'No, choose another name' 'Yes, issue it' caution "$name"
 }
-create_client() {
-    # create_client [suggested name]: with a suggestion, Enter takes it; without one, Enter cancels.
-    local suggested=${1:-} name similar reason reused=0 rc=0
-    local hint='Use 1-64 letters, digits, _ or -, starting with a letter or digit. It cannot be "server" or only digits.'
-    profile_preconditions || return 1
-    info 'A name for this person or device, such as ali-phone. Letters, digits, _ and - only.'
-    if [[ -n $suggested ]]; then info "Press Enter to use $suggested, or type a name and press Enter."; fi
-    say
-    while :; do
-        if [[ -n $suggested ]]; then
-            ask "Client name [$suggested]: " || { cancelled; return 0; }
-            REPLY=${REPLY:-$suggested}
-            if ! valid_name "$REPLY"; then warn "$hint"; continue; fi
-        else
-            prompt_valid 'New client name (Enter = cancel): ' valid_name "$hint" || return 0
-        fi
-        name=$REPLY
-        reused=0
-        if name_taken "$name"; then
-            reason=$(name_reuse_block_reason "$name")
-            if [[ -n $reason ]]; then
-                warn "\"$name\" cannot be used: $reason"
-                continue
-            fi
-            confirm_name_reuse "$name" || { say; continue; }
-            reused=1
-        fi
-        break
-    done
-    similar=$(similar_names "$name")
-    if [[ -n $similar ]]; then
-        warn "Existing name(s) differing only in letter case: $similar"
-        confirm_choice "Create \"$name\" anyway?" 'No, do not create it' "Create $name" caution || { cancelled; return 0; }
+
+# ---------- actions ----------
+# An act_ function asks nothing and never reads the terminal: it takes arguments, writes its results as records on
+# fd 3 (record) and returns 0, 1 or an ACT_ code of lib/darban/paths.sh. The screens in lib/darban/screens ask, then
+# call it. docs/design/actions-and-screens.md.
+act_client_table() {
+    # act_client_table: the table of darban list, laid out by darban-core in one call (index --view table) from
+    # the index, the certificates, the records of when each client was seen and the profiles kept on the server,
+    # with who is connected now: its records on fd 3. When setup left the CA key for later, the first record says
+    # whether darban-core found it is the CA's key, "cakey ok", or openssl must tell, "cakey unknown".
+    local online='' now key probe=$'\xc3\xa9'
+    local -a options=()
+    printf -v now '%(%s)T' -1
+    # Who is connected now, when the server can say: one look, not one per client.
+    if engine_sessions_available; then
+        online=$'\n'$(engine_sessions 2>/dev/null | cut -f1)$'\n' || return
+        options+=(--online -)
     fi
+    # When each was last seen, from its connection events; never means not since they were turned on.
+    if events_lines_on; then options+=(--events); fi
+    # The revoked clients not blocked yet come in the same call, as revocation_pending_names gives them: only a CRL
+    # this CA signed counts, and one darban-core cannot read gives none.
+    options+=(--now "$now" --server-serial "$SERVER_SERIAL" --ledger "$LEDGER_DIR" --pending --profiles "$OUT_DIR"
+        --warn-days "$EXPIRY_WARN_DAYS")
+    if darban_crl_signature_ok "$DARBAN_CRL"; then options+=(--crl "$DARBAN_CRL"); fi
+    if (( LIST_ALL )); then options+=(--all); fi
+    # A name is counted as Bash counts it here: in bytes when the locale is not UTF-8.
+    if (( ${#probe} != 1 )); then options+=(--bytes); fi
+    for key in C_BOLD C_RESET C_GREEN C_DIM C_RED C_YELLOW S_SEP S_ELL S_OK S_DOT; do options+=(--style "$key=${!key}"); done
+    if (( SERVER_CHECK_LATER )); then options+=(--ca-key "$DARBAN_PKI/private/ca.key" --ca-cert "$DARBAN_PKI/ca.crt"); fi
+    core_index table "${options[@]}" <<<"$online" >&3
+}
+act_client_create() {
+    # act_client_create <name> <1 when the name was used before, else 0>: issues the certificate of a new client and
+    # writes its profile, under the CA lock. Record: client <name> created|created-again. ACT_INVALID: a name
+    # valid_name refuses; ACT_CONFLICT: another session took it meanwhile; 1: no certificate was issued;
+    # ACT_PARTIAL: it was, but its profile was not written.
+    local name=$1 reused=$2 rc=0
+    valid_name "$name" || { warn "\"$(safe_text "$name")\" is not a name for a new client."; return "$ACT_INVALID"; }
     ca_lock || return 1
     # Another administrator may have taken the name while this one was being typed.
-    if (( ! reused )) && name_taken "$name"; then warn "\"$name\" was created by another session just now. Choose another name."; return 1; fi
+    if (( ! reused )) && name_taken "$name"; then warn "\"$name\" was created by another session just now. Choose another name."; return "$ACT_CONFLICT"; fi
     info "Issuing a certificate and unencrypted private key for $name${S_ELL}"
     critical_begin
     engine_issue "$name" "$CLIENT_CERT_DAYS" || rc=$?
@@ -524,20 +437,138 @@ create_client() {
     rm -f -- "$LEDGER_DIR/$name"
     info "Building the .ovpn profile${S_ELL}"
     if ! write_profile "$name" no; then
-        fail 'The certificate was issued but the .ovpn export failed. Use Share (menu 5) instead of creating it again.'; return 1
+        fail 'The certificate was issued but the .ovpn export failed. Use Share (menu 5) instead of creating it again.'; return "$ACT_PARTIAL"
     fi
+    if (( reused )); then record client "$name" created-again; else record client "$name" created; fi
     backup_auto "client created: $name"
     ca_unlock
     backup_hooks_start
-    say
-    if (( ! UI_TTY )); then
-        # A script has nobody to answer the sharing questions.
-        download_panel "$OUT_DIR/$name.ovpn" "Client \"$name\" created and verified"
-        no_pause
+}
+act_client_revoke() {
+    # act_client_revoke <name> <serial of its certificate file> <serial the CA index lists>: revokes it, under the CA
+    # lock, ends its links, files and session. Records: revoked <name> <serial>, and open_session <name> when only a
+    # restart of OpenVPN would end its session now. ACT_CONFLICT: the client changed since the serials were read, and
+    # nothing was revoked; 1: the revocation failed; ACT_PARTIAL: it is revoked, but some of its links are still
+    # open, and the repair of Maintenance removes them.
+    local name=$1 client_serial=$2 db_serial=$3 path rc=0 links_left=0
+    ca_lock || return 1
+    # Checked again under the lock: another session may have changed this client during the question.
+    if [[ $(client_index_status "$name") != V || $(client_index_serial "$name") != "$db_serial" ]]; then
+        warn "$name changed while this question was open. Nothing was revoked."
+        return "$ACT_CONFLICT"
     fi
-    ok "Client \"$name\" created and verified"
     say
-    share_client "$name"
-    if ! { (( SHARED )) && wait_for_connection "$name"; }; then pause; fi
-    no_pause
+    critical_begin
+    engine_revoke "$name" "$client_serial" || rc=$?
+    critical_end
+    # The CA has revoked it either way, so its links go now. If the link service holds their files, everything
+    # else still happens, and the repair removes the links later.
+    remove_links_for "$name" || links_left=1
+    if (( rc != 0 )); then
+        if (( links_left )); then warn 'Its open links could not be removed either; the same repair removes them.'; fi
+        return 1
+    fi
+    record revoked "$name" "$(darban_norm_serial "$client_serial")"
+    if path=$(profile_path "$name"); then
+        if rm -f -- "$path" "${path%.ovpn}.share"; then ok "Server copy deleted: $path"; else warn 'Could not delete the server copy; the revocation still succeeded.'; fi
+    fi
+    # Found now, under the lock, by the record of each copy and by the certificate, and checked again just before
+    # each deletion.
+    home_copy_revoked "$name" "$(darban_norm_serial "$client_serial")" || warn "A copy for the SSH user could not be deleted; the revocation still succeeded."
+    home_copy_report
+    ca_unlock
+    rc=0
+    act_session_end "$name" || rc=$?
+    if (( rc == ACT_PARTIAL )); then record open_session "$name"; fi
+    if (( links_left )); then
+        audit "revocation cleanup unfinished, links still open: $name"
+        return "$ACT_PARTIAL"
+    fi
+}
+act_profile_write() {
+    # act_profile_write <name> [what the audit log says]: builds the profile of a valid client again, under the CA
+    # lock, as a new share. Record: profile <name> <path>. 1: it was not written.
+    ca_lock || return 1
+    write_profile "$1" yes || return 1
+    ca_unlock
+    record profile "$1" "$OUT_DIR/$1.ovpn"
+    if [[ -n ${2:-} ]]; then audit "$2: $1"; fi
+}
+act_file_delete() {
+    # act_file_delete <name>: the profile kept on the server for <name>, and the copy made for the SSH user, under the
+    # CA lock. Record: deleted <name> <path>.
+    local name=$1 path=$OUT_DIR/$1.ovpn share=''
+    ca_lock || return 1
+    # Read again under the lock: the share may have changed while the question was open.
+    if share_record_read "$path"; then share=$SR_ID; fi
+    rm -f -- "$path" "$OUT_DIR/$name.share"
+    record deleted "$name" "$path"
+    audit "profile deleted from server: $path"
+    ok "Deleted: $path"
+    home_copy_end_share "$share" 'deleted in Links and files' || true
+    home_copy_report
+    expire_schedule || true
+}
+act_files_sweep() {
+    # act_files_sweep: a file made before this version gets its record, and one whose time is up goes, as the
+    # five-minute check would do. Nothing is said when the CA lock is held elsewhere.
+    if ca_lock; then sweep_files 2>/dev/null || true; expire_schedule 2>/dev/null || true; ca_unlock; fi
+}
+act_shares_list() {
+    # act_shares_list <now>: the links still open, and the profile files kept on the server, as records:
+    #   link <name> <meta file> <expires> <downloads or ->, in the order of their files
+    #   file <name> <path> <expires or -> <read|unread or ->, by name, the time and the read state from its record
+    # A link whose time is up at <now> is removed here, under the CA lock, and not listed.
+    local now=$1 meta name expires downloads cn serial path label
+    if [[ -d $LINK_DIR ]]; then
+        for meta in "$LINK_DIR"/*.meta; do
+            [[ -e $meta ]] || continue
+            expires=$(awk -F= '$1=="expires" {print $2}' "$meta")
+            if [[ ! $expires =~ ^[0-9]+$ ]] || (( expires <= now )); then
+                if ca_lock; then links_locked rm -f -- "$meta" "${meta%.meta}.ovpn" "${meta%.meta}.url" || true; ca_unlock; fi
+                continue
+            fi
+            name=$(awk -F= '$1=="name" {print $2}' "$meta")
+            downloads=$(awk -F= '$1=="downloads" {print $2}' "$meta")
+            record link "$name" "$meta" "$expires" "$downloads"
+        done
+    fi
+    while IFS=$'\t' read -r cn _ _ serial; do
+        if is_server_serial "$serial"; then continue; fi
+        path=$(profile_path "$cn") || continue
+        if share_record_read "$path"; then
+            label=$(kept_read_label "$cn")
+            case $label in 'file read') label=read ;; 'not read yet') label=unread ;; *) label='' ;; esac
+            record file "$cn" "$path" "$SR_EXPIRES" "$label"
+        else
+            record file "$cn" "$path" '' ''
+        fi
+    done < <(client_effective_rows)
+}
+act_link_cancel() {
+    # act_link_cancel <meta file> <name>: ends the open link of <name>. Record: cancelled <name>. ACT_NOT_FOUND: it
+    # had already ended, at its time or at its client's first connection.
+    local meta=$1 name=$2
+    # The CA lock first, then the lock of the link files, which a download holds while it claims the link: in
+    # that order everywhere, so the cancel waits for a download in progress and never meets half of it.
+    ca_lock || return 1
+    # Checked again under the lock: the link may have ended meanwhile, at its client's first connection.
+    if [[ ! -e $meta ]]; then ca_unlock; info "The link for \"$(safe_text "$name")\" has already ended."; return "$ACT_NOT_FOUND"; fi
+    links_locked rm -f -- "$meta" "${meta%.meta}.ovpn" "${meta%.meta}.url" || return 1
+    ca_unlock
+    record cancelled "$name"
+    audit "temporary link cancelled: $name"
+    ok "Link for \"$(safe_text "$name")\" cancelled."
+}
+act_sessions() {
+    # act_sessions: the clients connected now, as the server counts them: session <name> <address> <connected since>
+    # <since as epoch> <bytes received> <bytes sent> <udp|tcp>. ACT_UNAVAILABLE: this server cannot say; 1: it did
+    # not answer.
+    local rows name address since epoch received sent transport
+    engine_sessions_available || return "$ACT_UNAVAILABLE"
+    rows=$(engine_sessions) || return 1
+    [[ -n $rows ]] || return 0
+    while IFS=$'\t' read -r name address since epoch received sent transport; do
+        record session "$name" "$address" "$since" "$epoch" "$received" "$sent" "$transport"
+    done <<<"$rows"
 }

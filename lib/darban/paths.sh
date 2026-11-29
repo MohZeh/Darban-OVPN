@@ -192,12 +192,21 @@ SERVER_SERIAL=''
 # Action subshell exit codes besides 0 (done), 1 (refused/failed, reason printed) and 130 (Ctrl+C).
 RC_NO_PAUSE=10
 RC_QUIT=12
+# What an act_ function returns besides 0 (done) and 1 (failed, the reason printed); docs/design/actions-and-screens.md.
+# A number never changes and is never reused. A screen turns each into what the menu did before.
+ACT_INVALID=40
+ACT_CONFLICT=41
+ACT_NOT_FOUND=42
+ACT_PARTIAL=43
+ACT_UNAVAILABLE=44
 ACTION_RC=0
 DARBAN_INT=0
 SESSIONS_RESTARTED=0
 ACTION_RUNNING=0
 # Why this server cannot be managed right now; empty when it is healthy. Diagnostics and removal still work.
 SERVER_PROBLEM=''
+# 1 when setup left the checks from the CA key on to darban list, which has darban-core make the first (setup later).
+SERVER_CHECK_LATER=0
 CA_LOCKED=0
 # Set once a client has been given a way to get its profile, so the tool can wait for its first connection.
 SHARED=0
@@ -205,7 +214,7 @@ SHARED=0
 DOWNLOAD_FILE=''
 HEALTH_BAD=0 HEALTH_WARN=0 HEALTH_OK=0
 HEALTH_PROBLEMS=()
-# Revoked clients are history: list_clients hides them unless LIST_ALL is set, and counts them in LIST_HIDDEN.
+# Revoked clients are history: scr_list hides them unless LIST_ALL is set, and counts them in LIST_HIDDEN.
 LIST_ALL=0
 LIST_HIDDEN=0
 PROFILE_PASSWORD=''

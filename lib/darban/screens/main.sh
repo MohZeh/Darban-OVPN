@@ -102,7 +102,7 @@ welcome() {
     if (( ! UI_TTY )); then say 'Next, create a client: sudo darban'; return 0; fi
     if confirm_choice 'Create your first client now?' 'Not now' 'Create a client' normal '' 2; then
         say
-        run_action create_client client1
+        run_action scr_create_client client1
     fi
     main_menu
 }
@@ -128,12 +128,12 @@ main_menu() {
         redraw=1
         ask 'Choose [0-9]: ' || program_exit
         case $REPLY in
-            1) menu_action 'Create client' create_client ;;
-            2) menu_action 'Clients' list_menu ;;
-            3) menu_action 'Connected now' connected_clients ;;
-            4) menu_action 'Revoke client (permanent)' revoke_client ;;
-            5) menu_action 'Share a profile' share_profile ;;
-            6) menu_action 'Links and files' links_and_files ;;
+            1) menu_action 'Create client' scr_create_client ;;
+            2) menu_action 'Clients' scr_list_menu ;;
+            3) menu_action 'Connected now' scr_connected ;;
+            4) menu_action 'Revoke client (permanent)' scr_revoke_client ;;
+            5) menu_action 'Share a profile' scr_share_profile ;;
+            6) menu_action 'Links and files' scr_links_and_files ;;
             7) settings_menu ;;
             8) maintenance_menu ;;
             9) setup_menu ;;

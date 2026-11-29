@@ -3,17 +3,6 @@
 # A part of bin/darban, which sources it after lib/darban/paths.sh and lib/darban/config.sh.
 
 # ---------- sharing ----------
-share_profile() {
-    profile_preconditions || return 1
-    pick_client 'Share which client?' can_reexport export_block_reason || return 0
-    ca_lock || return 1
-    write_profile "$PICKED" yes || return 1
-    ca_unlock
-    audit "profile rebuilt: $PICKED"
-    clear_screen
-    share_client "$PICKED"
-    if (( SHARED )) && wait_for_connection "$PICKED"; then no_pause; fi
-}
 share_client() {
     # share_client <name>: asks how the profile travels and shows only that method. The QR code of a link is
     # offered with the link itself, and the download commands come with keeping the file on the server.
@@ -37,9 +26,7 @@ share_client() {
     prepare_link || return 1
     if link_cert_is_trusted "$(domain)"; then choose_profile_password; else choose_profile_password untrusted; fi
     if [[ -n $PROFILE_PASSWORD ]]; then
-        ca_lock || return 1
-        write_profile "$name" yes || return 1
-        ca_unlock
+        act_profile_write "$name"
     fi
     say
     share_by_link "$name" || return 1
@@ -773,23 +760,4 @@ show_qr() {
         qrencode -t ANSIUTF8 "$1" || warn 'Could not draw the QR code; use the link above.'
         say
     fi
-}
-delete_server_copy() {
-    # delete_server_copy <name>: the .ovpn file kept on the server, and the copy made for the SSH user.
-    local name=$1 path home_copy='' share=''
-    path=$OUT_DIR/$name.ovpn
-    if share_record_read "$path"; then home_copy=$(home_copy_of_share "$SR_ID") || home_copy=''; fi
-    info 'The certificate stays valid, and the profile can be shared again later.'
-    info 'Copies already downloaded to devices are not affected.'
-    if [[ -n $home_copy ]]; then info "The copy made for ${HC_USER:-$DOWNLOAD_SSH_USER} is deleted too: $home_copy"; fi
-    confirm_choice "Delete $path?" 'No, keep it' 'Delete the file' danger || { cancelled; return 0; }
-    ca_lock || return 1
-    # Read again under the lock: the share may have changed while the question was open.
-    if share_record_read "$path"; then share=$SR_ID; fi
-    rm -f -- "$path" "$OUT_DIR/$name.share"
-    audit "profile deleted from server: $path"
-    ok "Deleted: $path"
-    home_copy_end_share "$share" 'deleted in Links and files' || true
-    home_copy_report
-    expire_schedule || true
 }

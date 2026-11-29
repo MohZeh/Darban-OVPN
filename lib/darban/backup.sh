@@ -51,27 +51,49 @@ value = manifest.get(sys.argv[3], "")
 print(value if isinstance(value, (str, int)) else "")' "$manifest" "$PKI_BACKUP_DIR/$archive" "$1" 2>/dev/null
 }
 backup_make() {
-    # backup_make <auto|now> <reason> [passphrase]: one backup, under the CA lock the caller holds, so the index, the
-    # serial, the CRL and the certificates are of one moment. An automatic one is skipped when nothing changed since
-    # the newest. Sets BACKUP_MADE to the archive, empty when skipped; BACKUP_WHY when it fails.
-    local mode=$1 reason=$2 secret=${3:-} recipient='' tmp facts content name stamp encryption=recipient link
+    # backup_make <auto|now> <reason>: one backup, locked with the backup key, under the CA lock the caller holds, so
+    # the index, the serial, the CRL and the certificates are of one moment. An automatic one is skipped when nothing
+    # changed since the newest. Sets BACKUP_MADE to the archive, empty when skipped; BACKUP_WHY when it fails.
+    # A backup locked with a passphrase is backup_make_passphrase: age asks for it on the terminal.
+    local mode=$1 reason=$2 recipient tmp
     BACKUP_MADE='' BACKUP_WHY=''
-    if [[ $secret != passphrase ]]; then recipient=$(backup_recipient) || { BACKUP_WHY='no backup key is set'; return 1; }; fi
-    command -v age >/dev/null || { BACKUP_WHY='age is not installed'; return 1; }
-    { install -d -o root -g root -m 700 "$PKI_BACKUP_DIR" 2>/dev/null || install -d -m 700 "$PKI_BACKUP_DIR"; } && chmod 700 "$PKI_BACKUP_DIR" || { BACKUP_WHY="$PKI_BACKUP_DIR cannot be made"; return 1; }
-    tmp=$(mktemp -d "$PKI_BACKUP_DIR/.new.XXXXXXXX") || { BACKUP_WHY='no room for a new backup'; return 1; }
-    if ! facts=$(python3 -I "$BACKUP_PY" pack --out "$tmp/archive.tar" --inner "$tmp/inner.json" --pki "$DARBAN_PKI" \
-        --server "$DARBAN_SERVER_DIR" --config "$CONFIG_DIR" --ledger "$LEDGER_DIR" --host "$(backup_host)" --version "$DARBAN_VERSION" 2>&1); then
-        rm -rf -- "$tmp"; BACKUP_WHY=${facts##*REFUSED: }; return 1
-    fi
-    content=$(sed -n 's/^content=//p' <<<"$facts")
-    if [[ $mode == auto && -n $content && $content == "$(backup_latest_value content)" ]]; then rm -rf -- "$tmp"; return 0; fi
-    if [[ $secret == passphrase ]]; then
-        encryption=passphrase
-        if ! age -p -o "$tmp/archive.tar.age" "$tmp/archive.tar" </dev/tty; then rm -rf -- "$tmp"; BACKUP_WHY='age did not encrypt it'; return 1; fi
-    elif ! age -r "$recipient" -o "$tmp/archive.tar.age" "$tmp/archive.tar" </dev/null; then
+    recipient=$(backup_recipient) || { BACKUP_WHY='no backup key is set'; return 1; }
+    backup_pack "$mode" tmp || return 1
+    [[ -n $tmp ]] || return 0
+    if ! age -r "$recipient" -o "$tmp/archive.tar.age" "$tmp/archive.tar" </dev/null; then
         rm -rf -- "$tmp"; BACKUP_WHY='age did not encrypt it'; return 1
     fi
+    backup_place "$tmp" recipient "$reason"
+}
+backup_make_passphrase() {
+    # backup_make_passphrase <reason>: backup_make now, locked with a passphrase that age asks for on the terminal.
+    local reason=$1 tmp
+    BACKUP_MADE='' BACKUP_WHY=''
+    backup_pack now tmp || return 1
+    if ! age -p -o "$tmp/archive.tar.age" "$tmp/archive.tar" </dev/tty; then rm -rf -- "$tmp"; BACKUP_WHY='age did not encrypt it'; return 1; fi
+    backup_place "$tmp" passphrase "$reason"
+}
+backup_pack() {
+    # backup_pack <auto|now> <variable>: the archive of a backup, not yet locked, as archive.tar in a new folder of
+    # the backups, whose path goes into the variable; empty when an automatic one finds nothing changed. Sets
+    # BACKUP_WHY when it fails.
+    local mode=$1 dir facts content
+    printf -v "$2" '%s' ''
+    command -v age >/dev/null || { BACKUP_WHY='age is not installed'; return 1; }
+    { install -d -o root -g root -m 700 "$PKI_BACKUP_DIR" 2>/dev/null || install -d -m 700 "$PKI_BACKUP_DIR"; } && chmod 700 "$PKI_BACKUP_DIR" || { BACKUP_WHY="$PKI_BACKUP_DIR cannot be made"; return 1; }
+    dir=$(mktemp -d "$PKI_BACKUP_DIR/.new.XXXXXXXX") || { BACKUP_WHY='no room for a new backup'; return 1; }
+    if ! facts=$(python3 -I "$BACKUP_PY" pack --out "$dir/archive.tar" --inner "$dir/inner.json" --pki "$DARBAN_PKI" \
+        --server "$DARBAN_SERVER_DIR" --config "$CONFIG_DIR" --ledger "$LEDGER_DIR" --host "$(backup_host)" --version "$DARBAN_VERSION" 2>&1); then
+        rm -rf -- "$dir"; BACKUP_WHY=${facts##*REFUSED: }; return 1
+    fi
+    content=$(sed -n 's/^content=//p' <<<"$facts")
+    if [[ $mode == auto && -n $content && $content == "$(backup_latest_value content)" ]]; then rm -rf -- "$dir"; return 0; fi
+    printf -v "$2" '%s' "$dir"
+}
+backup_place() {
+    # backup_place <folder of backup_pack> <recipient|passphrase> <reason>: the locked archive and its manifest put in
+    # place, "latest" moved to them, and the oldest pruned.
+    local tmp=$1 encryption=$2 reason=$3 name stamp link
     rm -f -- "$tmp/archive.tar"
     sync -- "$tmp/archive.tar.age" 2>/dev/null || sync
     stamp=$(date -u +%Y%m%dT%H%M%SZ)
@@ -187,7 +209,9 @@ backup_now() {
         if (( CHOSEN == 1 )); then backup_ask_key || { cancelled; return 0; }; else secret=passphrase; fi
     fi
     ca_lock || return 1
-    if ! backup_make now 'Backup now' "$secret"; then ca_unlock; fail "No backup was made: $BACKUP_WHY."; return 1; fi
+    if [[ $secret == passphrase ]]; then
+        backup_make_passphrase 'Backup now' || { ca_unlock; fail "No backup was made: $BACKUP_WHY."; return 1; }
+    elif ! backup_make now 'Backup now'; then ca_unlock; fail "No backup was made: $BACKUP_WHY."; return 1; fi
     ca_unlock
     backup_hooks_start
     file=$BACKUP_MADE

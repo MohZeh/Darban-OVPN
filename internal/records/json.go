@@ -1,0 +1,107 @@
+package records
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"strings"
+	"unicode/utf8"
+)
+
+// Kinds are the records the actions of the manager write on fd 3 (lib/darban/core.sh, record), by their first
+// field, with the names of the fields after it. A name ending in "?" is a field where "-" means none: it becomes
+// null. The manager writes "-" for an empty field, since a field is never empty. The table of each kind is its
+// contract: a field is only ever added at the end.
+var Kinds = map[string][]string{
+	// act_client_table, from darban-core index --view table.
+	"cakey":   {"state"},
+	"hidden":  {"count"},
+	"empty":   {},
+	"head":    {"text"},
+	"tail":    {"text"},
+	"block":   {"name", "reason", "serial?"},
+	"pending": {"name"},
+	"row":     {"rank", "name", "label", "expires", "day?", "state", "last_seen?", "text"},
+	// act_client_create, act_client_revoke, act_profile_write, act_file_delete, act_link_cancel.
+	"client":       {"name", "event"},
+	"revoked":      {"name", "serial"},
+	"open_session": {"name"},
+	"profile":      {"name", "path"},
+	"deleted":      {"name", "path"},
+	"cancelled":    {"name"},
+	// act_shares_list: the links still open and the files kept on the server.
+	"link": {"name", "meta", "expires", "downloads"},
+	"file": {"name", "path", "expires?", "read?"},
+	// act_sessions: the clients connected now.
+	"session": {"name", "address?", "since?", "epoch?", "received?", "sent?", "transport?"},
+}
+
+// MaxInput is the most JSON reads.
+const MaxInput = 64 << 20
+
+// JSON reads records from r and writes them to w as a JSON array, one object a record: "kind", then its fields by
+// their names in Kinds. All or nothing: a record of a kind Kinds does not have, with another number of fields, with
+// an empty field or with text that is not UTF-8 fails it, and nothing is written.
+func JSON(r io.Reader, w io.Writer) error {
+	data, err := io.ReadAll(io.LimitReader(r, MaxInput+1))
+	if err != nil {
+		return err
+	}
+	if len(data) > MaxInput {
+		return fmt.Errorf("more than %d bytes of records", MaxInput)
+	}
+	var out bytes.Buffer
+	out.WriteByte('[')
+	scanner := bufio.NewScanner(bytes.NewReader(data))
+	scanner.Buffer(make([]byte, 0, 64<<10), MaxInput)
+	n := 0
+	for scanner.Scan() {
+		line := scanner.Text()
+		n++
+		if strings.ContainsRune(line, 0) || !utf8.ValidString(line) {
+			return fmt.Errorf("record %d: not UTF-8 text", n)
+		}
+		fields := strings.Split(line, "\t")
+		names, known := Kinds[fields[0]]
+		if !known {
+			return fmt.Errorf("record %d: no kind %q", n, fields[0])
+		}
+		if len(fields)-1 != len(names) {
+			return fmt.Errorf("record %d: %s has %d fields, not %d", n, fields[0], len(fields)-1, len(names))
+		}
+		if n > 1 {
+			out.WriteByte(',')
+		}
+		out.WriteString(`{"kind":`)
+		writeString(&out, fields[0])
+		for i, name := range names {
+			value := fields[i+1]
+			if value == "" {
+				return fmt.Errorf("record %d: field %s is empty", n, strings.TrimSuffix(name, "?"))
+			}
+			out.WriteByte(',')
+			optional := strings.HasSuffix(name, "?")
+			writeString(&out, strings.TrimSuffix(name, "?"))
+			out.WriteByte(':')
+			if optional && value == "-" {
+				out.WriteString("null")
+			} else {
+				writeString(&out, value)
+			}
+		}
+		out.WriteByte('}')
+	}
+	if err := scanner.Err(); err != nil {
+		return err
+	}
+	out.WriteString("]\n")
+	_, err = w.Write(out.Bytes())
+	return err
+}
+
+func writeString(out *bytes.Buffer, s string) {
+	encoded, _ := json.Marshal(s) // a string of valid UTF-8 always encodes
+	out.Write(encoded)
+}

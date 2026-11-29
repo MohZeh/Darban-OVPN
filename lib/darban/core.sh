@@ -23,6 +23,31 @@ critical_end() {
     if (( CRITICAL_DEPTH > 0 )); then CRITICAL_DEPTH=$((CRITICAL_DEPTH - 1)); fi
     if (( CRITICAL_DEPTH == 0 )); then trap 'exit 130' INT TERM HUP; fi
 }
+record() {
+    # record <kind> [field]...: one result of an act_ function, on fd 3, in the form darban-core writes its records
+    # (internal/records): tab-separated, on one line. An empty field is written "-", since a field is never empty; a
+    # tab or a line break in one is refused. darban-core json turns them into JSON. docs/design/actions-and-screens.md.
+    local field line=$1
+    shift
+    for field in "$@"; do
+        if [[ $field == *$'\t'* || $field == *$'\n'* ]]; then darban_error "A $line record cannot hold a tab or a line break."; return 1; fi
+        line+=$'\t'${field:--}
+    done
+    printf '%s\n' "$line" >&3
+}
+capture_records() {
+    # capture_records <variable> <act_ function> [argument]...: runs the action in this shell, its records into the
+    # variable, one a line, what it sets still set and its messages on the terminal. Returns what the action returned;
+    # inside it, as in any function whose status is tested, errexit does not stop at a failure.
+    local act_var=$1 act_file act_rc=0
+    shift
+    act_file=$(mktemp) || return 1
+    darban_tmp_register "$act_file"
+    "$@" 3>"$act_file" || act_rc=$?
+    printf -v "$act_var" '%s' "$(<"$act_file")"
+    rm -f -- "$act_file"
+    return "$act_rc"
+}
 darban_failpoint() {
     # For the tests only: DARBAN_TEST_FAIL=<step> makes that step fail once, as a full disk or a refused rule would.
     [[ ${DARBAN_TEST_FAIL:-} == "$1" ]] || return 1
@@ -47,11 +72,16 @@ run_action() {
     (
         set -e
         trap 'ui_restore; darban_tmp_cleanup' EXIT
+        # The records of the actions go nowhere unless a screen asks for them.
+        exec 3>/dev/null
         critical_end
         "$@"
     )
     rc=$?
     set -e
+    # An act_ function that did not finish stops its screen with its own code; the menu and the commands report it
+    # as 1, as before there were act_ functions, after the message the action printed.
+    if (( rc >= ACT_INVALID && rc <= ACT_UNAVAILABLE )); then rc=1; fi
     ACTION_RUNNING=0
     DARBAN_INT=0
     ACTION_RC=$rc

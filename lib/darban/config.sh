@@ -237,6 +237,8 @@ config_reread() {
     for key in "${!mine[@]}"; do printf -v "$key" '%s' "${mine[$key]}"; done
 }
 setup() {
+    # setup [later]: with "later", for darban list, the checks of the server files from the CA key on are left to
+    # scr_list, which has darban-core check the key in the call that lays out the table (SERVER_CHECK_LATER).
     local cmd serial
     darban_require_root
     for cmd in systemctl ss find cp chmod chown timeout; do command -v "$cmd" >/dev/null || { darban_error "Missing dependency: $cmd"; return 1; }; done
@@ -244,12 +246,16 @@ setup() {
     load_config
     # The serial of the server's certificate, read once: the check of the server files needs only to know it reads.
     serial=$(darban_server_serial 2>/dev/null) || serial=''
-    SERVER_PROBLEM=$(server_problem "$serial")
-    if [[ -z $SERVER_PROBLEM ]]; then SERVER_SERIAL=$serial; fi
+    SERVER_PROBLEM=$(server_problem "$serial" ${1:+"$1"})
+    SERVER_CHECK_LATER=0
+    if [[ -z $SERVER_PROBLEM ]]; then
+        SERVER_SERIAL=$serial
+        if [[ ${1:-} == later ]]; then SERVER_CHECK_LATER=1; fi
+    fi
 }
 server_problem() {
-    # server_problem [serial of the server's certificate, when already read]: prints why this server cannot be
-    # managed; nothing when it can.
+    # server_problem [serial of the server's certificate, when already read] [later|ok|unknown]: prints why this
+    # server cannot be managed; nothing when it can. The second is for server_files_problem.
     if [[ -f $DARBAN_RESTORE_JOURNAL ]]; then
         if restore_committed; then
             printf 'A restore is done, but its cleanup is unfinished. Finish it: sudo darban restore --resume\n'
@@ -265,10 +271,18 @@ server_problem() {
     server_files_problem "$@"
 }
 server_files_problem() {
-    # server_files_problem [serial of the server's certificate, when already read]: prints what in the CA or the
-    # server files keeps OpenVPN from running; nothing when they are whole.
+    # server_files_problem [serial of the server's certificate, when already read] [later|ok|unknown]: prints what in
+    # the CA or the server files keeps OpenVPN from running; nothing when they are whole. In that order: the commands
+    # and files darban_preflight needs, the CA key, the tls-crypt key, the server's certificate. "later" stops before
+    # the CA key; "ok" and "unknown" go on from it, "ok" when darban-core found the key is the CA's (scr_list).
     local out
-    out=$(C_RED='' C_RESET='' darban_preflight 2>&1) || { printf '%s\n' "${out##*ERROR: }"; return 0; }
+    if [[ ${2:-} != ok && ${2:-} != unknown ]]; then
+        out=$(C_RED='' C_RESET='' darban_preflight_files 2>&1) || { printf '%s\n' "${out##*ERROR: }"; return 0; }
+        if [[ ${2:-} == later ]]; then return 0; fi
+    fi
+    if [[ ${2:-} != ok ]]; then
+        out=$(C_RED='' C_RESET='' darban_ca_key_check 2>&1) || { printf '%s\n' "${out##*ERROR: }"; return 0; }
+    fi
     if [[ ! -s $TLS_KEY ]]; then printf 'OpenVPN tls-crypt.key is missing.\n'; return 0; fi
     if [[ -z ${1:-} ]] && ! darban_server_serial >/dev/null 2>&1; then
         printf "Cannot read the server certificate from server.conf (one 'cert' directive or an inline <cert> block).\n"

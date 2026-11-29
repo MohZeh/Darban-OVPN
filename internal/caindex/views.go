@@ -48,19 +48,48 @@ var validName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._@+-]{0,127}$`)
 // the clients, a record of when each was seen and a certificate for each name, are read side by side; the records
 // come out in the same order whatever the order of reading.
 func List(w *records.Writer, idx *Index, o Options) {
-	names := idx.Names()
-	type listed struct {
-		rank, cn, label, e, day, state, seen string
+	l := listOf(idx, o)
+	for _, r := range l.rows {
+		w.Write("row", r.rank, r.cn, r.label, r.e, r.day, r.state, r.seen)
 	}
-	var rows []listed
+	w.Write("hidden", strconv.Itoa(l.hidden))
+	for _, b := range l.blocks {
+		w.Write("block", b.cn, b.why, b.serial)
+	}
+	for _, cn := range l.pending {
+		w.Write("pending", cn)
+	}
+}
+
+// listed is what List and Table write: the rows, the revoked clients not listed, the blocks and the pending names.
+type listed struct {
+	rows    []listedRow
+	hidden  int
+	blocks  []listedBlock
+	pending []string
+}
+
+type listedRow struct {
+	rank, cn, label, e, day, state, seen string
+	epoch                                int64
+}
+
+type listedBlock struct {
+	cn, why, serial string
+	name            *Name
+	cert            bool // the why depends on the certificate file
+}
+
+func listOf(idx *Index, o Options) listed {
+	var l listed
+	names := idx.Names()
 	var seenOf []int // the rows whose client was seen, by their place in rows
-	hidden := 0
 	for _, row := range idx.Rows {
 		if !row.HasCN || row.CN == "" || o.isServer(row) {
 			continue
 		}
 		if row.State == "R" && !o.All {
-			hidden++
+			l.hidden++
 			continue
 		}
 		e, ok := ExpiryEpoch(row.Expiry)
@@ -90,25 +119,14 @@ func List(w *records.Writer, idx *Index, o Options) {
 			day = Day(e)
 		}
 		if label == "VALID" {
-			seenOf = append(seenOf, len(rows))
+			seenOf = append(seenOf, len(l.rows))
 		}
-		rows = append(rows, listed{rank, row.CN, label, strconv.FormatInt(e, 10), day, names.Get(row.CN).State(), "-"})
+		l.rows = append(l.rows, listedRow{rank, row.CN, label, strconv.FormatInt(e, 10), day, names.Get(row.CN).State(), "-", e})
 	}
 	each(len(seenOf), func(i int) {
-		r := &rows[seenOf[i]]
+		r := &l.rows[seenOf[i]]
 		r.seen = ledgerValue(o.Ledger, r.cn, "last_seen")
 	})
-	for _, r := range rows {
-		w.Write("row", r.rank, r.cn, r.label, r.e, r.day, r.state, r.seen)
-	}
-	w.Write("hidden", strconv.Itoa(hidden))
-
-	type block struct {
-		cn, why, serial string
-		name            *Name
-		cert            bool // the why depends on the certificate file
-	}
-	var blocks []block
 	var certOf []int
 	for _, cn := range names.Order {
 		name := names.Get(cn)
@@ -120,26 +138,27 @@ func List(w *records.Writer, idx *Index, o Options) {
 			continue
 		}
 		if needCert {
-			certOf = append(certOf, len(blocks))
+			certOf = append(certOf, len(l.blocks))
 		}
-		blocks = append(blocks, block{cn: cn, why: why, serial: "-", name: name, cert: needCert})
+		l.blocks = append(l.blocks, listedBlock{cn: cn, why: why, serial: "-", name: name, cert: needCert})
 	}
 	each(len(certOf), func(i int) {
-		b := &blocks[certOf[i]]
+		b := &l.blocks[certOf[i]]
 		b.why, b.serial = blockByCert(o, b.name, ReadCert(o.PKI+"/issued/"+b.cn+".crt"))
 	})
-	for _, b := range blocks {
+	kept := l.blocks[:0]
+	for _, b := range l.blocks {
 		if b.why != "" {
-			w.Write("block", b.cn, b.why, b.serial)
+			kept = append(kept, b)
 		}
 	}
+	l.blocks = kept
 	if o.Pending {
 		if pending, err := pendingNames(idx, o); err == nil {
-			for _, cn := range pending {
-				w.Write("pending", cn)
-			}
+			l.pending = pending
 		}
 	}
+	return l
 }
 
 // blockBeforeCert and blockByCert are revoke_block_reason of lib/darban/clients.sh, as a code the manager turns into

@@ -565,6 +565,75 @@ test_list_hides_revoked_unless_asked() {
     has 'only revoked clients: still counts them' '2 revoked' "$out"
 }
 
+# The manager as before darban-core laid out its table: bin/darban without its last line, which runs main, then
+# tests/fixtures/list-clients-before.txt and what bin/darban did for "list": setup, its check, the table.
+old_list_harness() {
+    sed '$d' "$E/manager.sh"
+    cat "$HERE/fixtures/list-clients-before.txt"
+    printf '%s\n' 'ui_init' 'setup' 'LIST_ALL=${OLD_ALL:-0}' \
+        'if [[ -n $SERVER_PROBLEM ]]; then fail "$SERVER_PROBLEM"; info "Details: sudo darban status"; exit 1; fi' \
+        'run_action old_list_clients' 'exit "$ACTION_RC"'
+}
+same_list_as_before() {
+    # same_list_as_before <what> [--all]: darban list, and the table as Bash laid it out before, on the same data.
+    local what=$1 all=0 new old
+    if [[ ${2:-} == --all ]]; then all=1; fi
+    new=$(mgr list ${2:+"$2"}); new+=" (status $?)"
+    old=$(OLD_ALL=$all bash "$E/old-list.sh" 2>&1 </dev/null); old+=" (status $?)"
+    if [[ $new == "$old" ]]; then result 1 "$what"; return; fi
+    result 0 "$what"
+    diff <(printf '%s\n' "$old") <(printf '%s\n' "$new") | sed 's/^/    | /' | head -30
+}
+
+test_list_table_is_the_same_as_before() {
+    local soon day locale
+    old_list_harness >"$E/old-list.sh"
+    soon=$(date -u -d '+10 days' +%y%m%d%H%M%SZ)
+    day=$(( ($(date -u +%s) - 7200) * 1000000 ))
+    # Every kind of row: valid, expiring soon, expired by date and by state, revoked, a name issued again after its
+    # revocation, a name too long for the column, Persian letters with a zero-width non-joiner, a byte that is not
+    # UTF-8, the escapes OpenSSL writes, a date that cannot be read, valid names with no certificate file, and two
+    # valid records of one name.
+    {
+        printf 'V\t351231000000Z\t\tA1\tunknown\t/CN=bob\n'
+        printf 'V\t%s\t\tA2\tunknown\t/CN=carol-soon\n' "$soon"
+        printf 'V\t200101000000Z\t\tA3\tunknown\t/CN=old-expired\n'
+        printf 'E\t200101000000Z\t\tA4\tunknown\t/CN=e-state\n'
+        printf 'R\t351231000000Z\t261101000000Z\tA5\tunknown\t/CN=dave\n'
+        printf 'R\t351231000000Z\t261101000000Z\tA6\tunknown\t/CN=erin\n'
+        printf 'V\t351231000000Z\t\tA7\tunknown\t/CN=erin\n'
+        printf 'V\t351231000000Z\t\tA8\tunknown\t/CN=a-very-long-client-name-that-does-not-fit-the-column\n'
+        printf 'V\t351231000000Z\t\tA9\tunknown\t/CN=\331\204\333\214\331\204\342\200\214\330\247\n'
+        printf 'V\t351231000000Z\t\tAA\tunknown\t/CN=raw\377byte\n'
+        printf 'V\t351231000000Z\t\tAB\tunknown\t/CN=x\\xD8\\xB9y\n'
+        printf 'V\tgarbage\t\tAC\tunknown\t/CN=bad-date\n'
+        printf 'V\t351231000000Z\t\tAD\tunknown\t/CN=twice\n'
+        printf 'V\t351231000000Z\t\tAE\tunknown\t/CN=twice\n'
+    } >>"$PKI/index.txt"
+    mkdir -p "$E/clients" "$E/varlib/clients"
+    printf 'client\n' >"$E/clients/bob.ovpn"
+    printf 'client\n' >"$E/clients/dave.ovpn"
+    : >"$E/clients/carol-soon.ovpn"
+    printf 'last_seen=%s\n' "$day" >"$E/varlib/clients/bob"
+    for locale in C.UTF-8 C; do
+        LC_ALL=$locale same_list_as_before "darban list in $locale is the table it was"
+        LC_ALL=$locale same_list_as_before "darban list --all in $locale is the table it was" --all
+    done
+    has 'the table names the Persian client' $'\331\204\333\214\331\204' "$(mgr list)"
+    has 'and says why a client cannot be revoked' 'cannot be revoked here' "$(mgr list)"
+    # The check of the CA key that darban-core makes first, and what comes after it: the same words, and status 1.
+    cp "$PKI/private/ca.key" "$E/ca.key.good"
+    openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$PKI/private/ca.key" 2>/dev/null
+    same_list_as_before 'a CA key of another CA stops darban list as before'
+    has 'it says the key does not match' 'CA private key and CA certificate do not match' "$(mgr list)"
+    openssl pkey -in "$E/ca.key.good" -aes256 -passout pass:secret -out "$PKI/private/ca.key" 2>/dev/null
+    same_list_as_before 'an encrypted CA key stops darban list as before'
+    cp "$E/ca.key.good" "$PKI/private/ca.key"
+    rm -f "$E/server/tls-crypt.key"
+    same_list_as_before 'a good CA key, then a missing tls-crypt key, stops darban list as before'
+    has 'it says the tls-crypt key is missing' 'tls-crypt.key is missing' "$(mgr list)"
+}
+
 test_menu_groups_profile_files_together() {
     local out
     out=$(menu '0\n')

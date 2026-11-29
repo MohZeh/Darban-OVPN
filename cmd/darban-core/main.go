@@ -3,8 +3,9 @@
 // (internal/records). Errors go to standard error as "ERROR: ...", with exit status 1; a usage error exits with 2.
 //
 //	darban-core version
-//	darban-core index --pki DIR --view list|stats|pending|crl [options]
+//	darban-core index --pki DIR --view list|table|stats|pending|crl [options]
 //	darban-core index --pki DIR --view serials -- SERIAL...
+//	darban-core json < RECORDS
 package main
 
 import (
@@ -13,7 +14,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/MohZeh/Darban-OVPN/internal/buildinfo"
@@ -25,9 +28,11 @@ const usage = `Usage:
   darban-core version
   darban-core index --pki DIR --view VIEW [options]
   darban-core index --pki DIR --view serials -- SERIAL...
+  darban-core json < RECORDS
 
 Views of the CA database (index.txt), its certificates and the CRL, as records for the manager:
   list     the rows of "darban list", and why a valid certificate cannot be revoked here
+  table    the table of "darban list", laid out, and the check of the CA key it needs
   stats    the number of valid, revoked, expired and soon expiring clients
   pending  revoked clients the CRL does not list yet
   crl      whether the CRL and the database agree (exit 1 and the reason when not)
@@ -41,7 +46,20 @@ Options:
   --pending              list: the records of pending too, none when its CRL cannot be read
   --warn-days N          stats: a client expiring within N days counts as soon (default 30)
   --crl FILE             pending, crl, list with --pending: a CRL whose signature was verified
+  --profiles DIR         table: the folder of the profiles kept on the server
+  --online FILE          table: the clients connected now, one a line; - is standard input
+  --events               table: the server records connection events
+  --bytes                table: the terminal's locale is not UTF-8, so a name is counted in bytes
+  --style NAME=VALUE     table: a colour or symbol of lib/ui.sh, by its name there; may be repeated
+  --ca-key FILE          table: first a record of whether this key is the one of --ca-cert, "cakey ok" or
+  --ca-cert FILE                "cakey unknown" when openssl must tell
+
+json turns the records of an action (lib/darban/core.sh, record) on standard input into a JSON array, one object a
+record. A record of a kind it does not know, or with the wrong number of fields, fails it, and nothing is written.
 `
+
+// stdin is where --online - and json read.
+var stdin io.Reader = os.Stdin
 
 // errUsage is a mistake in the command line.
 var errUsage = errors.New("usage")
@@ -66,6 +84,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "index":
 		err = index(args[1:], stdout)
+	case "json":
+		if len(args) != 1 {
+			err = errUsage
+			break
+		}
+		err = records.JSON(stdin, stdout)
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usage)
 		return 0
@@ -90,7 +114,9 @@ func index(args []string, stdout io.Writer) error {
 	flags := flag.NewFlagSet("index", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	var o caindex.Options
-	var view, now string
+	var view, now, online, caKey, caCert string
+	var t caindex.TableOptions
+	style := styleFlag{}
 	flags.StringVar(&o.PKI, "pki", "", "")
 	flags.StringVar(&view, "view", "", "")
 	flags.StringVar(&now, "now", "", "")
@@ -100,6 +126,13 @@ func index(args []string, stdout io.Writer) error {
 	flags.Int64Var(&o.WarnDays, "warn-days", 30, "")
 	flags.StringVar(&o.CRL, "crl", "", "")
 	flags.BoolVar(&o.Pending, "pending", false, "")
+	flags.StringVar(&t.Profiles, "profiles", "", "")
+	flags.StringVar(&online, "online", "", "")
+	flags.BoolVar(&t.Events, "events", false, "")
+	flags.BoolVar(&t.Bytes, "bytes", false, "")
+	flags.Var(style, "style", "")
+	flags.StringVar(&caKey, "ca-key", "", "")
+	flags.StringVar(&caCert, "ca-cert", "", "")
 	if err := flags.Parse(args); err != nil || o.PKI == "" || o.WarnDays < 0 {
 		return errUsage
 	}
@@ -119,12 +152,24 @@ func index(args []string, stdout io.Writer) error {
 	// on the disk.
 	switch view {
 	case "list", "stats", "pending", "serials":
+	case "table":
+		if (caKey == "") != (caCert == "") {
+			return errUsage
+		}
 	case "crl":
 		if o.CRL == "" {
 			return errUsage
 		}
 	default:
 		return errUsage
+	}
+	t.Style = style
+	if view == "table" && online != "" {
+		names, err := onlineNames(online)
+		if err != nil {
+			return err
+		}
+		t.Online = names
 	}
 	idx, err := caindex.Read(o.PKI)
 	if err != nil {
@@ -134,6 +179,15 @@ func index(args []string, stdout io.Writer) error {
 	switch view {
 	case "list":
 		caindex.List(w, idx, o)
+	case "table":
+		if caKey != "" {
+			state := "unknown"
+			if caindex.CAKeyMatches(caKey, caCert) {
+				state = "ok"
+			}
+			w.Write("cakey", state)
+		}
+		caindex.Table(w, idx, o, t)
 	case "stats":
 		caindex.Stats(w, idx, o)
 	case "serials":
@@ -149,6 +203,42 @@ func index(args []string, stdout io.Writer) error {
 		return errUsage
 	}
 	return w.Flush()
+}
+
+// styleFlag is --style NAME=VALUE: a colour or symbol of lib/ui.sh. A name the table does not use is a usage
+// error; one not given is empty, as lib/ui.sh leaves a colour on a terminal without them.
+type styleFlag map[string]string
+
+func (s styleFlag) String() string { return "" }
+
+func (s styleFlag) Set(value string) error {
+	name, text, found := strings.Cut(value, "=")
+	if !found || !slices.Contains(caindex.StyleKeys, name) || strings.ContainsAny(text, "\t\n\x00") {
+		return errUsage
+	}
+	s[name] = text
+	return nil
+}
+
+// onlineNames reads the names of --online, one a line; an empty line names no one.
+func onlineNames(path string) (map[string]bool, error) {
+	var data []byte
+	var err error
+	if path == "-" {
+		data, err = io.ReadAll(io.LimitReader(stdin, caindex.MaxPEMSize))
+	} else {
+		data, err = os.ReadFile(path)
+	}
+	if err != nil {
+		return nil, err
+	}
+	names := map[string]bool{}
+	for _, line := range strings.Split(string(data), "\n") {
+		if line != "" {
+			names[line] = true
+		}
+	}
+	return names, nil
 }
 
 // errSilent fails without a message.

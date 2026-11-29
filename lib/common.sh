@@ -439,7 +439,9 @@ darban_cert_is_client_only() {
     text=$(openssl x509 -in "$1" -noout -text 2>/dev/null) || return 1
     [[ $text != *'TLS Web Server Authentication'* ]]
 }
-darban_preflight() {
+darban_preflight() { darban_preflight_files && darban_ca_key_check; }
+darban_preflight_files() {
+    # The commands, and the files of the CA and of OpenVPN, that every change needs.
     local cmd
     for cmd in openssl awk grep date mktemp flock install mv sort; do
         command -v "$cmd" >/dev/null || { darban_error "Missing dependency: $cmd"; return 1; }
@@ -447,6 +449,8 @@ darban_preflight() {
     [[ -x $DARBAN_EASYRSA && -s $DARBAN_PKI/ca.crt && -s $DARBAN_PKI/private/ca.key && -f $DARBAN_PKI/index.txt && -s $DARBAN_SERVER_CONF ]] || {
         darban_error 'Existing Easy-RSA CA or OpenVPN server configuration is missing.'; return 1;
     }
+}
+darban_ca_key_check() {
     # The timer cannot unlock a password-protected CA. This also verifies the key parses.
     openssl pkey -in "$DARBAN_PKI/private/ca.key" -passin pass: -noout >/dev/null 2>&1 || {
         darban_error 'CA key is encrypted or invalid. Unattended CRL maintenance is not available.'; return 1;
