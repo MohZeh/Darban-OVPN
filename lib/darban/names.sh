@@ -40,13 +40,13 @@ names_fetch() {
     local list=$1 out rc=0 count info server
     install -d -m 700 "$GEO_DIR" || return 1
     case $list in
-        ads) out=$(geo_core names --source "$GEO_SOURCE" --file category-ads-all.txt --out "$(name_list_file ads)" 2>&1) || rc=$? ;;
-        malware) out=$(geo_core names --source "$GEO_SOURCE" --file malware.txt --file phishing.txt --file cryptominers.txt \
+        ads) out=$("$DARBAN_CORE" geo names --source "$GEO_SOURCE" --file category-ads-all.txt --out "$(name_list_file ads)" 2>&1) || rc=$? ;;
+        malware) out=$("$DARBAN_CORE" geo names --source "$GEO_SOURCE" --file malware.txt --file phishing.txt --file cryptominers.txt \
             --out "$(name_list_file malware)" 2>&1) || rc=$? ;;
         abroad)
             if [[ ! -s $(country_list ir) ]] && ! country_fetch ir; then NAMES_WHY="the ranges of Iran: $GEO_WHY"; return 1; fi
             read -r server _ <<<"$(dns_upstream)"
-            out=$(geo_core abroad --source "$GEO_SOURCE" --file ir.txt --ranges "$(country_list ir)" --server "$server" \
+            out=$("$DARBAN_CORE" geo abroad --source "$GEO_SOURCE" --file ir.txt --ranges "$(country_list ir)" --server "$server" \
                 --port "$NAMES_DNS_PORT" --out "$(name_list_file abroad)" 2>&1) || rc=$? ;;
         *) return 1 ;;
     esac
@@ -69,7 +69,7 @@ names_zone_write() {
         lists+=(--list "$(name_list_file "$list")")
     done
     install -d -m 755 "${UNBOUND_RPZ%/*}" || return 1
-    geo_core rpz "${lists[@]}" --block "$NAMES_BLOCK" --allow "$NAMES_ALLOW" --out "$UNBOUND_RPZ" >/dev/null \
+    "$DARBAN_CORE" geo rpz "${lists[@]}" --block "$NAMES_BLOCK" --allow "$NAMES_ALLOW" --out "$UNBOUND_RPZ" >/dev/null \
         || { NAMES_WHY='the zone of blocked names could not be written'; return 1; }
 }
 names_commit() {
@@ -176,7 +176,7 @@ act_set_name_lists() {
 }
 valid_own_name_choice() {
     if [[ $1 =~ ^[0-9]{1,3}$ ]]; then (( 10#$1 >= 1 && 10#$1 <= OWN_COUNT )); return; fi
-    geo_core name "$1" >/dev/null 2>&1
+    "$DARBAN_CORE" geo name "$1" >/dev/null 2>&1
 }
 set_own_names() {
     # set_own_names <block|allow>: the owner's own names of one kind: a name typed is added, a number removes one.
@@ -213,7 +213,7 @@ act_own_name() {
             for word in "${words[@]}"; do [[ $word == "$entry" ]] || kept+=("$word"); done
             current="${kept[*]}" ;;
         add)
-            entry=$(geo_core name "$3") || { warn 'Enter a name such as example.com.'; return "$ACT_INVALID"; }
+            entry=$("$DARBAN_CORE" geo name "$3") || { warn 'Enter a name such as example.com.'; return "$ACT_INVALID"; }
             if [[ " $current " == *" $entry "* ]]; then info "$entry is there already; nothing changed."; return 0; fi
             if (( ${#words[@]} >= NAMES_OWN_MAX )); then fail "At most $NAMES_OWN_MAX names of each kind. Remove one first."; return "$ACT_CONFLICT"; fi
             current="${current:+$current }$entry" ;;
