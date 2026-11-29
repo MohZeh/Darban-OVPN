@@ -61,7 +61,7 @@ Linux lets a process connect to a socket on a read-only mount, so the last row i
 
 `/etc/darban` is readable too, but nothing in it is secret except the pair of the link certificate, which the service needs. The rest is the settings of this tool, its domain, its NAT rules, copies of APT files and the public key of the backups (S).
 
-**What the service does need (S: [`lib/linkd.py`](../../lib/linkd.py)):**
+**What the service does need (S: [`internal/linkd`](../../internal/linkd), once `lib/linkd.py`):**
 
 - `/run/darban-links`, to read and write. It rewrites `.meta` on each download, and creates `.lock` and `.reloadable`.
 - The pair of the link certificate under `/etc/darban/link-cert`, to read at start and again on each reload.
