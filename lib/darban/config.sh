@@ -195,14 +195,14 @@ load_config() {
     if [[ -n $NAME_LISTS && ! $NAME_LISTS =~ ^(abroad|ads|malware)(\ (abroad|ads|malware)){0,2}$ ]]; then
         CONFIG_ISSUES+=("Invalid NAME_LISTS in $CONFIG_FILE; no list is used."); NAME_LISTS=''
     fi
-    # Only the form is checked here; geolist.py checks each name when the zone is written.
+    # Only the form is checked here; darban-core checks each name when the zone is written.
     if [[ -n $NAMES_BLOCK && ! $NAMES_BLOCK =~ ^[a-z0-9._-]+(\ [a-z0-9._-]+)*$ ]]; then
         CONFIG_ISSUES+=("Invalid NAMES_BLOCK in $CONFIG_FILE; it is not used."); NAMES_BLOCK=''
     fi
     if [[ -n $NAMES_ALLOW && ! $NAMES_ALLOW =~ ^[a-z0-9._-]+(\ [a-z0-9._-]+)*$ ]]; then
         CONFIG_ISSUES+=("Invalid NAMES_ALLOW in $CONFIG_FILE; it is not used."); NAMES_ALLOW=''
     fi
-    # Only the form of a range is checked here; geolist.py checks what each one is when the rules are written.
+    # Only the form of a range is checked here; darban-core checks what each one is when the rules are written.
     if [[ -n $BLOCK_EXTRA && ! $BLOCK_EXTRA =~ ^([0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2})(\ [0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2})*$ ]]; then
         CONFIG_ISSUES+=("Invalid BLOCK_EXTRA in $CONFIG_FILE; it is not used."); BLOCK_EXTRA=''
     fi

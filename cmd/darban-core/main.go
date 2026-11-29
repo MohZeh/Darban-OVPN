@@ -6,6 +6,7 @@
 //	darban-core index --pki DIR --view list|table|stats|pending|crl [options]
 //	darban-core index --pki DIR --view serials -- SERIAL...
 //	darban-core json < RECORDS
+//	darban-core geo fetch|merge|entry|routes|names|abroad|name|rpz [options]
 package main
 
 import (
@@ -21,6 +22,7 @@ import (
 
 	"github.com/MohZeh/Darban-OVPN/internal/buildinfo"
 	"github.com/MohZeh/Darban-OVPN/internal/caindex"
+	"github.com/MohZeh/Darban-OVPN/internal/geo"
 	"github.com/MohZeh/Darban-OVPN/internal/records"
 )
 
@@ -29,6 +31,7 @@ const usage = `Usage:
   darban-core index --pki DIR --view VIEW [options]
   darban-core index --pki DIR --view serials -- SERIAL...
   darban-core json < RECORDS
+  darban-core geo COMMAND [options]
 
 Views of the CA database (index.txt), its certificates and the CRL, as records for the manager:
   list     the rows of "darban list", and why a valid certificate cannot be revoked here
@@ -56,7 +59,7 @@ Options:
 
 json turns the records of an action (lib/darban/core.sh, record) on standard input into a JSON array, one object a
 record. A record of a kind it does not know, or with the wrong number of fields, fails it, and nothing is written.
-`
+` + geo.Usage
 
 // stdin is where --online - and json read.
 var stdin io.Reader = os.Stdin
@@ -90,6 +93,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 			break
 		}
 		err = records.JSON(stdin, stdout)
+	case "geo":
+		return geo.Run(args[1:], stdout, stderr)
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usage)
 		return 0

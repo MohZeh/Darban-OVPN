@@ -26,9 +26,8 @@ RESTORE_WARN=/var/lib/darban/restore-unverified
 # The records of a restored server's clients that the backup did not have. Reported, never deleted.
 RESTORE_EXTRAS=/var/lib/darban/restore-extras
 BACKUP_PY=$DARBAN_LIB/backup.py
-GEO_PY=$DARBAN_LIB/geolist.py
 # The lists of Settings > Blocked destinations: the ranges of each country, and of Iranian CDNs, made each day from
-# public GeoIP data. A folder; geolist.py adds the names of the files.
+# public GeoIP data. A folder; darban-core geo adds the names of the files.
 GEO_SOURCE=https://raw.githubusercontent.com/Chocolate4U/Iran-v2ray-rules/release/
 # Variables for the tests only (R18-16). Unset, they change nothing. Only root runs this tool, and sudo's env_reset
 # drops them, so only a root shell that sets them itself can use them; that shell could change the files anyway.

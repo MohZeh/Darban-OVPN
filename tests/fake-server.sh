@@ -232,7 +232,6 @@ fi
 cp "$core" "$E/lib/darban-core"
 chmod 755 "$E/lib/darban-core"
 cp "$SRC/lib/backup.py" "$E/lib/backup.py"
-cp "$SRC/lib/geolist.py" "$E/lib/geolist.py"
 # The manager's modules as install.sh places them; the test copy of paths.sh points every path into this fake server.
 mkdir -p "$E/lib/modules/screens"
 sed -e "s#^OUT_DIR=.*#OUT_DIR=$E/clients#" -e "s#^LINK_DIR=.*#LINK_DIR=$E/links#" -e "s#^BACKUP_ROOT=.*#BACKUP_ROOT=$E/backups-tool#" -e "s#^SBIN_DIR=.*#SBIN_DIR=$E/sbin#" -e "s#^UNIT_DIR=.*#UNIT_DIR=$E/units#" -e "s#^CONFIG_DIR=.*#CONFIG_DIR=$E/cfg#" \

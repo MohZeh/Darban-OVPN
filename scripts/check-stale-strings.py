@@ -53,6 +53,8 @@ def main():
     base = sys.argv[1] if len(sys.argv) > 1 else ''
     # The modules of the manager in lib/darban are code too.
     code = read(p for d in ('bin', 'lib', 'setup', 'systemd') for p in sorted((ROOT / d).rglob('*')) if p.is_file())
+    # Texts that moved into the Go helper (cmd, internal) are still in the code.
+    code += read(p for d in ('cmd', 'internal') for p in sorted((ROOT / d).rglob('*.go')) if not p.name.endswith('_test.go'))
     tests = read(sorted(p for p in (ROOT / 'tests').glob('*') if p.suffix in ('.sh', '.py')))
     removed = removed_texts(base)
     stale = sorted(t for t in removed or () if t not in code and t in tests)
