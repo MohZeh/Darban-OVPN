@@ -5766,12 +5766,20 @@ test_diagnostics_of_connection_events() {
     echo 62260 > "$E/conntrack/nf_conntrack_count"
     out=$(mgr status); rc_is 'a table at 95% is a failure' 1 "$?"
     has 'without drops it says they are about to be' 'Connection tracking table is 95% full (62260 of 65536): new connections are about to be dropped' "$out"
-    lacks 'and not that they are' 'are being dropped' "$out"
+    lacks 'and not that they are dropping now' 'since boot' "$out"
     printf 'entries searched found new invalid ignore delete delete_list insert insert_failed drop early_drop
 00000010 0 0 0 0 0 0 0 0 0 00000000 0
 00000010 0 0 0 0 0 0 0 0 0 0000000a 0
 ' > "$E/conntrack-stat"
-    has 'with drops counted it says they are' 'Connection tracking table is 95% full (62260 of 65536): new connections are being dropped (10 so far)' "$(mgr status)"
+    has 'with drops counted it says they are' 'Connection tracking table is 95% full (62260 of 65536): the kernel has dropped 10 new connections since boot' "$(mgr status)"
+    printf 'entries drop searched
+00000010 00000007 0
+' > "$E/conntrack-stat"
+    has 'the drop column is found by its name' 'dropped 7 new connections since boot' "$(mgr status)"
+    printf 'no header here
+1 2 3
+' > "$E/conntrack-stat"
+    has 'a file without the column counts as no drops' 'about to be dropped' "$(mgr status)"
     rm -f "$E/conntrack-stat"
     echo abc > "$E/conntrack/nf_conntrack_count"
     has 'an unreadable count is the neutral line, not a partial one' 'Connection tracking table: not available' "$(mgr status)"
