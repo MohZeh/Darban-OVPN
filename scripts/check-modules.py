@@ -308,7 +308,8 @@ def loop_redirected(code, number):
         for word in re.findall(r'(?<![\w$-])(do|done)(?![\w-])', line):
             depth += 1 if word == 'do' else -1
             if depth == 0:
-                return bool(re.search(r'\bdone\b\s*<', line))
+                # Its redirections, in any order: done 2>/dev/null <"$file" reads the file too.
+                return bool(re.search(r'\bdone\b[^;|&]*<', line))
     return False
 
 

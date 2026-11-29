@@ -175,7 +175,7 @@ show_release_notes() {
         info "Release notes: $DARBAN_URL/releases/tag/v$1"
     fi
 }
-update_tool() {
+scr_update_tool() {
     local latest
     command -v curl >/dev/null || { fail 'curl is required to check for updates.'; return 1; }
     kv Installed "v$DARBAN_VERSION"
@@ -208,13 +208,20 @@ update_tool() {
     fi
     say
     confirm_choice "Install v$latest now?" 'No, keep this version' "Install v$latest" caution "$latest" || { cancelled; return 0; }
-    bash "$DARBAN_LIB/get.sh" --version "v$latest" || { fail 'The update failed. See the messages above.'; audit "update to v$latest failed"; return 1; }
-    audit "updated: v$DARBAN_VERSION -> v$latest"
+    act_update_install "$latest"
     say
     ok "Updated to v$latest. Start it again: $(cmd sudo darban)"
     exit "$RC_QUIT"
 }
-restore_previous() {
+act_update_install() {
+    # act_update_install <version>: that release of this tool, installed by its get.sh. Record: updated <version>.
+    # ACT_INVALID: not a version; 1: the update failed. The tool that runs is then the old one: start it again.
+    valid_version "$1" || { warn "$1 is not a version."; return "$ACT_INVALID"; }
+    bash "$DARBAN_LIB/get.sh" --version "v$1" || { fail 'The update failed. See the messages above.'; audit "update to v$1 failed"; return 1; }
+    record updated "$1"
+    audit "updated: v$DARBAN_VERSION -> v$1"
+}
+scr_restore_previous() {
     # Backups are named by time, so the last one is what the latest update replaced.
     local newest='' dir version without_events=0 core_new=''
     if [[ -d $BACKUP_ROOT ]]; then
@@ -238,6 +245,16 @@ restore_previous() {
     fi
     say
     confirm_choice "Go back to v${version:-unknown}?" 'No, keep this version' 'Restore the previous version' caution restore || { cancelled; return 0; }
+    act_restore_previous "$newest" "$version" "$without_events"
+    ok "Restored v${version:-unknown}. Start it again: $(cmd sudo darban)"
+    exit "$RC_QUIT"
+}
+act_restore_previous() {
+    # act_restore_previous <folder of the stored version> <its version> <1 when it has no connection events, else 0>:
+    # the version the latest update replaced, put back, under the CA lock. Record: restored_version <version>.
+    # 1: nothing was changed, or the restore did not finish and the files are still in the folder.
+    local newest=$1 version=$2 without_events=$3 core_new=''
+    [[ -f $newest/sbin/darban ]] || { warn "$newest holds no version of this tool."; return "$ACT_NOT_FOUND"; }
     ca_lock || return 1
     # Its darban-core, when it has one, runs once from a copy beside the installed one before anything changes: one
     # that does not run here leaves this version whole. A version without one leaves this one's, which it never runs.
@@ -267,13 +284,15 @@ restore_previous() {
     systemctl daemon-reload
     rm -rf -- "$newest"
     critical_end
+    record restored_version "${version:-unknown}"
     audit "restored previous version: v$DARBAN_VERSION -> v${version:-unknown}"
-    ok "Restored v${version:-unknown}. Start it again: $(cmd sudo darban)"
-    exit "$RC_QUIT"
 }
-toggle_update_notice() {
+act_toggle_update_notice() {
+    # act_toggle_update_notice: whether the menu looks for a new release when it starts, turned the other way.
+    # Record: setting update_check <yes|no>.
     if [[ $UPDATE_CHECK == yes ]]; then UPDATE_CHECK=no; else UPDATE_CHECK=yes; fi
     save_config || { fail 'Could not save the setting.'; return 1; }
+    record setting update_check "$UPDATE_CHECK"
     if [[ $UPDATE_CHECK == yes ]]; then
         ok 'The menu now looks for a new release when it starts, at most once an hour. Nothing is installed without your confirmation.'
     else

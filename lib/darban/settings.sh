@@ -3,8 +3,8 @@
 # A part of bin/darban, which sources it after lib/darban/paths.sh and lib/darban/config.sh.
 
 # ---------- actions ----------
-set_domain() {
-    local old value tmp resolved
+scr_set_domain() {
+    local old value resolved
     old=$(domain)
     kv Current "${old:-not set}"
     say
@@ -26,12 +26,20 @@ set_domain() {
         fi
     fi
     confirm_choice "Save $value as the server address?" 'No, keep the current one' "Save $value" normal || { cancelled; return 0; }
+    act_set_domain "$value" "$old"
+}
+act_set_domain() {
+    # act_set_domain <address> [the address before, for the audit log]: the address new profiles point to, under
+    # the CA lock. Record: setting domain <address>. ACT_INVALID: not a hostname or an IPv4 address.
+    local value=$1 old=${2-$(domain)} tmp
+    valid_endpoint "$value" || { warn 'Enter a hostname such as vpn.example.com, or an IPv4 address such as 203.0.113.10.'; return "$ACT_INVALID"; }
     ca_lock || return 1
     tmp=$(mktemp "$CONFIG_DIR/.domain.XXXXXXXX") || return 1
     darban_tmp_register "$tmp"
     if ! printf '%s\n' "$value" >"$tmp" || ! chmod 600 "$tmp" || ! mv -f -- "$tmp" "$DOMAIN_FILE"; then
         fail 'Could not save the address.'; return 1
     fi
+    record setting domain "$value"
     audit "server address changed: ${old:-unset} -> $value"
     ok 'Saved.'
     info 'Profiles downloaded earlier still use the old address; share them again (menu 5).'
@@ -39,7 +47,7 @@ set_domain() {
 valid_ssh_host() { valid_ipv4 "$1" || valid_domain "$1"; }
 valid_ssh_port() { [[ $1 =~ ^[0-9]{1,5}$ ]] && (( 10#$1 >= 1 && 10#$1 <= 65535 )); }
 valid_ssh_user() { [[ $1 =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; }
-set_download_access() {
+scr_set_download_access() {
     local host=$DOWNLOAD_SSH_HOST port=$DOWNLOAD_SSH_PORT user=$DOWNLOAD_SSH_USER
     info 'The SSH address, port and user that the download commands for a profile kept on the server use (scp, sftp). Set them when you reach this server by another name or port than the one shown. No restart is needed.'
     say
@@ -61,40 +69,60 @@ set_download_access() {
         if valid_ssh_user "$user"; then break; fi
         warn 'Enter a valid Linux user name.'; user=$DOWNLOAD_SSH_USER
     done
+    act_set_download_access "$host" "$port" "$user"
+}
+act_set_download_access() {
+    # act_set_download_access <host> <port> <user>: where the download commands of a kept profile reach this server.
+    # Record: setting download_access <user@host:port>. ACT_INVALID: one of them is not valid.
+    local host=$1 port=$2 user=$3
+    valid_ssh_host "$host" && valid_ssh_port "$port" && valid_ssh_user "$user" || { warn 'Enter a hostname or an IPv4 address, a port from 1 to 65535 and a valid Linux user name.'; return "$ACT_INVALID"; }
     if [[ $user != root ]]; then info "$OUT_DIR is readable by root only, so $user gets a private copy of a profile when it is shared."; fi
     DOWNLOAD_SSH_HOST=$host DOWNLOAD_SSH_PORT=$port DOWNLOAD_SSH_USER=$user
     save_config || { fail 'Could not save the settings.'; return 1; }
+    record setting download_access "$user@$host:$port"
     audit "download access changed: $user@$host:$port"
     saved "$user@$host:$port" 'to the download commands shown from now on'
 }
-set_client_days() {
+scr_set_client_days() {
     kv Current "${CLIENT_CERT_DAYS:-Easy-RSA default}"
     info 'How long a new client profile works. Common values: 365 (one year), 730 (two years), 1825 (five years); 0 keeps the Easy-RSA default of 825 days. Certificates are not renewed automatically.'
     say
     if ! ask 'Days a new client certificate lasts, 1 to 3650; 0 = Easy-RSA default (Enter = cancel): ' || [[ -z $REPLY ]]; then cancelled; return 0; fi
-    if [[ $REPLY == 0 ]]; then
+    act_set_client_days "$REPLY"
+}
+act_set_client_days() {
+    # act_set_client_days <days, 1 to 3650, or 0 for the Easy-RSA default>: how long a new client certificate lasts.
+    # Record: setting client_days <days or default>. ACT_INVALID: another value, and nothing changed.
+    if [[ $1 == 0 ]]; then
         CLIENT_CERT_DAYS=''
-    elif valid_client_days "$REPLY"; then
-        CLIENT_CERT_DAYS=$((10#$REPLY))
+    elif valid_client_days "$1"; then
+        CLIENT_CERT_DAYS=$((10#$1))
     else
         warn 'Enter a number from 0 to 3650. Nothing changed.'
-        return 1
+        return "$ACT_INVALID"
     fi
     save_config || { fail 'Could not save the settings.'; return 1; }
+    record setting client_days "${CLIENT_CERT_DAYS:-default}"
     audit "new client lifetime changed: ${CLIENT_CERT_DAYS:-default}"
     saved "new clients last ${CLIENT_CERT_DAYS:-the Easy-RSA default}${CLIENT_CERT_DAYS:+ days}" 'to clients created from now on'
 }
-set_link_hours() {
+scr_set_link_hours() {
     kv Current "$(hours_label "$(link_hours)")"
     info 'A link or a file kept on the server is removed after this time, or as soon as its client connects, whichever comes first. Common values: 1, 6, 24 (the default), 48 or 72.'
     say
     prompt_valid 'Hours, 1 to 72 (Enter = cancel): ' valid_link_hours 'Enter a whole number of hours from 1 to 72.' || return 0
-    LINK_HOURS=$((10#$REPLY))
+    act_set_link_hours "$REPLY"
+}
+act_set_link_hours() {
+    # act_set_link_hours <hours, 1 to 72>: how long a link or a kept file lasts. Record: setting link_hours <hours>.
+    valid_link_hours "$1" || { warn 'Enter a whole number of hours from 1 to 72.'; return "$ACT_INVALID"; }
+    LINK_HOURS=$((10#$1))
     save_config || { fail 'Could not save the setting.'; return 1; }
+    record setting link_hours "$LINK_HOURS"
     audit "share lifetime changed: $LINK_HOURS hours"
     saved "shares expire after $(hours_label "$LINK_HOURS")" 'from the next share'
 }
-set_link_port() {
+scr_set_link_port() {
     kv Current "$(link_port_summary)"
     local free='' candidate
     if port_share_on; then
@@ -106,21 +134,28 @@ set_link_port() {
     if [[ -n $free ]]; then info "Free now: $free"; fi
     say
     prompt_valid 'New port, 1 to 65535 (Enter = cancel): ' valid_link_port 'Enter a number from 1 to 65535.' || return 0
-    if [[ $((10#$REPLY)) == "$(listener_port tcp 2>/dev/null)" ]]; then
-        warn "TCP $((10#$REPLY)) is the OpenVPN TCP port (Settings $S_CRUMB 2). Nothing changed."
-        return 1
+    act_set_link_port "$REPLY"
+}
+act_set_link_port() {
+    # act_set_link_port <port>: the TCP port of the link page. Record: setting link_port <port>. ACT_INVALID: not a
+    # port; ACT_CONFLICT: the OpenVPN TCP port or one another program uses. Nothing changed then.
+    valid_link_port "$1" || { warn 'Enter a number from 1 to 65535.'; return "$ACT_INVALID"; }
+    if [[ $((10#$1)) == "$(listener_port tcp 2>/dev/null)" ]]; then
+        warn "TCP $((10#$1)) is the OpenVPN TCP port (Settings $S_CRUMB 2). Nothing changed."
+        return "$ACT_CONFLICT"
     fi
-    if tcp_port_taken "$((10#$REPLY))"; then
-        warn "TCP $((10#$REPLY)) is already used by $(safe_text "$(tcp_port_program "$((10#$REPLY))")"). Nothing changed."
-        return 1
+    if tcp_port_taken "$((10#$1))"; then
+        warn "TCP $((10#$1)) is already used by $(safe_text "$(tcp_port_program "$((10#$1))")"). Nothing changed."
+        return "$ACT_CONFLICT"
     fi
-    LINK_PORT=$((10#$REPLY))
+    LINK_PORT=$((10#$1))
     save_config || { fail 'Could not save the setting.'; return 1; }
+    record setting link_port "$LINK_PORT"
     audit "share link port changed: $LINK_PORT"
     saved "TCP $LINK_PORT" 'from the next link'
 }
-restart_openvpn() {
-    local state listeners rc=0
+scr_restart_openvpn() {
+    local state
     state=$(systemctl is-active "$DARBAN_UNIT" 2>/dev/null || true)
     kv Service "${state:-unknown}"
     say
@@ -128,6 +163,12 @@ restart_openvpn() {
     info 'Use this after editing server.conf by hand, or when the service has stopped.'
     say
     confirm_choice 'Restart OpenVPN now? This drops ALL connected VPN users for a few seconds.' 'No, do not restart' 'Restart OpenVPN' caution restart || { cancelled; return 0; }
+    act_restart_openvpn
+}
+act_restart_openvpn() {
+    # act_restart_openvpn: restarts OpenVPN, under the CA lock, and waits for its listeners. Record: restarted
+    # openvpn. 1: it did not come back up.
+    local listeners rc=0
     ca_lock || return 1
     info "Restarting OpenVPN${S_ELL}"
     listeners=$(listeners_label 2>/dev/null) || listeners=''
@@ -146,6 +187,7 @@ restart_openvpn() {
         audit 'OpenVPN restart from the menu FAILED'
         return 1
     fi
+    record restarted openvpn
     audit 'OpenVPN restarted from the menu'
     if [[ -n $listeners ]]; then
         ok "OpenVPN is running and listening on $listeners."

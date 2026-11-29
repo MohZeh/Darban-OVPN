@@ -89,9 +89,31 @@ revoke_and_publish() {
         return 1
     }
 }
-repair_crl() {
-    # Finishes whatever an interrupted revocation left: the index and published files show what is
-    # missing, so there is no separate state to get out of step with them.
+scr_repair_crl() {
+    # Maintenance 2 and darban repair-crl: the repair, then for each revoked client a session of which may still be
+    # open, the question of restarting OpenVPN.
+    local data rc=0 line
+    local -a lines=()
+    capture_records data act_repair_crl || rc=$?
+    if (( rc != 0 && rc != ACT_PARTIAL )); then return "$rc"; fi
+    [[ $data != repair$'\t'none* ]] || return 0
+    # Read into an array first: the prompts in disconnect_revoked must read the terminal, not this list.
+    mapfile -t lines <<<"$data"
+    for line in "${lines[@]}"; do
+        if [[ $line == target$'\t'* ]]; then disconnect_revoked "${line#target$'\t'}"; fi
+    done
+    say
+    if (( rc == ACT_PARTIAL )); then
+        fail 'Some links or files could not be deleted; see above. Run the repair again: Maintenance '"$S_CRUMB"' 2, or: sudo darban repair-crl'
+        return 1
+    fi
+    if [[ $data == repair$'\t'crl* ]]; then ok 'The CRL is repaired.'; else ok 'The unfinished revocation is complete.'; fi
+}
+act_repair_crl() {
+    # act_repair_crl: finishes whatever an interrupted revocation left: the index and published files show what is
+    # missing, so there is no separate state to get out of step with them. Records: repair none|crl|revocation,
+    # then target <name> for each revoked client whose session this did not end yet. ACT_PARTIAL: some links or
+    # files could not be deleted; 1: nothing was repaired.
     local pending leftovers rows name publish=0 rc=0 cleanup=0
     local -a targets=()
     darban_crl_configured || { warn "server.conf lacks a single 'crl-verify $DARBAN_CRL'; OpenVPN would ignore a CRL. Fix the server first."; return 1; }
@@ -104,6 +126,7 @@ repair_crl() {
     if (( ! publish )) && [[ -z $leftovers ]]; then
         # A link record without its profile holds no secret; it goes without a word.
         finish_revoked_shares || true
+        record repair none
         ok 'The CRL is healthy and no revocation is unfinished. Nothing to repair.'
         return 0
     fi
@@ -121,18 +144,15 @@ repair_crl() {
     # By certificate, not by name: a link or file of a name issued again belongs to the new certificate and stays.
     finish_revoked_shares || cleanup=1
     ca_unlock
-    # Read into an array first: the prompts in disconnect_revoked must read the terminal, not this list.
+    if (( publish )); then record repair crl; else record repair revocation; fi
     # A name with a valid certificate again is left alone: its session belongs to the new certificate.
     mapfile -t targets < <(printf '%s\n' "$pending" "$leftovers" | awk 'NF' | sort -u)
     for name in "${targets[@]}"; do
         if [[ $(client_index_status "$name") == V ]] && ! grep -qFx -- "$name" <<<"$pending"; then continue; fi
-        disconnect_revoked "$name"
+        record target "$name"
     done
-    say
     if (( cleanup )); then
-        fail 'Some links or files could not be deleted; see above. Run the repair again: Maintenance '"$S_CRUMB"' 2, or: sudo darban repair-crl'
         audit 'revocation cleanup unfinished after repair'
-        return 1
+        return "$ACT_PARTIAL"
     fi
-    if (( publish )); then ok 'The CRL is repaired.'; else ok 'The unfinished revocation is complete.'; fi
 }

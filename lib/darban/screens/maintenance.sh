@@ -20,10 +20,10 @@ maintenance_menu() {
         redraw=1
         ask 'Choose [0-4, Enter = back]: ' || return 0
         case $REPLY in
-            1) menu_action 'Diagnostics' health_view ;;
-            2) menu_action 'Fix the blocklist' repair_crl ;;
-            3) menu_action 'Restart OpenVPN' restart_openvpn ;;
-            4) menu_action 'Back up the CA now' backup_now ;;
+            1) menu_action 'Diagnostics' scr_health_view ;;
+            2) menu_action 'Fix the blocklist' scr_repair_crl ;;
+            3) menu_action 'Restart OpenVPN' scr_restart_openvpn ;;
+            4) menu_action 'Back up the CA now' scr_backup_now ;;
             0|'') return 0 ;;
             *) warn "Unknown option \"$REPLY\". Enter a number from 0 to 4."; redraw=0 ;;
         esac
@@ -50,9 +50,9 @@ setup_menu() {
         case $REPLY in
             # Unlocked: the installer's own CRL check takes the same lock and would wait for this one.
             1) menu_action 'About' about_text ;;
-            2) menu_action 'Check for updates' update_tool ;;
-            3) run_action toggle_update_notice; load_config ;;
-            4) menu_action 'Restore previous version' restore_previous ;;
+            2) menu_action 'Check for updates' scr_update_tool ;;
+            3) run_action act_toggle_update_notice; load_config ;;
+            4) menu_action 'Restore previous version' scr_restore_previous ;;
             5) menu_action 'Uninstall this tool' uninstall_tool ;;
             6) menu_action 'Remove everything' remove_everything ;;
             0|'') return 0 ;;

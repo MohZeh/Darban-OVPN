@@ -52,11 +52,34 @@ before there were actions.
 - An action that only reads, as `act_client_table` and `act_sessions`, can be called in a command substitution with
   its records on standard output and its messages on the terminal: `{ data=$(act_x 3>&1 1>&4); } 4>&1`.
 
-## What is split so far
+## What is split
 
-The clients and their links: the list (`scr_list`, `act_client_table`), creating (`act_client_create`), revoking
-(`act_client_revoke`, `act_session_end`), sharing (`act_profile_write`), links and files (`act_files_sweep`,
-`act_shares_list`, `act_link_cancel`, `act_file_delete`) and who is connected (`act_sessions`).
+Every screen but the setup of a server, uninstalling this tool, and Remove everything:
+
+- The clients and their links: the list (`scr_list`, `act_client_table`), creating (`act_client_create`), revoking
+  (`act_client_revoke`, `act_session_end`), sharing (`act_profile_write`), links and files (`act_files_sweep`,
+  `act_shares_list`, `act_link_cancel`, `act_file_delete`) and who is connected (`act_sessions`).
+- Settings: the server address (`act_set_domain`), the OpenVPN protocol and ports (`act_set_listeners`,
+  `act_port_share_on`, `act_port_share_off`), how long shares last (`act_set_link_hours`), the link port
+  (`act_set_link_port`) and the link certificate (`act_link_cert_set`).
+- Advanced: routing (`act_set_routing`), DNS for clients (`act_set_client_dns`), the VPN network
+  (`act_set_vpn_network`), ciphers, keepalive and log detail (`act_set_ciphers`, `act_set_keepalive`,
+  `act_set_verb`), client lifetime (`act_set_client_days`), download access (`act_set_download_access`) and TCP MSS
+  (`act_set_tcp_mss`).
+- Blocked destinations: countries (`act_set_countries`), their sites (`act_set_country_mode`), the owner's own
+  addresses (`act_block_address`, `act_unblock_address`) and the lists (`act_update_lists`).
+- DNS on this server: on and off (`act_dns_server_on`, `act_dns_server_off`), the upstream (`act_set_dns_upstream`),
+  its switches (`act_dns_toggle`), the name lists (`act_set_name_lists`, `act_update_name_lists`) and the owner's own
+  names (`act_own_name`).
+- Maintenance: Diagnostics (`act_health`), the repair of the blocklist (`act_repair_crl`), restarting OpenVPN
+  (`act_restart_openvpn`) and a backup (`act_install_age`, `act_backup_now`). A backup locked with a passphrase is
+  made by its screen: age asks for the passphrase on the terminal.
+- Restore (`act_restore_apply`, `act_restore_resume`, `act_restore_rollback`, `act_restore_acknowledge`) and update
+  (`act_update_install`, `act_restore_previous`, `act_toggle_update_notice`).
+
+Each screen keeps its place in the module of what it changes, beside its actions; the menus are in
+`lib/darban/screens`. An action takes what its screen asked, so it checks it again and says the same words when a
+value is not valid; from the menu that never happens, since the screen checked it first.
 
 `darban-core index --view table` lays out the client table of `darban list` and menu 2 in one call, with the check
 of the CA key that `darban list` needs: whether `private/ca.key` is the key of `ca.crt`. It answers only when it can

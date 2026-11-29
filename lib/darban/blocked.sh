@@ -190,8 +190,8 @@ valid_country_tokens() {
     [[ -n $1 ]] || return 1
     for token in $1; do [[ $token =~ ^[1-7]$ || $token =~ ^[A-Za-z]{2}$ ]] || return 1; done
 }
-set_countries() {
-    local cc i=0 mark ranges token choices new parts added=() kept=()
+scr_set_countries() {
+    local cc i=0 mark ranges token choices new parts
     read -ra choices <<<"$COUNTRY_CHOICES"
     info "VPN clients cannot reach the addresses of these countries through this server, so their sites never see its address. Choose the countries your users live in. Item 2 decides whether their sites are blocked or go outside the VPN."
     say
@@ -232,6 +232,17 @@ set_countries() {
     bullet 'no restart: it applies at once'
     say
     confirm_choice 'Apply this change?' 'No, keep them as they are' 'Apply' caution || { cancelled; return 0; }
+    act_set_countries "$new"
+}
+act_set_countries() {
+    # act_set_countries <country codes, separated by spaces, or empty>: the countries whose addresses clients cannot
+    # reach through this server, their lists downloaded first, applied at once. A list that cannot be downloaded
+    # and was never there is left out. Record: setting countries <codes or none>. ACT_INVALID: not two-letter
+    # codes, or more than COUNTRIES_MAX; 1: nothing was changed.
+    local cc new parts=() kept=()
+    read -ra parts <<<"$1"
+    for cc in "${parts[@]}"; do [[ $cc =~ ^[a-z]{2}$ ]] || { warn 'Enter two-letter country codes such as kz, separated by spaces.'; return "$ACT_INVALID"; }; done
+    if (( ${#parts[@]} > COUNTRIES_MAX )); then fail "At most $COUNTRIES_MAX countries can be blocked. Nothing was changed."; return "$ACT_INVALID"; fi
     for cc in "${parts[@]}"; do
         if [[ " $BLOCK_COUNTRIES " == *" $cc "* ]]; then kept+=("$cc"); continue; fi
         info "Downloading the list of $(country_name "$cc")..."
@@ -254,6 +265,7 @@ set_countries() {
     elif [[ -z $NAME_LISTS ]]; then
         systemctl disable --now darban-geo.timer >/dev/null 2>&1 || true
     fi
+    record setting countries "${BLOCK_COUNTRIES:-none}"
     audit "blocked destinations: countries $(country_names "$BLOCK_COUNTRIES")"
     if [[ -z $BLOCK_COUNTRIES ]]; then ok 'Saved: no country is blocked now.'; return 0; fi
     ok "Saved: blocked countries $(country_names "$BLOCK_COUNTRIES"). Applied at once."
@@ -261,7 +273,7 @@ set_countries() {
     if [[ $COUNTRY_DIRECT != no ]]; then direct_coverage; fi
 }
 valid_direct_choice() { [[ $1 =~ ^[1-3]$ ]]; }
-set_country_mode() {
+scr_set_country_mode() {
     local choice
     kv Now "$(mode_label)"
     info "What happens to the sites of the countries of item 1. Either way they never see this server's address."
@@ -285,14 +297,22 @@ set_country_mode() {
             return 1
         fi
     fi
+    act_set_country_mode "$choice"
+}
+act_set_country_mode() {
+    # act_set_country_mode <no|yes|no-android>: whether the sites of the blocked countries are blocked, or go outside
+    # the VPN, for every client or all but Android. Record: setting country_direct <mode>.
+    local choice=$1
+    case $choice in no|yes|no-android) ;; *) warn 'Choose no, yes or no-android.'; return "$ACT_INVALID" ;; esac
     blocked_commit "$BLOCK_COUNTRIES" "$BLOCK_EXTRA" "$choice" || return 1
+    record setting country_direct "$choice"
     audit "blocked destinations: their sites $(mode_label)"
     if [[ $choice == no ]]; then ok 'Saved: their sites are blocked.'; return 0; fi
     ok "Saved: their sites $(mode_label). Clients get it when they next connect."
     direct_coverage
 }
-block_address() {
-    local entry count
+scr_block_address() {
+    local count
     blocked_needs_full_tunnel || return 0
     count=$(blocked_extra_count)
     kv Blocked "$(address_label "$count") of your own"
@@ -301,29 +321,48 @@ block_address() {
     say
     prompt_valid 'Address or range to block, such as 203.0.114.10 or 203.0.114.0/24 (Enter = cancel): ' valid_block_entry \
         'Enter a public IPv4 address, or a range of them no larger than /8, such as 203.0.114.0/24.' || return 0
-    entry=$(python3 -I "$GEO_PY" entry "$REPLY") || return 1
+    act_block_address "$REPLY"
+}
+act_block_address() {
+    # act_block_address <public IPv4 address or range, no larger than /8>: one more address of the owner's own that
+    # clients cannot reach, applied at once. Record: blocked <address>. ACT_INVALID: not such an address;
+    # ACT_CONFLICT: BLOCK_EXTRA_MAX are blocked already.
+    local entry
+    valid_block_entry "$1" || { warn 'Enter a public IPv4 address, or a range of them no larger than /8, such as 203.0.114.0/24.'; return "$ACT_INVALID"; }
+    if (( $(blocked_extra_count) >= BLOCK_EXTRA_MAX )); then fail "At most $BLOCK_EXTRA_MAX addresses of your own can be blocked. Unblock one first."; return "$ACT_CONFLICT"; fi
+    entry=$(python3 -I "$GEO_PY" entry "$1") || return 1
     if [[ " $BLOCK_EXTRA " == *" $entry "* ]]; then info "$entry is already blocked; nothing changed."; return 0; fi
     blocked_commit "$BLOCK_COUNTRIES" "${BLOCK_EXTRA:+$BLOCK_EXTRA }$entry" || return 1
+    record blocked "$entry"
     audit "blocked destinations: $entry blocked"
     ok "Blocked: $entry. Applied at once."
 }
 valid_unblock_choice() { [[ $1 =~ ^[0-9]{1,3}$ ]] && (( 10#$1 >= 1 && 10#$1 <= UNBLOCK_COUNT )); }
-unblock_address() {
-    local words kept=() entry i
+scr_unblock_address() {
+    local words i
     read -ra words <<<"$BLOCK_EXTRA"
     if (( ${#words[@]} == 0 )); then info 'No address of your own is blocked.'; return 0; fi
     for i in "${!words[@]}"; do say "  $C_KEY$((i + 1))$C_RESET  ${words[i]}"; done
     say
     UNBLOCK_COUNT=${#words[@]}
     prompt_valid "Choose 1-${#words[@]} to unblock (Enter = cancel): " valid_unblock_choice "Enter a number from 1 to ${#words[@]}." || return 0
-    entry=${words[10#$REPLY - 1]}
-    for i in "${!words[@]}"; do (( i == 10#$REPLY - 1 )) || kept+=("${words[i]}"); done
+    act_unblock_address "${words[10#$REPLY - 1]}"
+}
+act_unblock_address() {
+    # act_unblock_address <address or range, as BLOCK_EXTRA has it>: clients reach it again, at once. Record:
+    # unblocked <address>. ACT_NOT_FOUND: it is not one of the owner's blocked addresses.
+    local entry=$1 words word kept=()
+    read -ra words <<<"$BLOCK_EXTRA"
+    [[ " $BLOCK_EXTRA " == *" $entry "* ]] || { info "$entry is not blocked; nothing changed."; return "$ACT_NOT_FOUND"; }
+    for word in "${words[@]}"; do [[ $word == "$entry" ]] || kept+=("$word"); done
     blocked_commit "$BLOCK_COUNTRIES" "${kept[*]}" || return 1
+    record unblocked "$entry"
     audit "blocked destinations: $entry unblocked"
     ok "Unblocked: $entry. Applied at once."
 }
-update_lists() {
-    # Also what darban-geo.timer runs each day, through "darban geo-update".
+act_update_lists() {
+    # act_update_lists: a new copy of the list of each blocked country, applied at once. Also what darban-geo.timer
+    # runs each day, through "darban geo-update". 1: a list was not updated, and its last copy stays in use.
     local cc failed=0 summary=''
     geo_migrate || true
     if [[ -z $BLOCK_COUNTRIES ]]; then

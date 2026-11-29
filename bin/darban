@@ -161,7 +161,7 @@ main() {
     if [[ $cmd == list ]]; then setup later; else setup; fi
     # A restore that stopped half way is finished first; Diagnostics only report it.
     if [[ -f $DARBAN_RESTORE_JOURNAL && $cmd != restore && $cmd != status ]]; then
-        run_action restore_resume || true
+        run_action act_restore_resume || true
         SERVER_PROBLEM=$(server_problem)
         SERVER_CHECK_LATER=0
     fi
@@ -173,15 +173,15 @@ main() {
     fi
     case $cmd in
         list) run_action scr_list; exit "$ACTION_RC" ;;
-        status) run_action health; exit "$ACTION_RC" ;;
-        repair-crl) run_action repair_crl; exit "$ACTION_RC" ;;
+        status) run_action act_health; exit "$ACTION_RC" ;;
+        repair-crl) run_action scr_repair_crl; exit "$ACTION_RC" ;;
         connected) run_action scr_connected; exit "$ACTION_RC" ;;
         welcome) welcome; exit 0 ;;
-        update) run_action update_tool; exit "$ACTION_RC" ;;
+        update) run_action scr_update_tool; exit "$ACTION_RC" ;;
         uninstall) run_action uninstall_tool; exit "$ACTION_RC" ;;
         remove-all) run_action remove_everything; exit "$ACTION_RC" ;;
         enable-events) run_action enable_events; exit "$ACTION_RC" ;;
-        restore) run_action restore_command "${RESTORE_ARGS[@]}"; exit "$ACTION_RC" ;;
+        restore) run_action scr_restore "${RESTORE_ARGS[@]}"; exit "$ACTION_RC" ;;
     esac
     if [[ -n $SERVER_PROBLEM ]]; then recovery_menu; fi
     main_menu

@@ -61,15 +61,15 @@ advanced_menu() {
         redraw=1
         ask 'Choose [0-9, Enter = back]: ' || return 0
         case $REPLY in
-            1) menu_action 'Traffic routing' set_routing ;;
-            2) menu_action 'DNS for clients' set_dns ;;
-            3) menu_action 'VPN network' set_vpn_network ;;
-            4) menu_action 'Data ciphers' set_ciphers ;;
-            5) menu_action 'Keepalive' set_keepalive ;;
-            6) menu_action 'Log detail' set_verb ;;
-            7) menu_action 'New client lifetime' set_client_days ;;
-            8) menu_action 'Download access' set_download_access ;;
-            9) menu_action 'TCP MSS' set_tcp_mss ;;
+            1) menu_action 'Traffic routing' scr_set_routing ;;
+            2) menu_action 'DNS for clients' scr_set_dns ;;
+            3) menu_action 'VPN network' scr_set_vpn_network ;;
+            4) menu_action 'Data ciphers' scr_set_ciphers ;;
+            5) menu_action 'Keepalive' scr_set_keepalive ;;
+            6) menu_action 'Log detail' scr_set_verb ;;
+            7) menu_action 'New client lifetime' scr_set_client_days ;;
+            8) menu_action 'Download access' scr_set_download_access ;;
+            9) menu_action 'TCP MSS' scr_set_tcp_mss ;;
             0|'') return 0 ;;
             *) warn "Unknown option \"$REPLY\". Enter a number from 0 to 9."; redraw=0 ;;
         esac
@@ -82,11 +82,11 @@ settings_menu() {
         redraw=1
         ask 'Choose [0-8, Enter = back]: ' || return 0
         case $REPLY in
-            1) menu_action 'Change server address' set_domain ;;
-            2) menu_action 'OpenVPN protocol' set_protocol ;;
-            3) menu_action 'Shares expire after' set_link_hours ;;
-            4) menu_action 'Link port' set_link_port ;;
-            5) menu_action 'Link certificate' change_link_cert ;;
+            1) menu_action 'Change server address' scr_set_domain ;;
+            2) menu_action 'OpenVPN protocol' scr_set_protocol ;;
+            3) menu_action 'Shares expire after' scr_set_link_hours ;;
+            4) menu_action 'Link port' scr_set_link_port ;;
+            5) menu_action 'Link certificate' scr_change_link_cert ;;
             6) advanced_menu ;;
             7) blocked_menu ;;
             8) dns_server_menu ;;
@@ -114,11 +114,11 @@ blocked_menu() {
         redraw=1
         ask 'Choose [0-5, Enter = back]: ' || return 0
         case $REPLY in
-            1) menu_action 'Countries' set_countries ;;
-            2) menu_action 'Their sites' set_country_mode ;;
-            3) menu_action 'Block an address' block_address ;;
-            4) menu_action 'Unblock an address' unblock_address ;;
-            5) menu_action 'Update the lists' update_lists ;;
+            1) menu_action 'Countries' scr_set_countries ;;
+            2) menu_action 'Their sites' scr_set_country_mode ;;
+            3) menu_action 'Block an address' scr_block_address ;;
+            4) menu_action 'Unblock an address' scr_unblock_address ;;
+            5) menu_action 'Update the lists' act_update_lists ;;
             0|'') return 0 ;;
             *) warn "Unknown option \"$REPLY\". Enter a number from 0 to 5."; redraw=0 ;;
         esac
@@ -148,15 +148,15 @@ dns_server_menu() {
         redraw=1
         ask 'Choose [0-9, Enter = back]: ' || return 0
         case $REPLY in
-            1) menu_action 'DNS on this server' set_dns_server ;;
-            2) menu_action 'Upstream DNS' set_dns_upstream ;;
-            3) menu_action 'DNS over TLS' set_dns_tls ;;
-            4) menu_action 'Clients must use it' set_dns_force ;;
-            5) menu_action 'DNSSEC check' set_dns_dnssec ;;
-            6) menu_action 'Name lists' set_name_lists ;;
-            7) menu_action 'Names you block' set_names_block ;;
-            8) menu_action 'Names you allow' set_names_allow ;;
-            9) menu_action 'Update the name lists' update_name_lists ;;
+            1) menu_action 'DNS on this server' scr_set_dns_server ;;
+            2) menu_action 'Upstream DNS' scr_set_dns_upstream ;;
+            3) menu_action 'DNS over TLS' scr_set_dns_tls ;;
+            4) menu_action 'Clients must use it' scr_set_dns_force ;;
+            5) menu_action 'DNSSEC check' scr_set_dns_dnssec ;;
+            6) menu_action 'Name lists' scr_set_name_lists ;;
+            7) menu_action 'Names you block' scr_set_names_block ;;
+            8) menu_action 'Names you allow' scr_set_names_allow ;;
+            9) menu_action 'Update the name lists' act_update_name_lists ;;
             0|'') return 0 ;;
             *) warn "Unknown option \"$REPLY\". Enter a number from 0 to 9."; redraw=0 ;;
         esac

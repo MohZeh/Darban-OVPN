@@ -186,16 +186,13 @@ backup_ask_key() {
     audit "backup key set: ${REPLY:0:12}"
     ok 'Saved. Backups are also made after each change to the CA, and daily when something changed.'
 }
-backup_now() {
+scr_backup_now() {
     # Maintenance 4.
-    local recipient secret='' file manifest home name
+    local recipient secret=''
     info 'A backup holds the CA and its private key, every client certificate, the blocklist and the server settings, encrypted with age.'
     if ! command -v age >/dev/null; then
         confirm_choice 'The small age package encrypts the backup. Install it?' 'No, not now' 'Install age' normal || { cancelled; return 0; }
-        apt-get -o DPkg::Lock::Timeout=120 -qq update >/dev/null || true
-        apt-get -o DPkg::Lock::Timeout=120 -y -q --no-install-recommends install age >/dev/null || true
-        command -v age >/dev/null || { fail 'Could not install age. Install it yourself: sudo apt install age'; return 1; }
-        if [[ -e $CONFIG_DIR/.server-setup-started ]]; then printf 'package age\n' >>"$CONFIG_DIR/.server-setup-started" || true; fi
+        act_install_age
     fi
     if recipient=$(backup_recipient); then
         kv Key "${recipient:0:12}${S_ELL}${recipient: -6}"
@@ -208,13 +205,37 @@ backup_now() {
         fi
         if (( CHOSEN == 1 )); then backup_ask_key || { cancelled; return 0; }; else secret=passphrase; fi
     fi
-    ca_lock || return 1
     if [[ $secret == passphrase ]]; then
+        # age asks for the passphrase on the terminal, so this backup is made by the screen.
+        ca_lock || return 1
         backup_make_passphrase 'Backup now' || { ca_unlock; fail "No backup was made: $BACKUP_WHY."; return 1; }
-    elif ! backup_make now 'Backup now'; then ca_unlock; fail "No backup was made: $BACKUP_WHY."; return 1; fi
+        ca_unlock
+        backup_hooks_start
+    else
+        act_backup_now
+    fi
+    backup_report "$BACKUP_MADE"
+}
+act_install_age() {
+    # act_install_age: the age package, which encrypts the backups. Record: installed age. 1: it is not installed.
+    apt-get -o DPkg::Lock::Timeout=120 -qq update >/dev/null || true
+    apt-get -o DPkg::Lock::Timeout=120 -y -q --no-install-recommends install age >/dev/null || true
+    command -v age >/dev/null || { fail 'Could not install age. Install it yourself: sudo apt install age'; return 1; }
+    if [[ -e $CONFIG_DIR/.server-setup-started ]]; then printf 'package age\n' >>"$CONFIG_DIR/.server-setup-started" || true; fi
+    record installed age
+}
+act_backup_now() {
+    # act_backup_now: a backup of the CA, locked with the backup key, under the CA lock; then its hooks. Record:
+    # backup <archive>. 1: no backup was made.
+    ca_lock || return 1
+    if ! backup_make now 'Backup now'; then ca_unlock; fail "No backup was made: $BACKUP_WHY."; return 1; fi
     ca_unlock
     backup_hooks_start
-    file=$BACKUP_MADE
+    record backup "$BACKUP_MADE"
+}
+backup_report() {
+    # backup_report <archive>: where the backup is, its CA fingerprint, and how to copy and restore it.
+    local file=$1 manifest home name
     manifest=${file%.tar.age}.manifest.json
     ok "Backup made: $file"
     kv Manifest "$manifest"

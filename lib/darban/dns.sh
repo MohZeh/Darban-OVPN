@@ -202,34 +202,15 @@ dns_clients_told() {
     # dns_clients_told <addresses>: server.conf pushing these DNS servers, applied. Best effort, for taking a change back.
     dns_push_file "$1" && conf_apply "DNS $1" "$CONF_TEMP" >/dev/null
 }
-set_dns_server() {
-    local gateway installed=0 record_root=0
+scr_set_dns_server() {
+    local gateway
     conf_ready || return 1
     if [[ $DNS_SERVER == yes ]]; then
         kv Now on
         bullet "clients go back to asking $(dns_upstream) themselves; OpenVPN restarts once"
         say
         confirm_choice 'Turn DNS on this server off?' 'No, keep it on' 'Turn it off' caution || { cancelled; return 0; }
-        dns_push_file "$(dns_upstream)" || return 1
-        conf_apply "DNS $(dns_upstream)" "$CONF_TEMP" || return 1
-        ca_lock || return 1
-        DNS_SERVER=no
-        dns_redirect_apply || warn 'The rules that send DNS here could not be taken away; see: sudo darban status'
-        if ! save_config; then
-            # Unbound and its files are still here: only the rules and what clients are told go back.
-            DNS_SERVER=yes
-            gateway=$(dns_gateway) || gateway=''
-            dns_redirect_apply || warn 'The rules that send DNS here could not be put back; see: sudo darban status'
-            if [[ -n $gateway ]] && dns_clients_told "$gateway"; then
-                fail 'The setting could not be saved, so DNS on this server stays on.'
-            else
-                fail "The setting could not be saved, and clients could not be told to ask this server again: check $DARBAN_SERVER_CONF and sudo darban status."
-            fi
-            return 1
-        fi
-        dns_unbound_stop
-        audit 'DNS on this server turned off'
-        ok "DNS on this server is off. Clients ask $(dns_upstream) again."
+        act_dns_server_off
         return 0
     fi
     if ! conf_full_tunnel; then info 'In a split tunnel, clients keep their own DNS. Switch to the full tunnel first (Settings > Advanced > 1).'; return 0; fi
@@ -243,6 +224,40 @@ set_dns_server() {
     restart_notice
     say
     confirm_choice 'Turn DNS on this server on?' 'No, keep it off' 'Turn it on' caution || { cancelled; return 0; }
+    act_dns_server_on "$gateway"
+}
+act_dns_server_off() {
+    # act_dns_server_off: clients ask the upstream DNS themselves again, with one restart of OpenVPN, and Unbound
+    # stops. Record: setting dns_server off. 1: it stays on.
+    local gateway
+    dns_push_file "$(dns_upstream)" || return 1
+    conf_apply "DNS $(dns_upstream)" "$CONF_TEMP" || return 1
+    ca_lock || return 1
+    DNS_SERVER=no
+    dns_redirect_apply || warn 'The rules that send DNS here could not be taken away; see: sudo darban status'
+    if ! save_config; then
+        # Unbound and its files are still here: only the rules and what clients are told go back.
+        DNS_SERVER=yes
+        gateway=$(dns_gateway) || gateway=''
+        dns_redirect_apply || warn 'The rules that send DNS here could not be put back; see: sudo darban status'
+        if [[ -n $gateway ]] && dns_clients_told "$gateway"; then
+            fail 'The setting could not be saved, so DNS on this server stays on.'
+        else
+            fail "The setting could not be saved, and clients could not be told to ask this server again: check $DARBAN_SERVER_CONF and sudo darban status."
+        fi
+        return 1
+    fi
+    dns_unbound_stop
+    record setting dns_server off
+    audit 'DNS on this server turned off'
+    ok "DNS on this server is off. Clients ask $(dns_upstream) again."
+}
+act_dns_server_on() {
+    # act_dns_server_on <gateway, the server's address in the VPN>: Unbound installed if it is not, started, and
+    # clients told to ask it, with one restart of OpenVPN. Record: setting dns_server on. 1: nothing else was
+    # changed, or what it turned on went back.
+    local gateway=$1 installed=0 record_root=0
+    valid_ipv4 "$gateway" || { warn 'The gateway is not an IPv4 address.'; return "$ACT_INVALID"; }
     if ! unbound_installed || ! dns_root_data_installed; then
         info "Installing Unbound${S_ELL}"
         # dns-root-data holds the root key of DNSSEC: Unbound does not start without it, and only recommends it.
@@ -285,11 +300,12 @@ set_dns_server() {
         dns_unbound_stop
         return 1
     fi
+    record setting dns_server on
     audit "DNS on this server turned on, upstream $(dns_upstream)"
     ok "DNS on this server is on: clients ask $gateway, which asks $(dns_upstream)."
 }
-set_dns_upstream() {
-    local DNS_LIST='' old=$DNS_UPSTREAM old_tls=$DNS_TLS
+scr_set_dns_upstream() {
+    local DNS_LIST=''
     kv Current "$(dns_upstream)"
     info 'The DNS this server asks for each name. The name servers of sites see this one, and never this server.'
     # Google passes the first three parts of the address that asks, here this server's, on to each site's DNS
@@ -299,7 +315,15 @@ set_dns_upstream() {
     say
     prompt_valid "Choose 1-${#PRESETS[@]}, or type one or two IPv4 addresses (Enter = cancel): " valid_dns_choice 'Enter a number from the list, or one or two IPv4 addresses, such as 1.1.1.1 9.9.9.9.' || return 0
     if [[ $DNS_LIST == "$(dns_upstream)" ]]; then info 'Same as now; nothing changed.'; return 0; fi
-    DNS_UPSTREAM=$DNS_LIST
+    act_set_dns_upstream "$DNS_LIST"
+}
+act_set_dns_upstream() {
+    # act_set_dns_upstream <one or two IPv4 addresses>: the DNS this server asks; Unbound takes it at once when DNS
+    # on this server is on. DNS over TLS turns off when TLS cannot be checked with it. Record: setting
+    # dns_upstream <addresses>. ACT_INVALID: not one or two addresses.
+    local old=$DNS_UPSTREAM old_tls=$DNS_TLS
+    valid_dns "$1" || { warn 'Enter one or two IPv4 addresses, such as 1.1.1.1 9.9.9.9.'; return "$ACT_INVALID"; }
+    DNS_UPSTREAM=$1
     if [[ $DNS_TLS == yes ]] && ! dns_tls_possible "$DNS_UPSTREAM"; then
         DNS_TLS=no
         warn "TLS cannot be checked with $DNS_UPSTREAM, so DNS over TLS turns off. The four DNS of the list have it."
@@ -308,16 +332,20 @@ set_dns_upstream() {
     ca_lock || return 1
     if [[ $DNS_SERVER != yes ]]; then
         save_config || { fail 'The setting could not be saved.'; return 1; }
+        record setting dns_upstream "$DNS_UPSTREAM"
         saved "upstream DNS $DNS_UPSTREAM" 'when DNS on this server is turned on'
         return 0
     fi
     if ! dns_settings_commit "$DNS_FORCE"; then DNS_UPSTREAM=$old DNS_TLS=$old_tls; return 1; fi
+    record setting dns_upstream "$DNS_UPSTREAM"
     audit "DNS on this server asks $DNS_UPSTREAM"
     ok "Applied: this server asks $DNS_UPSTREAM. Nothing restarted but Unbound."
 }
-dns_toggle() {
-    # dns_toggle <setting> <label>: one switch of DNS on this server, applied to Unbound at once when it is on.
+act_dns_toggle() {
+    # act_dns_toggle <DNS_TLS|DNS_FORCE|DNS_DNSSEC> <label>: one switch of DNS on this server turned the other way,
+    # applied to Unbound at once when it is on. Record: setting <setting> <yes|no>.
     local name=$1 label=$2 old new force_was
+    case $name in DNS_TLS|DNS_FORCE|DNS_DNSSEC) ;; *) warn "$name is not a switch of DNS on this server."; return "$ACT_INVALID" ;; esac
     old=${!name}
     if [[ $old == yes ]]; then new=no; else new=yes; fi
     if [[ $name == DNS_TLS && $new == yes ]] && ! dns_tls_possible "$(dns_upstream)"; then
@@ -325,38 +353,40 @@ dns_toggle() {
         return 0
     fi
     printf -v "$name" '%s' "$new"
-    # Before the question of whether DNS on this server is on, as in set_dns_upstream.
+    # Before the question of whether DNS on this server is on, as in act_set_dns_upstream.
     ca_lock || return 1
     if [[ $DNS_SERVER != yes ]]; then
         save_config || { fail 'The setting could not be saved.'; return 1; }
+        record setting "$name" "$new"
         saved "$label $(on_off "$new")" 'when DNS on this server is turned on'
         return 0
     fi
     if [[ $name == DNS_FORCE ]]; then force_was=$old; else force_was=$DNS_FORCE; fi
     if ! dns_settings_commit "$force_was"; then printf -v "$name" '%s' "$old"; return 1; fi
+    record setting "$name" "$new"
     audit "DNS on this server: $label $(on_off "$new")"
     ok "Applied: $label $(on_off "$new"). Nothing restarted but Unbound."
 }
-set_dns_tls() {
+scr_set_dns_tls() {
     kv Now "$(on_off "$DNS_TLS")"
     info "This server asks the upstream DNS over TLS, port 853, so the network of this server's provider cannot read or change the names it asks. It works with the four DNS of the list."
     say
     confirm_choice "Turn DNS over TLS $( [[ $DNS_TLS == yes ]] && printf off || printf on)?" 'No, keep it as it is' 'Change it' caution || { cancelled; return 0; }
-    dns_toggle DNS_TLS 'DNS over TLS'
+    act_dns_toggle DNS_TLS 'DNS over TLS'
 }
-set_dns_force() {
+scr_set_dns_force() {
     kv Now "$(on_off "$DNS_FORCE")"
     info "DNS that a client sends to any other server goes to this one, and DNS over TLS from clients is refused, so the names this server blocks hold. DNS over HTTPS cannot be told from other web traffic, and still passes; Firefox is told to keep its own off."
     say
     confirm_choice "Turn this $( [[ $DNS_FORCE == yes ]] && printf off || printf on)?" 'No, keep it as it is' 'Change it' caution || { cancelled; return 0; }
-    dns_toggle DNS_FORCE 'clients use it'
+    act_dns_toggle DNS_FORCE 'clients use it'
 }
-set_dns_dnssec() {
+scr_set_dns_dnssec() {
     kv Now "$(on_off "$DNS_DNSSEC")"
     info "The answers of signed names are checked, so a forged answer is refused. Turn it off only if a name that should open does not."
     say
     confirm_choice "Turn the DNSSEC check $( [[ $DNS_DNSSEC == yes ]] && printf off || printf on)?" 'No, keep it as it is' 'Change it' caution || { cancelled; return 0; }
-    dns_toggle DNS_DNSSEC 'the DNSSEC check'
+    act_dns_toggle DNS_DNSSEC 'the DNSSEC check'
 }
 dns_server_health() {
     # dns_server_health <VPN network>: Unbound runs with the tool's file, clients are told to ask it, and the rules

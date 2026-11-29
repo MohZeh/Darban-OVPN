@@ -82,7 +82,37 @@ install_certbot() {
 get_trusted_cert() {
     # get_trusted_cert <host> [asked]: Let's Encrypt for a hostname or a public IP address. It needs TCP 80
     # from the internet for a moment. "asked" means the person already chose it, so there is no question.
-    local host=$1 asked=${2:-} need=0 certbot renewing=0 client
+    if [[ ${2:-} != asked ]]; then trusted_cert_question "$1" || return 1; fi
+    get_trusted_cert_now "$1"
+}
+trusted_cert_renewing() {
+    # trusted_cert_renewing <host> <client>: whether the certificate of an earlier request is there to renew:
+    # certbot or acme.sh then tells Let's Encrypt which one it replaces (ARI), and such a renewal can be exempt
+    # from the weekly limit.
+    if [[ $2 == acme.sh ]]; then
+        acme_cert_known "$ACME_DATA" "$1"
+    else
+        [[ -s $LE_DIR/renewal/$CERT_NAME.conf ]] && cert_covers "$LE_DIR/live/$CERT_NAME/fullchain.pem" "$1"
+    fi
+}
+trusted_cert_question() {
+    # trusted_cert_question <host>: whether to get a Let's Encrypt certificate, or renew the one of an earlier
+    # request. Fails when not, and for a private address, which Let's Encrypt cannot check.
+    local host=$1
+    if host_is_ip "$host"; then is_private_ip "$host" && return 1; fi
+    say
+    info "A trusted certificate means no browser warning for the person opening the link. It needs TCP port 80 open for a moment, and yes accepts the Let's Encrypt subscriber agreement."
+
+    if trusted_cert_renewing "$host" "$(cert_client "$host")"; then
+        choose_one 'Renew the Let'"'"'s Encrypt certificate this server got earlier?' 'Yes, renew it' 'No, use a self-signed certificate (browser warning)' || return 1
+    else
+        choose_one 'Get a free Let'"'"'s Encrypt certificate?' 'Yes, get a certificate' 'No, use a self-signed certificate (browser warning)' || return 1
+    fi
+    (( CHOSEN == 1 ))
+}
+get_trusted_cert_now() {
+    # get_trusted_cert_now <host>: get_trusted_cert once the person chose it: nothing is asked.
+    local host=$1 need=0 certbot renewing=0 client
     local -a target
     if host_is_ip "$host"; then
         is_private_ip "$host" && return 1
@@ -92,24 +122,7 @@ get_trusted_cert() {
         target=(-d "$host")
     fi
     client=$(cert_client "$host")
-    # The certificate of an earlier request is renewed: certbot or acme.sh then tells Let's Encrypt which one it
-    # replaces (ARI), and such a renewal can be exempt from the weekly limit.
-    if [[ $client == acme.sh ]]; then
-        acme_cert_known "$ACME_DATA" "$host" && renewing=1
-    elif [[ -s $LE_DIR/renewal/$CERT_NAME.conf ]] && cert_covers "$LE_DIR/live/$CERT_NAME/fullchain.pem" "$host"; then
-        renewing=1
-    fi
-    if [[ $asked != asked ]]; then
-        say
-        info "A trusted certificate means no browser warning for the person opening the link. It needs TCP port 80 open for a moment, and yes accepts the Let's Encrypt subscriber agreement."
-
-        if (( renewing )); then
-            choose_one 'Renew the Let'"'"'s Encrypt certificate this server got earlier?' 'Yes, renew it' 'No, use a self-signed certificate (browser warning)' || return 1
-        else
-            choose_one 'Get a free Let'"'"'s Encrypt certificate?' 'Yes, get a certificate' 'No, use a self-signed certificate (browser warning)' || return 1
-        fi
-        (( CHOSEN == 1 )) || return 1
-    fi
+    if trusted_cert_renewing "$host" "$client"; then renewing=1; fi
     if [[ $need != 0 && $client == acme.sh ]]; then
         info "For an IP address it lasts six days, and a new one is requested when a link needs it. This server has no snap for certbot $CERTBOT_IP_MIN or newer, so acme.sh $ACME_VERSION gets it."
     elif [[ $need != 0 ]]; then
@@ -980,7 +993,7 @@ link_cert_renewal_line() {
         *) return 1 ;;
     esac
 }
-change_link_cert() {
+scr_change_link_cert() {
     # Two lines of state and four choices; everything else is one level down.
     local host renewal
     local -a labels=() actions=()
@@ -1003,7 +1016,7 @@ change_link_cert() {
     choose_one 'What do you want to do?' "${labels[@]}" || { cancelled; return 0; }
     case ${actions[CHOSEN - 1]} in
         keep) info 'The current certificate stays.' ;;
-        letsencrypt) change_link_cert_to "$host" letsencrypt ;;
+        letsencrypt) act_link_cert_set "$host" letsencrypt ;;
         another) choose_another_cert "$host" ;;
         details) show_link_cert_details "$host" ;;
         staging) test_staging_cert "$host" ;;
@@ -1016,47 +1029,10 @@ choose_another_cert() {
         'My own certificate files (fullchain and key)' \
         'A self-signed one (browser warning)' \
         'Back' || { cancelled; return 0; }
+    local cert key guess
     case $CHOSEN in
-        1) change_link_cert_to "$host" tool ;;
-        2) change_link_cert_to "$host" files ;;
-        3) change_link_cert_to "$host" self ;;
-        *) info 'The current certificate stays.' ;;
-    esac
-}
-change_link_cert_to() {
-    # change_link_cert_to <host> <choice>: the change, then the running service takes it. 0: changed and served, or
-    # nothing changed; 1: the change failed, or the service did not take it and the previous pair was put back.
-    local host=$1 before='' rc=0
-    with_link_lock link_pair_migrate || true
-    before=$(link_pair_current) || before=''
-    if [[ -n $before ]]; then link_pair_hold "$before" || { fail 'Could not keep the current certificate; nothing changed.'; return 1; }; fi
-    change_link_cert_choice "$host" "$2" || rc=$?
-    if [[ $(link_pair_current 2>/dev/null) != "$before" ]]; then put_link_cert_in_service "$before" || rc=1; fi
-    with_link_lock link_pair_settle || true
-    return "$rc"
-}
-change_link_cert_choice() {
-    local host=$1 cert key guess problem found end
-    case $2 in
-        letsencrypt)
-            # What it costs is said once it is chosen, not on the list.
-            if own_cert_renewable "$host"; then
-                info "$(cert_client "$host") renews this tool's certificate only when it is due, and tells Let's Encrypt which one it replaces."
-            else
-                info "This asks Let's Encrypt for a new certificate for $host: one of the 5 it gives a week for one address."
-            fi
-            get_trusted_cert "$host" asked || warn "The current certificate stays$([[ -s $LINK_CERT ]] && printf ', valid until %s' "$(cert_end_date "$LINK_CERT")")." ;;
-        tool)
-            info "Looking where certbot, panels such as 3x-ui, and acme.sh keep certificates for $host${S_ELL}"
-            if found=$(find_existing_cert "$host"); then
-                IFS=$'\t' read -r cert key end <<<"$found"
-                info "Found: $(safe_text "$cert"), valid until $end."
-                use_existing_cert "$cert" "$key"
-            else
-                info "No trusted certificate for $host was found there. Nothing changed."
-                explain_untrusted_certs "$host"
-            fi ;;
-        files)
+        1) act_link_cert_set "$host" tool ;;
+        2)
             info 'Two files: the certificate with its chain (fullchain), and its private key. They are copied, so the originals stay where they are.'
             prompt_valid 'Certificate file (Enter = cancel): ' valid_abs_path 'Enter a full path that starts with /.' || return 0
             cert=$REPLY
@@ -1069,12 +1045,55 @@ change_link_cert_choice() {
                 prompt_valid 'Key file (Enter = cancel): ' valid_abs_path 'Enter a full path that starts with /.' || return 0
                 key=$REPLY
             fi
+            act_link_cert_set "$host" files "$cert" "$key" ;;
+        3)
+            info 'A self-signed certificate needs nothing from outside, but the browser warns about every link, and the person has to choose to continue.'
+            confirm_choice 'Switch the links to a self-signed certificate?' 'No, keep the current one' 'Switch to self-signed' caution || { info 'The current certificate stays.'; return 0; }
+            act_link_cert_set "$host" self ;;
+        *) info 'The current certificate stays.' ;;
+    esac
+}
+act_link_cert_set() {
+    # act_link_cert_set <host> <letsencrypt|tool|files|self> [certificate file] [key file]: the certificate of the
+    # link page, then the running service takes it. Record: setting link_cert <choice>. 0: changed and served, or
+    # nothing changed; 1: the change failed, or the service did not take it and the previous pair was put back.
+    local host=$1 before='' rc=0
+    with_link_lock link_pair_migrate || true
+    before=$(link_pair_current) || before=''
+    if [[ -n $before ]]; then link_pair_hold "$before" || { fail 'Could not keep the current certificate; nothing changed.'; return 1; }; fi
+    link_cert_apply "$host" "$2" "${3:-}" "${4:-}" || rc=$?
+    if [[ $(link_pair_current 2>/dev/null) != "$before" ]]; then put_link_cert_in_service "$before" || rc=1; fi
+    with_link_lock link_pair_settle || true
+    if (( rc == 0 )); then record setting link_cert "$2"; fi
+    return "$rc"
+}
+link_cert_apply() {
+    # link_cert_apply <host> <letsencrypt|tool|files|self> [certificate file] [key file]: the change itself.
+    local host=$1 cert=${3:-} key=${4:-} problem found end
+    case $2 in
+        letsencrypt)
+            # What it costs is said once it is chosen, not on the list.
+            if own_cert_renewable "$host"; then
+                info "$(cert_client "$host") renews this tool's certificate only when it is due, and tells Let's Encrypt which one it replaces."
+            else
+                info "This asks Let's Encrypt for a new certificate for $host: one of the 5 it gives a week for one address."
+            fi
+            get_trusted_cert_now "$host" || warn "The current certificate stays$([[ -s $LINK_CERT ]] && printf ', valid until %s' "$(cert_end_date "$LINK_CERT")")." ;;
+        tool)
+            info "Looking where certbot, panels such as 3x-ui, and acme.sh keep certificates for $host${S_ELL}"
+            if found=$(find_existing_cert "$host"); then
+                IFS=$'\t' read -r cert key end <<<"$found"
+                info "Found: $(safe_text "$cert"), valid until $end."
+                use_existing_cert "$cert" "$key"
+            else
+                info "No trusted certificate for $host was found there. Nothing changed."
+                explain_untrusted_certs "$host"
+            fi ;;
+        files)
             problem=$(cert_problem "$cert" "$key" "$host")
             if [[ -n $problem ]]; then warn "$problem Nothing changed."; return 1; fi
             use_existing_cert "$cert" "$key" ;;
         self)
-            info 'A self-signed certificate needs nothing from outside, but the browser warns about every link, and the person has to choose to continue.'
-            confirm_choice 'Switch the links to a self-signed certificate?' 'No, keep the current one' 'Switch to self-signed' caution || { info 'The current certificate stays.'; return 0; }
             # A Let's Encrypt certificate this tool got stays in /etc/letsencrypt, so it can be taken back later.
             make_self_signed_cert "$host" && ok "Links use a self-signed certificate for $host, valid until $(cert_end_date "$LINK_CERT")." ;;
     esac

@@ -114,8 +114,8 @@ names_effect() {
     if [[ $DNS_SERVER == yes ]]; then printf 'Applied at once; only Unbound restarted.'; else printf 'It applies when DNS on this server is turned on (item 1).'; fi
 }
 valid_name_list_tokens() { local token; [[ -n $1 ]] || return 1; for token in $1; do [[ $token =~ ^[1-3]$ ]] || return 1; done; }
-set_name_lists() {
-    local lists=(abroad ads malware) i mark list new token added=() kept=()
+scr_set_name_lists() {
+    local lists=(abroad ads malware) i mark list new token kept=()
     info "Names Unbound answers \"no such name\" for, with every name under them. Clients reach none of these sites through this server, and they never see its address."
     say
     for i in 0 1 2; do
@@ -142,8 +142,15 @@ set_name_lists() {
     kv New "$(name_lists_label "$new")"
     say
     confirm_choice 'Apply this change?' 'No, keep them as they are' 'Apply' caution || { cancelled; return 0; }
-    kept=()
-    for list in $new; do
+    act_set_name_lists "$new"
+}
+act_set_name_lists() {
+    # act_set_name_lists <abroad, ads and malware, any of them, separated by spaces>: the lists of names Unbound
+    # blocks, each made first; one that cannot be made and was never there is left out. Record: setting name_lists
+    # <lists or none>. ACT_INVALID: another name; 1: nothing was changed.
+    local list new kept=()
+    for list in $1; do case $list in abroad|ads|malware) ;; *) warn 'Choose abroad, ads or malware.'; return "$ACT_INVALID" ;; esac; done
+    for list in $1; do
         if [[ " $NAME_LISTS " == *" $list "* && -s $(name_list_file "$list") ]]; then kept+=("$list"); continue; fi
         info "Downloading the list $(name_list_title "$list")${S_ELL}"
         if names_fetch "$list"; then
@@ -163,6 +170,7 @@ set_name_lists() {
     elif [[ -z $BLOCK_COUNTRIES ]]; then
         systemctl disable --now darban-geo.timer >/dev/null 2>&1 || true
     fi
+    record setting name_lists "${NAME_LISTS:-none}"
     audit "blocked names: lists $(name_lists_label "$NAME_LISTS")"
     ok "Saved: name lists $(name_lists_label "$NAME_LISTS"). $(names_effect)"
 }
@@ -172,7 +180,7 @@ valid_own_name_choice() {
 }
 set_own_names() {
     # set_own_names <block|allow>: the owner's own names of one kind: a name typed is added, a number removes one.
-    local kind=$1 current words i entry kept=() block=$NAMES_BLOCK allow=$NAMES_ALLOW
+    local kind=$1 current words i
     if [[ $kind == block ]]; then current=$NAMES_BLOCK; else current=$NAMES_ALLOW; fi
     read -ra words <<<"$current"
     if [[ $kind == block ]]; then
@@ -186,26 +194,44 @@ set_own_names() {
     prompt_valid "A name to add$( (( OWN_COUNT )) && printf ', or the number of one to remove') (Enter = cancel): " valid_own_name_choice \
         'Enter a name such as example.com, or a number from the list.' || return 0
     if [[ $REPLY =~ ^[0-9]{1,3}$ ]]; then
-        entry=${words[10#$REPLY - 1]}
-        for i in "${!words[@]}"; do (( i == 10#$REPLY - 1 )) || kept+=("${words[i]}"); done
-        current="${kept[*]}"
+        act_own_name "$kind" remove "${words[10#$REPLY - 1]}"
     else
-        entry=$(python3 -I "$GEO_PY" name "$REPLY") || return 1
-        if [[ " $current " == *" $entry "* ]]; then info "$entry is there already; nothing changed."; return 0; fi
-        if (( OWN_COUNT >= NAMES_OWN_MAX )); then fail "At most $NAMES_OWN_MAX names of each kind. Remove one first."; return 1; fi
-        current="${current:+$current }$entry"
+        act_own_name "$kind" add "$REPLY"
     fi
+}
+act_own_name() {
+    # act_own_name <block|allow> <add|remove> <name>: one of the owner's own names blocked or allowed, or no more,
+    # applied at once. Record: name <block|allow> <add|remove> <name>. ACT_INVALID: not a name; ACT_CONFLICT:
+    # NAMES_OWN_MAX of that kind already; ACT_NOT_FOUND: a name to remove that is not there.
+    local kind=$1 how=$2 entry current words word kept=() block=$NAMES_BLOCK allow=$NAMES_ALLOW
+    case $kind in block) current=$NAMES_BLOCK ;; allow) current=$NAMES_ALLOW ;; *) warn 'Choose block or allow.'; return "$ACT_INVALID" ;; esac
+    read -ra words <<<"$current"
+    case $how in
+        remove)
+            entry=$3
+            [[ " $current " == *" $entry "* ]] || { info "$entry is not there; nothing changed."; return "$ACT_NOT_FOUND"; }
+            for word in "${words[@]}"; do [[ $word == "$entry" ]] || kept+=("$word"); done
+            current="${kept[*]}" ;;
+        add)
+            entry=$(python3 -I "$GEO_PY" name "$3") || { warn 'Enter a name such as example.com.'; return "$ACT_INVALID"; }
+            if [[ " $current " == *" $entry "* ]]; then info "$entry is there already; nothing changed."; return 0; fi
+            if (( ${#words[@]} >= NAMES_OWN_MAX )); then fail "At most $NAMES_OWN_MAX names of each kind. Remove one first."; return "$ACT_CONFLICT"; fi
+            current="${current:+$current }$entry" ;;
+        *) warn 'Choose add or remove.'; return "$ACT_INVALID" ;;
+    esac
     if [[ $kind == block ]]; then block=$current; else allow=$current; fi
     names_commit "$NAME_LISTS" "$block" "$allow" || return 1
+    record name "$kind" "$how" "$entry"
     audit "blocked names: $kind list $current"
-    if [[ $REPLY =~ ^[0-9]{1,3}$ ]]; then ok "Removed: $entry. $(names_effect)"; return 0; fi
+    if [[ $how == remove ]]; then ok "Removed: $entry. $(names_effect)"; return 0; fi
     if [[ $kind == block ]]; then ok "Blocked: $entry. $(names_effect)"; else ok "Allowed: $entry. $(names_effect)"; fi
 }
-set_names_block() { set_own_names block; }
-set_names_allow() { set_own_names allow; }
-update_name_lists() {
-    # update_name_lists [daily]: a new copy of each list on. The daily job makes Iranian sites abroad again only
-    # once a week, since it asks the upstream DNS for every name of Iran.
+scr_set_names_block() { set_own_names block; }
+scr_set_names_allow() { set_own_names allow; }
+act_update_name_lists() {
+    # act_update_name_lists [daily]: a new copy of each list on. The daily job makes Iranian sites abroad again only
+    # once a week, since it asks the upstream DNS for every name of Iran. 1: a list was not updated, and its last
+    # copy stays in use.
     local list failed=0 date age summary=''
     if [[ -z $NAME_LISTS ]]; then info 'No name list is on. Item 6 turns them on.'; return 0; fi
     for list in $NAME_LISTS; do
@@ -229,8 +255,8 @@ update_name_lists() {
 geo_daily() {
     # What darban-geo.timer runs each day: the lists of countries, then the name lists.
     local rc=0
-    if [[ -n $BLOCK_COUNTRIES || -n $BLOCK_EXTRA || -z $NAME_LISTS ]]; then update_lists || rc=1; fi
-    if [[ -n $NAME_LISTS ]]; then update_name_lists daily || rc=1; fi
+    if [[ -n $BLOCK_COUNTRIES || -n $BLOCK_EXTRA || -z $NAME_LISTS ]]; then act_update_lists || rc=1; fi
+    if [[ -n $NAME_LISTS ]]; then act_update_name_lists daily || rc=1; fi
     return "$rc"
 }
 names_health() {

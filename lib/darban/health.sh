@@ -144,7 +144,7 @@ conntrack_health() {
         check ok "Connection tracking table: $count of $max entries ($pct%)"
     fi
 }
-health() {
+act_health() {
     local version state enabled dco port proto listeners='' e crl_err host resolved next last value issue exports pending rows mine
     if [[ -n $SERVER_PROBLEM ]]; then
         group 'Server'
@@ -305,15 +305,15 @@ health() {
     # The exit status tells a script or a monitor the same thing the checklist tells a person.
     (( HEALTH_BAD == 0 ))
 }
-health_view() {
+scr_health_view() {
     # Diagnostics in the menu: one line that says whether all is well, then only what needs attention, and the
     # whole checklist on request. A script and "darban status" get the whole checklist.
     local full rc=0 line
-    if (( ! UI_TTY )); then health; return; fi
-    full=$(mktemp) || { health; return; }
+    if (( ! UI_TTY )); then act_health; return; fi
+    full=$(mktemp) || { act_health; return; }
     darban_tmp_register "$full"
     HEALTH_BAD=0 HEALTH_WARN=0 HEALTH_OK=0 HEALTH_PROBLEMS=()
-    health >"$full" 2>&1 || rc=$?
+    act_health >"$full" 2>&1 || rc=$?
     if (( HEALTH_BAD == 0 && HEALTH_WARN == 0 )); then
         ok "All $HEALTH_OK checks passed."
     else
