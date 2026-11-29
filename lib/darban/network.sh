@@ -233,14 +233,13 @@ apply_listeners() {
     server_listeners "$CONF_TEMP" >/dev/null || { fail 'The prepared server.conf is not in a form this tool knows. Nothing was changed.'; return 1; }
     conf_apply "$description" "$CONF_TEMP"
 }
-set_protocol() {
+scr_set_protocol() {
     # Settings > 2: UDP only, TCP only, or both; or a port of one of them.
     local mode udp tcp share=0 rc
     conf_ready || return 1
     mode=$(server_mode) || return 1
     if port_share_leftovers; then
-        ca_lock || return 1
-        port_share_leftovers_clear
+        act_port_share_leftovers_clear
         say
     fi
     udp=$(listener_port udp) || udp=''
@@ -296,10 +295,26 @@ protocol_switch() {
     if [[ -n $had_share && -z $tcp ]]; then info "Sharing the TCP port with the link page ends with TCP: links go back to their own port (Settings $S_CRUMB 4)."; fi
     protocol_confirm "$old" "$new" "$udp" "$tcp" '' || return 0
     description="OpenVPN protocol $(protocol_label "$new"): $(listeners_text "$udp" "$tcp")"
+    if [[ -n $had_share && -z $tcp ]]; then
+        act_set_listeners "$description" "$udp" "$tcp" "$share" end-share
+    else
+        act_set_listeners "$description" "$udp" "$tcp" "$share"
+    fi
+}
+act_set_listeners() {
+    # act_set_listeners <description> <udp port or ''> <tcp port or ''> <port-share local port or ''> [end-share]:
+    # OpenVPN listens there, under the CA lock, with a restart and a rollback; with end-share, the link page stops
+    # sharing the TCP port it no longer has. Record: setting listeners <udp port or ->/<tcp port or ->.
     ca_lock || return 1
-    apply_listeners "$description" "$udp" "$tcp" "$share" || return 1
-    if [[ -n $had_share && -z $tcp ]]; then port_share_service_off; fi
+    apply_listeners "$1" "$2" "$3" "$4" || return 1
+    if [[ ${5:-} == end-share ]]; then port_share_service_off; fi
+    record setting listeners "${2:--}/${3:--}"
     protocol_done
+}
+act_port_share_leftovers_clear() {
+    # act_port_share_leftovers_clear: what a port-share turned off by hand left behind, under the CA lock.
+    ca_lock || return 1
+    port_share_leftovers_clear
 }
 protocol_port() {
     # protocol_port <mode> <udp port or ''> <tcp port or ''>: a new port for one of the listeners.
@@ -328,9 +343,7 @@ protocol_port() {
     fi
     if [[ -n $tcp ]]; then share=$(conf_port_share 2>/dev/null) || share=''; fi
     protocol_confirm "$mode" "$mode" "$udp" "$tcp" "$which" || return 0
-    ca_lock || return 1
-    apply_listeners "OpenVPN port: $(listeners_text "$udp" "$tcp")" "$udp" "$tcp" "$share" || return 1
-    protocol_done
+    act_set_listeners "OpenVPN port: $(listeners_text "$udp" "$tcp")" "$udp" "$tcp" "$share"
 }
 listeners_text() {
     # listeners_text <udp port or ''> <tcp port or ''>: as listeners_label says them.
@@ -428,8 +441,7 @@ new_conf_file() {
     CONF_TEMP=$(mktemp "$DARBAN_SERVER_DIR/.darban-serverconf.XXXXXXXX") || return 1
     darban_tmp_register "$CONF_TEMP"
 }
-set_routing() {
-    local dns item
+scr_set_routing() {
     conf_ready || return 1
     if conf_full_tunnel && [[ $DNS_SERVER == yes ]]; then
         info 'In a split tunnel clients keep their own DNS. Turn DNS on this server off first (Settings > 8 > 1).'
@@ -443,9 +455,7 @@ set_routing() {
         bullet 'clients keep their own internet path and DNS'
         say
         confirm_choice 'Switch to split tunnel?' 'No, keep the full tunnel' 'Switch to split tunnel' caution split || { cancelled; return 0; }
-        new_conf_file || return 1
-        awk '!($1=="push" && ($2=="\"redirect-gateway" || ($2=="\"dhcp-option" && $3=="DNS")))' "$DARBAN_SERVER_CONF" >"$CONF_TEMP"
-        conf_apply 'split tunnel' "$CONF_TEMP"
+        act_set_routing split
         return
     fi
     kv Current 'split tunnel: only traffic for the VPN network'
@@ -456,21 +466,38 @@ set_routing() {
     warn 'The server must do NAT for the VPN network, or clients lose their internet.'
     say
     confirm_choice 'Switch to full tunnel?' 'No, keep the split tunnel' 'Switch to full tunnel' caution full || { cancelled; return 0; }
-    dns=$(conf_dns)
-    new_conf_file || return 1
-    cat -- "$DARBAN_SERVER_CONF" >"$CONF_TEMP"
-    engine_push 'redirect-gateway def1 bypass-dhcp' >>"$CONF_TEMP"
-    if [[ -z $dns ]]; then
-        for item in $DEFAULT_CLIENT_DNS; do engine_push "dhcp-option DNS $item" >>"$CONF_TEMP"; done
-    fi
-    conf_apply 'full tunnel' "$CONF_TEMP"
+    act_set_routing full
 }
-set_dns() {
-    local item current DNS_LIST=''
+act_set_routing() {
+    # act_set_routing <full|split>: all client IPv4 traffic through the VPN, with DEFAULT_CLIENT_DNS unless a DNS is
+    # pushed already, or only the VPN network; server.conf changed with a restart and a rollback. Record: setting
+    # routing <full|split>. 2: the rollback did not finish.
+    local dns item
+    case $1 in
+        split)
+            new_conf_file || return 1
+            awk '!($1=="push" && ($2=="\"redirect-gateway" || ($2=="\"dhcp-option" && $3=="DNS")))' "$DARBAN_SERVER_CONF" >"$CONF_TEMP"
+            conf_apply 'split tunnel' "$CONF_TEMP"
+            record setting routing split ;;
+        full)
+            dns=$(conf_dns)
+            new_conf_file || return 1
+            cat -- "$DARBAN_SERVER_CONF" >"$CONF_TEMP"
+            engine_push 'redirect-gateway def1 bypass-dhcp' >>"$CONF_TEMP"
+            if [[ -z $dns ]]; then
+                for item in $DEFAULT_CLIENT_DNS; do engine_push "dhcp-option DNS $item" >>"$CONF_TEMP"; done
+            fi
+            conf_apply 'full tunnel' "$CONF_TEMP"
+            record setting routing full ;;
+        *) warn 'Choose full or split.'; return "$ACT_INVALID" ;;
+    esac
+}
+scr_set_dns() {
+    local current DNS_LIST=''
     if [[ $DNS_SERVER == yes ]]; then
         info 'DNS on this server is on (Settings > 8): clients ask this server, and what is set here is the DNS it asks.'
         say
-        set_dns_upstream
+        scr_set_dns_upstream
         return
     fi
     conf_ready || return 1
@@ -492,10 +519,19 @@ set_dns() {
     restart_notice
     say
     confirm_choice "Use $DNS_LIST for clients?" 'No, keep the current DNS' 'Apply and restart OpenVPN' caution "$DNS_LIST" || { cancelled; return 0; }
+    act_set_client_dns "$DNS_LIST"
+}
+act_set_client_dns() {
+    # act_set_client_dns <one or two IPv4 addresses>: the DNS servers pushed to clients, with a restart and a
+    # rollback. Record: setting client_dns <addresses>. ACT_INVALID: not one or two addresses; 2: the rollback did
+    # not finish.
+    local item
+    valid_dns "$1" || { warn 'Enter one or two IPv4 addresses, such as 1.1.1.1 9.9.9.9.'; return "$ACT_INVALID"; }
     new_conf_file || return 1
     awk '!($1=="push" && $2=="\"dhcp-option" && $3=="DNS")' "$DARBAN_SERVER_CONF" >"$CONF_TEMP"
-    for item in $DNS_LIST; do engine_push "dhcp-option DNS $item" >>"$CONF_TEMP"; done
-    conf_apply "DNS $DNS_LIST" "$CONF_TEMP"
+    for item in $1; do engine_push "dhcp-option DNS $item" >>"$CONF_TEMP"; done
+    conf_apply "DNS $1" "$CONF_TEMP"
+    record setting client_dns "$1"
 }
 valid_dns_choice() { valid_dns "$(preset_value "$1")"; }
 free_vpn_network() {
@@ -508,8 +544,8 @@ free_vpn_network() {
     done
     return 1
 }
-set_vpn_network() {
-    local current mask candidate clash nat=$CONFIG_DIR/nat.nft nat_saved rc=0
+scr_set_vpn_network() {
+    local current mask candidate clash nat=$CONFIG_DIR/nat.nft
     conf_ready || return 1
     read -r current mask < <(awk '$1=="server" {print $2, $3; exit}' "$DARBAN_SERVER_CONF") || true
     if ! valid_ipv4 "${current:-}" || [[ ${mask:-} != 255.255.255.0 ]]; then
@@ -536,6 +572,15 @@ set_vpn_network() {
     fi
     say
     confirm_choice "Move the VPN to $candidate/24?" 'No, keep the current network' 'Apply and restart OpenVPN' caution "$candidate" || { cancelled; return 0; }
+    act_set_vpn_network "$candidate" "$current"
+}
+act_set_vpn_network() {
+    # act_set_vpn_network <new network A.B.C.0> <current network A.B.C.0>: NAT and server.conf move to the new /24
+    # together, or not at all, and DNS on this server with them. Record: setting vpn_network <network>/24.
+    # ACT_INVALID: not a private /24; ACT_CONFLICT: it overlaps a route; 1: nothing was changed.
+    local candidate=$1 current=$2 clash nat=$CONFIG_DIR/nat.nft nat_saved rc=0
+    valid_subnet "$candidate" || { warn 'Enter a private network ending in .0, such as 10.9.0.0.'; return "$ACT_INVALID"; }
+    if clash=$(subnet_conflict "$candidate"); then warn "$candidate/24 overlaps the existing route $clash. Nothing changed."; return "$ACT_CONFLICT"; fi
     ca_lock || return 1
     # Everything is prepared before anything changes. Then NAT and server.conf change together, or not at all,
     # and Ctrl+C cannot stop it in between.
@@ -568,6 +613,7 @@ set_vpn_network() {
         return 1
     fi
     critical_end
+    record setting vpn_network "$candidate/24"
 }
 valid_ciphers() {
     # AEAD ciphers only: anything else would turn DCO off.
@@ -579,7 +625,7 @@ valid_ciphers() {
         case $item in AES-128-GCM|AES-256-GCM|CHACHA20-POLY1305) ;; *) return 1 ;; esac
     done
 }
-set_ciphers() {
+scr_set_ciphers() {
     local current
     conf_ready || return 1
     current=$(conf_value data-ciphers)
@@ -598,9 +644,16 @@ set_ciphers() {
     warn 'Clients whose .ovpn has no cipher in common with the new list cannot connect until shared again (menu 5).'
     say
     confirm_choice "Use $value?" 'No, keep the current ciphers' 'Apply and restart OpenVPN' caution "$value" || { cancelled; return 0; }
+    act_set_ciphers "$value"
+}
+act_set_ciphers() {
+    # act_set_ciphers <AEAD ciphers, separated by colons>: data-ciphers of server.conf, with a restart and a rollback.
+    # Record: setting data_ciphers <list>. ACT_INVALID: a cipher that would turn DCO off.
+    valid_ciphers "$1" || { warn 'Enter only AES-256-GCM, AES-128-GCM and CHACHA20-POLY1305, separated by colons.'; return "$ACT_INVALID"; }
     new_conf_file || return 1
-    conf_set_directive data-ciphers "$value" "$CONF_TEMP"
-    conf_apply "data ciphers $value" "$CONF_TEMP"
+    conf_set_directive data-ciphers "$1" "$CONF_TEMP"
+    conf_apply "data ciphers $1" "$CONF_TEMP"
+    record setting data_ciphers "$1"
 }
 valid_ciphers_choice() { valid_ciphers "$(preset_value "$1")"; }
 valid_keepalive() {
@@ -609,7 +662,7 @@ valid_keepalive() {
     [[ -z $extra && $interval =~ ^[0-9]{1,3}$ && $timeout =~ ^[0-9]{1,4}$ ]] || return 1
     (( 10#$interval >= 1 && 10#$timeout >= 2 * 10#$interval ))
 }
-set_keepalive() {
+scr_set_keepalive() {
     local value
     conf_ready || return 1
     kv Current "$(conf_value keepalive)"
@@ -622,13 +675,20 @@ set_keepalive() {
     restart_notice
     say
     confirm_choice "Use keepalive $value?" 'No, keep the current value' 'Apply and restart OpenVPN' caution "$value" || { cancelled; return 0; }
+    act_set_keepalive "$value"
+}
+act_set_keepalive() {
+    # act_set_keepalive <interval timeout>: keepalive of server.conf, with a restart and a rollback. Record: setting
+    # keepalive <interval timeout>. ACT_INVALID: not two numbers, the second at least twice the first.
+    valid_keepalive "$1" || { warn 'Enter two numbers such as 10 60; the second at least twice the first.'; return "$ACT_INVALID"; }
     new_conf_file || return 1
-    conf_set_directive keepalive "$value" "$CONF_TEMP"
-    conf_apply "keepalive $value" "$CONF_TEMP"
+    conf_set_directive keepalive "$1" "$CONF_TEMP"
+    conf_apply "keepalive $1" "$CONF_TEMP"
+    record setting keepalive "$1"
 }
 valid_keepalive_choice() { valid_keepalive "$(preset_value "$1")"; }
 valid_verb() { [[ $1 =~ ^[0-9]$ ]] && (( $1 <= 6 )); }
-set_verb() {
+scr_set_verb() {
     local value
     conf_ready || return 1
     kv Current "$(conf_value verb)"
@@ -640,9 +700,15 @@ set_verb() {
     restart_notice
     say
     confirm_choice "Use log detail $value?" 'No, keep the current value' 'Apply and restart OpenVPN' caution "$value" || { cancelled; return 0; }
+    act_set_verb "$value"
+}
+act_set_verb() {
+    # act_set_verb <0 to 6>: verb of server.conf, with a restart and a rollback. Record: setting verb <n>.
+    valid_verb "$1" || { warn 'Enter a number from 0 to 6.'; return "$ACT_INVALID"; }
     new_conf_file || return 1
-    conf_set_directive verb "$value" "$CONF_TEMP"
-    conf_apply "log detail $value" "$CONF_TEMP"
+    conf_set_directive verb "$1" "$CONF_TEMP"
+    conf_apply "log detail $1" "$CONF_TEMP"
+    record setting verb "$1"
 }
 mss_label() { if [[ -z $TCP_MSS ]]; then printf '%s, the default' "$DARBAN_MSS_DEFAULT"; else printf '%s' "$TCP_MSS"; fi; }
 valid_mss_answer() { [[ $1 == 0 ]] || darban_valid_mss "$1"; }
@@ -683,7 +749,7 @@ mss_apply() {
     fi
     critical_end
 }
-set_tcp_mss() {
+scr_set_tcp_mss() {
     local value
     kv Current "$(mss_label)"
     info "The largest piece of data in one TCP packet through the VPN, so the packet fits the tunnel and is never split: many mobile and home networks drop split packets, and then websites do not open while apps still work. $DARBAN_MSS_DEFAULT suits most networks. Lower it, for example to 1280 or 1200, only when websites still do not open on some network. No restart is needed."
@@ -694,8 +760,15 @@ set_tcp_mss() {
     if [[ $REPLY != 0 ]]; then value=$((10#$REPLY)); fi
     if [[ $value == "$DARBAN_MSS_DEFAULT" ]]; then value=''; fi
     if [[ $value == "$TCP_MSS" ]]; then info 'Same as the current TCP MSS; nothing changed.'; return 0; fi
+    act_set_tcp_mss "$value"
+}
+act_set_tcp_mss() {
+    # act_set_tcp_mss <MSS, or empty for the default>: the TCP MSS of the NAT rules, at once, under the CA lock.
+    # Record: setting tcp_mss <value or default>. ACT_INVALID: out of range; 1: nothing was changed.
+    if [[ -n $1 ]] && ! darban_valid_mss "$1"; then warn "Enter a whole number from $DARBAN_MSS_MIN to $DARBAN_MSS_MAX."; return "$ACT_INVALID"; fi
     ca_lock || return 1
-    mss_apply "$value" || return 1
-    audit "TCP MSS changed: ${value:-default $DARBAN_MSS_DEFAULT}"
+    mss_apply "$1" || return 1
+    record setting tcp_mss "${1:-default}"
+    audit "TCP MSS changed: ${1:-default $DARBAN_MSS_DEFAULT}"
     saved "TCP MSS $(mss_label)" 'at once, to new TCP connections'
 }

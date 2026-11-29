@@ -56,8 +56,8 @@ recovery_menu() {
         redraw=1
         ask 'Choose [0-4]: ' || program_exit
         case $REPLY in
-            1) menu_action 'Diagnostics' health ;;
-            2) menu_action 'Check for updates' update_tool ;;
+            1) menu_action 'Diagnostics' act_health ;;
+            2) menu_action 'Check for updates' scr_update_tool ;;
             3) menu_action 'Uninstall this tool' uninstall_tool ;;
             4) menu_action 'Remove everything' remove_everything ;;
             0) program_exit ;;
@@ -114,7 +114,7 @@ first_run() {
     title_bar
     info 'Welcome! The server address is not set yet; client profiles need it.'
     if confirm_choice 'Set the server address now?' 'Not now' 'Set it now' normal '' 2; then
-        menu_action 'Change server address' set_domain
+        menu_action 'Change server address' scr_set_domain
     fi
 }
 main_menu() {

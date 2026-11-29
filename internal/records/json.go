@@ -36,6 +36,20 @@ var Kinds = map[string][]string{
 	"file": {"name", "path", "expires?", "read?"},
 	// act_sessions: the clients connected now.
 	"session": {"name", "address?", "since?", "epoch?", "received?", "sent?", "transport?"},
+	// The actions of Settings, Advanced, Blocked destinations and DNS on this server: a setting and its new value.
+	"setting":   {"name", "value"},
+	"blocked":   {"address"},
+	"unblocked": {"address"},
+	"name":      {"list", "change", "name"},
+	// Maintenance, backup, restore and update.
+	"restarted":        {"what"},
+	"repair":           {"what"},
+	"target":           {"name"},
+	"installed":        {"package"},
+	"backup":           {"archive"},
+	"restored":         {"created"},
+	"updated":          {"version"},
+	"restored_version": {"version"},
 }
 
 // MaxInput is the most JSON reads.

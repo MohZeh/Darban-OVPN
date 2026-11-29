@@ -256,11 +256,7 @@ set_port_share() {
         restart_notice
         say
         confirm_choice "Stop sharing TCP $tcp with the link page?" 'No, keep sharing' 'Stop sharing' caution || { cancelled; return 0; }
-        ca_lock || return 1
-        apply_listeners 'port sharing off' "$udp" "$tcp" '' || return 1
-        port_share_service_off
-        audit 'port-share turned off'
-        ok "TCP $tcp is OpenVPN's alone again."
+        act_port_share_off "$udp" "$tcp"
         return 0
     fi
     kv Current off
@@ -276,6 +272,24 @@ set_port_share() {
     bullet "the link page listens on 127.0.0.1:$local_port, which only OpenVPN reaches"
     say
     confirm_choice "Share TCP $tcp with the link page?" 'No, keep it off' 'Share the port' caution || { cancelled; return 0; }
+    act_port_share_on "$udp" "$tcp" "$local_port" "$host"
+}
+act_port_share_off() {
+    # act_port_share_off <udp port or ''> <tcp port>: TCP is OpenVPN's alone again, with a restart and a rollback,
+    # and the link page has its own port. Record: setting port_share off.
+    local udp=$1 tcp=$2
+    ca_lock || return 1
+    apply_listeners 'port sharing off' "$udp" "$tcp" '' || return 1
+    port_share_service_off
+    record setting port_share off
+    audit 'port-share turned off'
+    ok "TCP $tcp is OpenVPN's alone again."
+}
+act_port_share_on() {
+    # act_port_share_on <udp port or ''> <tcp port> <local port of the link page> <server address>: a connection to
+    # the TCP port that is not OpenVPN goes to the link page. Record: setting port_share <tcp port>. 1: OpenVPN
+    # does not share it, or shares it but the link page did not start.
+    local udp=$1 tcp=$2 local_port=$3 host=$4
     ca_lock || return 1
     port_share_dir_ready || { fail "Could not make $PORT_SHARE_DIR for OpenVPN. Nothing was changed."; rm -f -- "$PORT_SHARE_TMPFILES"; return 1; }
     if ! apply_listeners 'port sharing on' "$udp" "$tcp" "$local_port"; then
@@ -287,6 +301,7 @@ set_port_share() {
         audit 'port-share turned on; the link service did not start'
         return 1
     fi
+    record setting port_share "$tcp"
     audit "port-share turned on: TCP $tcp, link page on 127.0.0.1:$local_port"
     ok "TCP $tcp now answers HTTPS with the link page, and new links use it."
 }

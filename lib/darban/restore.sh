@@ -324,7 +324,7 @@ restore_cleanup() {
     RESTORE_KEPT=$dest
 }
 restore_done_message() {
-    # The end of a restore, the same from restore_from and from resume.
+    # The end of a restore, the same from scr_restore_from and from resume.
     local until extras
     until=$(date -u -d "@$(( $(cat "$RESTORE_KEPT/.restored" 2>/dev/null || date -u +%s) + PRE_RESTORE_KEEP_DAYS * 86400 ))" +%Y-%m-%d 2>/dev/null) || until=''
     info "What this replaced is kept in $RESTORE_KEPT until ${until:-$PRE_RESTORE_KEEP_DAYS days from now}, then deleted."
@@ -347,7 +347,7 @@ restore_unit_as_before() {
     if [[ $enabled == yes ]] && [[ $(systemctl is-enabled "$DARBAN_UNIT" 2>/dev/null) != enabled ]]; then return 1; fi
     if [[ $enabled == yes || $active == yes ]] && ! systemctl is-active --quiet "$DARBAN_UNIT" 2>/dev/null; then return 1; fi
 }
-restore_rollback() {
+act_restore_rollback() {
     # darban restore --rollback: before the commit, the folders as they were, every other change undone, and OpenVPN
     # as it was; "undone" only once each of them is checked. What could not be undone keeps the journal, in the state
     # "undoing", so nothing finishes the restore forward any more and the next rollback goes on. After the commit,
@@ -432,7 +432,7 @@ restore_rollback() {
     audit 'CA restore rolled back'
     ok 'The restore was undone: the CA, the clients, the server files, the settings and OpenVPN are as they were before it.'
 }
-restore_resume() {
+act_restore_resume() {
     # darban restore --resume, and every run of this tool or of the installer while a restore is unfinished: it is
     # finished forward. Before the commit the swaps go on; after it, only the cleanup is left. Everything is decided
     # from the journal read under the lock.
@@ -477,7 +477,7 @@ restore_resume() {
     ok 'The restore is finished.'
     restore_done_message
 }
-restore_acknowledge() {
+act_restore_acknowledge() {
     [[ -f $RESTORE_WARN ]] || { info 'There is nothing to acknowledge.'; return 0; }
     rm -f -- "$RESTORE_WARN"
     audit 'restore acknowledged: revocations and certificates issued after the backup were checked by the owner'
@@ -523,7 +523,11 @@ pre_restore_health() {
         fi
     done
 }
-restore_from() {
+restore_refuse() {
+    # restore_refuse <why>: a restore stops before anything changed; its staging folder, $stage of the caller, goes.
+    rm -rf -- "$stage"; fail "Not restored: $1"; info 'Nothing on this server was changed.'; return 1
+}
+scr_restore_from() {
     # darban restore <tar> --ca-fingerprint <sha256> | --ca-from <profile.ovpn>
     local file='' want='' from='' stage id facts got created host version valid revoked crl_state='' unverified=no
     local now next line tree history restored_host mine
@@ -560,7 +564,6 @@ restore_from() {
     install -d -m 700 "${DARBAN_RESTORE_JOURNAL%/*}" || return 1
     stage=$(mktemp -d "${DARBAN_RESTORE_JOURNAL%/*}/.restore-stage.XXXXXXXX") || return 1
     mkdir -m 700 "$stage/files" || return 1
-    restore_refuse() { rm -rf -- "$stage"; fail "Not restored: $1"; info 'Nothing on this server was changed.'; return 1; }
     facts=$(python3 -I "$BACKUP_PY" check --archive "$file" --stage "$stage/files" 2>&1) || { restore_refuse "${facts##*REFUSED: }"; return 1; }
     got=$(sed -n 's/^ca_fingerprint=//p' <<<"$facts")
     created=$(sed -n 's/^created=//p' <<<"$facts"); host=$(sed -n 's/^host=//p' <<<"$facts"); version=$(sed -n 's/^version=//p' <<<"$facts")
@@ -641,6 +644,14 @@ restore_from() {
     elif ! confirm_choice "Restore the backup of ${created:-unknown time}?" 'No, keep this server as it is' 'Restore it' caution restore; then
         rm -rf -- "$stage"; cancelled; return 0
     fi
+    act_restore_apply "$stage" "${created:-}" "$unverified" "$history"
+}
+act_restore_apply() {
+    # act_restore_apply <staging folder> <when the backup was made> <unverified yes|no> <what this server knew of
+    # its CA when asked>: the staged and checked backup becomes this server's CA, clients and server files, under the
+    # CA lock and a journal that a stop half way is finished or undone from. Record: restored <when>. 1: nothing on
+    # this server was changed, or what changed was undone, or the cleanup is unfinished (restore --resume).
+    local stage=$1 created=$2 unverified=$3 history=$4 files=$1/files id tree
     # The lock refuses while a journal is there: another restore may have started while the question was open.
     ca_lock || { rm -rf -- "$stage"; info 'Nothing on this server was changed.'; return 1; }
     DARBAN_RESTORE_OWNER=1
@@ -669,7 +680,7 @@ restore_from() {
     if ! restore_openvpn_off; then
         critical_end
         urgent "Not restored: $RESTORE_WHY. No folder was moved."
-        restore_rollback || true
+        act_restore_rollback || true
         return 1
     fi
     journal_write state=swapping || { critical_end; return 1; }
@@ -679,7 +690,7 @@ restore_from() {
     if ! restore_commit; then
         urgent "The restore did not finish: $RESTORE_WHY. Undoing it:"
         critical_end
-        restore_rollback || true
+        act_restore_rollback || true
         return 1
     fi
     if ! restore_cleanup; then
@@ -690,18 +701,19 @@ restore_from() {
     fi
     critical_end
     ca_unlock
+    record restored "${created:-unknown}"
     ok "Restored the backup of ${created:-unknown time}. OpenVPN runs with the restored CA."
     local rc=0
     restore_done_message || rc=1
     if [[ $unverified == yes ]]; then warn 'Revoke, and issue again, any client you are not sure of, then: sudo darban restore --acknowledge'; fi
     return "$rc"
 }
-restore_command() {
+scr_restore() {
     # darban restore ...: the one command of a restore; it has no menu item, since it needs the opened backup.
     case ${1:-} in
-        --resume) restore_resume ;;
-        --rollback) restore_rollback ;;
-        --acknowledge) restore_acknowledge ;;
-        *) restore_from "$@" ;;
+        --resume) act_restore_resume ;;
+        --rollback) act_restore_rollback ;;
+        --acknowledge) act_restore_acknowledge ;;
+        *) scr_restore_from "$@" ;;
     esac
 }
