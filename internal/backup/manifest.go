@@ -1,0 +1,179 @@
+package backup
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"regexp"
+
+	"github.com/MohZeh/Darban-OVPN/internal/strictjson"
+)
+
+// Clients are the counts of the CA database when the backup was made.
+type Clients struct {
+	Revoked int `json:"revoked"`
+	Valid   int `json:"valid"`
+}
+
+// Member is what the inner manifest records of one member.
+type Member struct {
+	SHA256 string `json:"sha256"`
+	Size   int64  `json:"size"`
+}
+
+// Stores are the versions of the stores a backup holds besides the CA, the server files and the settings. 0, or no
+// key, is a store the backup does not hold; this version knows no other value, and refuses a backup with one, since
+// it would not restore what that backup holds.
+//
+//   - identity: the identity directory. G19a adds its file to the closed list and writes its version here.
+//   - credit: the credit ledger. G23 does the same for it.
+type Stores struct {
+	Credit   int `json:"credit"`
+	Identity int `json:"identity"`
+}
+
+// Inner is manifest.json, the first member of an archive. The fields are those of v1.0's lib/backup.py, which every
+// backup has, and, from v1.1, server_id, sequence and stores, which a backup of v1.0 lacks.
+type Inner struct {
+	// CAFingerprint is the SHA-256 of the DER of the first certificate of pki/ca.crt, as lowercase hex.
+	CAFingerprint string  `json:"ca_fingerprint"`
+	Clients       Clients `json:"clients"`
+	// Content is the SHA-256 of the lines "<member> <sha256>\n" of every member, sorted: equal when nothing changed.
+	Content string            `json:"content"`
+	Created string            `json:"created"`
+	Host    string            `json:"host"`
+	Members map[string]Member `json:"members"`
+	Schema  int               `json:"schema"`
+	// Sequence is one more than the highest of the backups beside it when it was made: their order, whatever the
+	// clock said (F-M09).
+	Sequence uint64 `json:"sequence,omitempty"`
+	// ServerID is the ID of the server that made it, 32 hexadecimal digits, made once (see ServerID).
+	ServerID string  `json:"server_id,omitempty"`
+	Stores   *Stores `json:"stores,omitempty"`
+	Tool     string  `json:"tool"`
+	Version  string  `json:"version"`
+}
+
+// OuterManifest is the manifest beside an encrypted archive, readable without the key: the inner manifest without its
+// members, with their paths, and the name, checksum and lock of the archive.
+type OuterManifest struct {
+	Archive       string   `json:"archive"`
+	ArchiveSHA256 string   `json:"archive_sha256"`
+	CAFingerprint string   `json:"ca_fingerprint"`
+	Clients       Clients  `json:"clients"`
+	Content       string   `json:"content"`
+	Created       string   `json:"created"`
+	Encryption    string   `json:"encryption"`
+	Host          string   `json:"host"`
+	Paths         []string `json:"paths"`
+	Schema        int      `json:"schema"`
+	Sequence      uint64   `json:"sequence,omitempty"`
+	ServerID      string   `json:"server_id,omitempty"`
+	Stores        *Stores  `json:"stores,omitempty"`
+	Tool          string   `json:"tool"`
+	Version       string   `json:"version"`
+}
+
+var (
+	hexDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	serverID  = regexp.MustCompile(`^[0-9a-f]{32}$`)
+)
+
+// Validate is called by strictjson on the manifest it decoded, so what was checked is what is used.
+func (m *Inner) Validate() error {
+	if m.Schema != Schema || m.Members == nil {
+		return refuse("manifest.json has a schema this version does not know")
+	}
+	if m.ServerID != "" && !serverID.MatchString(m.ServerID) {
+		return refuse("manifest.json has a server ID that is not 32 hexadecimal digits")
+	}
+	if m.CAFingerprint != "" && !hexDigest.MatchString(m.CAFingerprint) {
+		return refuse("manifest.json has a CA fingerprint that is not a SHA-256")
+	}
+	if err := m.Stores.check(); err != nil {
+		return err
+	}
+	for member, listed := range m.Members {
+		if !hexDigest.MatchString(listed.SHA256) || listed.Size < 0 {
+			return refuse("manifest.json has no valid checksum for %s", safe(member))
+		}
+	}
+	return nil
+}
+
+func (s *Stores) check() error {
+	if s == nil {
+		return nil
+	}
+	if s.Identity != 0 {
+		return refuse("the backup holds an identity directory of version %d, which this version cannot restore", s.Identity)
+	}
+	if s.Credit != 0 {
+		return refuse("the backup holds a credit ledger of version %d, which this version cannot restore", s.Credit)
+	}
+	return nil
+}
+
+// readOuter is the outer manifest in a file, decoded strictly.
+func readOuter(path string) (*OuterManifest, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var m OuterManifest
+	if err := strictjson.Read(f, &m); err != nil {
+		return nil, err
+	}
+	if m.Schema != Schema {
+		return nil, fmt.Errorf("%s has a schema this version does not know", path)
+	}
+	return &m, nil
+}
+
+// encode is a manifest as lib/backup.py wrote one: indented by one space, the keys in order, and a final newline
+// only when asked.
+func encode(v any, newline bool) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", " ")
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	data := buf.Bytes()
+	if !newline {
+		data = bytes.TrimSuffix(data, []byte("\n"))
+	}
+	return data, nil
+}
+
+func sha256Hex(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func sha256File(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// safe is a name from an archive as it may be said: quoted, with anything that is not printable escaped.
+func safe(s string) string {
+	if len(s) > 200 {
+		s = s[:200] + "..."
+	}
+	return fmt.Sprintf("'%s'", bytes.Trim([]byte(fmt.Sprintf("%q", s)), `"`))
+}

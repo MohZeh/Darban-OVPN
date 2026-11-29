@@ -100,7 +100,6 @@ darban_core_place "$CORE_NEW" "$LIB/darban-core"
 DARBAN_CORE=$LIB/darban-core
 darban_place_file 600 lib/common.sh "$LIB/common.sh" sourced "$GEN"
 darban_place_file 600 lib/ui.sh "$LIB/ui.sh" sourced "$GEN"
-darban_place_file 600 lib/backup.py "$LIB/backup.py"
 darban_place_file 700 setup/get.sh "$LIB/get.sh"
 darban_place_file 700 setup/uninstall.sh "$LIB/uninstall.sh"
 darban_place_file 700 setup/remove-server.sh "$LIB/remove-server.sh"
@@ -113,9 +112,9 @@ for module in lib/darban/*.sh lib/darban/screens/*.sh; do
 done
 darban_place_file 700 bin/darban-crl-maintain /usr/local/sbin/darban-crl-maintain entry "$GEN"
 darban_place_file 700 bin/darban /usr/local/sbin/darban entry "$GEN"
-# The lists of blocked destinations are made by darban-core now, and so is the link service: the scripts that did
-# that in an older version go.
-rm -f -- "$LIB/geolist.py" "$LIB/linkd.py"
+# The lists of blocked destinations are made by darban-core now, and so are the link service and the backups of the
+# CA: the scripts that did that in an older version go.
+rm -f -- "$LIB/geolist.py" "$LIB/linkd.py" "$LIB/backup.py"
 install -o root -g root -m 644 systemd/darban-crl.service /etc/systemd/system/darban-crl.service
 install -o root -g root -m 644 systemd/darban-crl.timer /etc/systemd/system/darban-crl.timer
 install -o root -g root -m 644 systemd/darban-links.service /etc/systemd/system/darban-links.service
