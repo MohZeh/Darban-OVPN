@@ -409,6 +409,61 @@ dns_server_health() {
     fi
     names_health
 }
+dns_restore_path() {
+    case $1 in conf) printf '%s' "$UNBOUND_CONF" ;; rpz) printf '%s' "$UNBOUND_RPZ" ;; redirect) printf '%s' "$DARBAN_DNS_REDIRECT" ;; dropin) printf '%s' "$UNBOUND_DROPIN" ;; esac
+}
+dns_restore_take() {
+    # dns_restore_take <folder>: Unbound's file, its drop-in, the zone of blocked names and the flag that sends
+    # clients' DNS here, as they are before a restore builds them from the backup, for dns_restore_back. A copy that
+    # cannot be made fails the whole step: an empty copy would delete the file at a rollback.
+    local item file
+    for item in conf rpz redirect dropin; do
+        file=$(dns_restore_path "$item")
+        rm -f -- "$1/dns.$item"
+        if [[ -f $file ]]; then cp -a -- "$file" "$1/dns.$item" && cmp -s -- "$file" "$1/dns.$item" || return 1; fi
+    done
+    sync -- "$1" 2>/dev/null || sync
+}
+dns_unit_state() {
+    # dns_unit_state <unit>: "active enabled", each yes or no, as the rollback of a restore puts them back.
+    printf '%s %s' "$(systemctl is-active --quiet "$1" 2>/dev/null && printf yes || printf no)" \
+        "$([[ $(systemctl is-enabled "$1" 2>/dev/null) == enabled ]] && printf yes || printf no)"
+}
+dns_restore_back() {
+    # dns_restore_back <folder> <Unbound "active enabled"> <unbound-resolvconf "active enabled">: what
+    # dns_restore_take kept, each file through a temp file beside it, synced, then renamed; a file that was not
+    # there is taken away. Then Unbound as it ran. True only when every file is as it was.
+    local item file temp failed=0
+    for item in conf rpz redirect dropin; do
+        file=$(dns_restore_path "$item")
+        if [[ -f $1/dns.$item ]]; then
+            temp=''
+            if install -d -m 755 "${file%/*}" && temp=$(mktemp "${file%/*}/.darban-back.XXXXXXXX") \
+                && cp -a -- "$1/dns.$item" "$temp" && { sync -- "$temp" 2>/dev/null || sync; } && mv -f -- "$temp" "$file"; then
+                sync -- "${file%/*}" 2>/dev/null || true
+            else
+                [[ -z $temp ]] || rm -f -- "$temp"
+            fi
+            cmp -s -- "$1/dns.$item" "$file" || failed=1
+        else
+            rm -f -- "$file"
+            [[ ! -e $file ]] || failed=1
+        fi
+    done
+    if unbound_installed; then
+        systemctl daemon-reload >/dev/null 2>&1 || true
+        if [[ ${2#* } == yes ]]; then systemctl enable unbound.service >/dev/null 2>&1 || true; else systemctl disable unbound.service >/dev/null 2>&1 || true; fi
+        if [[ ${2% *} != yes ]]; then
+            systemctl stop unbound.service >/dev/null 2>&1 || true
+        elif ! systemctl restart unbound.service >/dev/null 2>&1; then
+            warn 'Unbound did not start again with its previous file; see: journalctl -u unbound'
+        fi
+        # unbound_apply turns Ubuntu's unbound-resolvconf off; it comes back only when it was on.
+        if [[ ${3#* } == yes ]]; then systemctl enable unbound-resolvconf.service >/dev/null 2>&1 || true; fi
+        if [[ ${3% *} == yes ]]; then systemctl start unbound-resolvconf.service >/dev/null 2>&1 || true; fi
+    fi
+    (( ! failed ))
+}
 dns_restore_check() {
     # After a restore: a server.conf that tells clients to ask a DNS on this server, which this server does not run,
     # would leave them without names. They are told to ask the upstream DNS instead, and the setting turns off.
@@ -434,7 +489,8 @@ dns_restore_check() {
     upstream=${upstream:-$DEFAULT_CLIENT_DNS}
     awk '!($1=="push" && $2=="\"dhcp-option" && $3=="DNS")' "$DARBAN_SERVER_CONF" >"$DARBAN_SERVER_CONF.dns" || return 1
     for gateway in $upstream; do engine_push "dhcp-option DNS $gateway" >>"$DARBAN_SERVER_CONF.dns" || return 1; done
-    chmod 644 "$DARBAN_SERVER_CONF.dns" && mv -f -- "$DARBAN_SERVER_CONF.dns" "$DARBAN_SERVER_CONF" || return 1
+    chmod 644 "$DARBAN_SERVER_CONF.dns" && { sync -- "$DARBAN_SERVER_CONF.dns" 2>/dev/null || sync; } \
+        && mv -f -- "$DARBAN_SERVER_CONF.dns" "$DARBAN_SERVER_CONF" || { rm -f -- "$DARBAN_SERVER_CONF.dns"; return 1; }
     sed -i '/^DNS_SERVER=/d' "$CONFIG_FILE" 2>/dev/null || true
     rm -f -- "$DARBAN_DNS_REDIRECT"
     warn "DNS on this server was on in the backup, but this server does not run it: clients ask $upstream instead. Turn it on again in Settings > DNS on this server."

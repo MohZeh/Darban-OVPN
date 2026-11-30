@@ -2,7 +2,7 @@ package backup
 
 import (
 	"archive/tar"
-	"bytes"
+	"bufio"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -14,8 +14,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-
-	"github.com/MohZeh/Darban-OVPN/internal/strictjson"
 )
 
 // PackOptions are the folders a backup is made of, and where it goes.
@@ -34,22 +32,30 @@ type source struct {
 }
 
 // collect is the files of this server the closed list allows, sorted by their name in the archive. Each is read
-// once, so its checksum is that of the bytes the archive holds.
+// once, so its checksum is that of the bytes the archive holds. A file that is not there is not in the backup; one
+// that cannot be looked at or read fails it, so a backup never leaves out a client because a disk erred.
 func collect(o PackOptions) ([]source, error) {
 	var found []source
 	seen := map[string]bool{}
 	add := func(member, path string) error {
-		if _, ok := memberKind(member); !ok || seen[member] {
+		k, ok := memberKind(member)
+		if !ok || seen[member] {
 			return nil
 		}
 		info, err := os.Lstat(path)
-		if err != nil || !info.Mode().IsRegular() {
+		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
-		if info.Size() > MaxFile {
-			return refuse("%s is larger than %d bytes", member, MaxFile)
+		if err != nil {
+			return refuse("%s cannot be read: %v", path, err)
 		}
-		data, err := readSmall(path)
+		if !info.Mode().IsRegular() {
+			return nil
+		}
+		if most := maxSize(k); info.Size() > most {
+			return refuse("%s is larger than %d bytes", member, most)
+		}
+		data, err := readSmall(path, maxSize(k))
 		if err != nil {
 			return err
 		}
@@ -57,9 +63,16 @@ func collect(o PackOptions) ([]source, error) {
 		found = append(found, source{member, data, info})
 		return nil
 	}
+	var err error
 	list := func(dir string) []string {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
+		entries, readErr := os.ReadDir(dir)
+		if errors.Is(readErr, fs.ErrNotExist) {
+			return nil
+		}
+		if readErr != nil {
+			if err == nil {
+				err = refuse("%s cannot be read: %v", dir, readErr)
+			}
 			return nil
 		}
 		names := make([]string, 0, len(entries))
@@ -69,7 +82,6 @@ func collect(o PackOptions) ([]source, error) {
 		sort.Strings(names)
 		return names
 	}
-	var err error
 	try := func(member, path string) {
 		if err == nil {
 			err = add(member, path)
@@ -102,19 +114,19 @@ func collect(o PackOptions) ([]source, error) {
 	return found, nil
 }
 
-// readSmall reads a file of at most MaxFile bytes.
-func readSmall(path string) ([]byte, error) {
+// readSmall reads a file of at most most bytes.
+func readSmall(path string, most int64) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return nil, refuse("%s cannot be read: %v", path, err)
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, MaxFile+1))
+	data, err := io.ReadAll(io.LimitReader(f, most+1))
 	if err != nil {
-		return nil, err
+		return nil, refuse("%s cannot be read: %v", path, err)
 	}
-	if len(data) > MaxFile {
-		return nil, refuse("%s is larger than %d bytes", path, MaxFile)
+	if int64(len(data)) > most {
+		return nil, refuse("%s is larger than %d bytes", path, most)
 	}
 	return data, nil
 }
@@ -133,14 +145,68 @@ func contentHash(members map[string]Member) string {
 	return sha256Hex([]byte(b.String()))
 }
 
-// Pack writes the archive and its inner manifest, and prints the facts the manager reads.
+// Pack writes the archive and its inner manifest, and prints the facts the manager reads. Before it says the backup
+// was made, it checks the archive it wrote as Check would before a restore (inspect): a backup that would not
+// restore is removed and refused, so the manager neither moves "latest" to it nor prunes an older one for it.
 func Pack(o PackOptions, stdout io.Writer) error {
 	if o.now == nil {
 		o.now = time.Now
 	}
-	sources, err := collect(o)
+	if err := removeStale(o.Backups, filepath.Dir(o.Out)); err != nil {
+		return err
+	}
+	inner, data, err := writeBackup(o)
 	if err != nil {
 		return err
+	}
+	if _, err := inspect(o.Out); err != nil {
+		os.Remove(o.Out)
+		return refuse("the backup just made would not restore, so it was not kept: %v", err)
+	}
+	if err := writeNew(o.Inner, data); err != nil {
+		os.Remove(o.Out)
+		return err
+	}
+	fmt.Fprintf(stdout, "content=%s\ncreated=%s\nca_fingerprint=%s\nvalid=%d\nrevoked=%d\nserver_id=%s\nsequence=%d\n",
+		inner.Content, inner.Created, inner.CAFingerprint, inner.Clients.Valid, inner.Clients.Revoked, inner.ServerID,
+		inner.Sequence)
+	return nil
+}
+
+// removeStale removes the folders of backups that never finished, ".new." and 8 characters (lib/darban/backup.sh),
+// from the folder of the backups: a stop or a power cut leaves one, with the CA's key in it. Backups are made under
+// the CA lock, one at a time, so the only one under way is current, the folder the new archive goes into.
+func removeStale(backups, current string) error {
+	entries, err := os.ReadDir(backups)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return refuse("%s cannot be read: %v", backups, err)
+	}
+	here, _ := os.Lstat(current)
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), ".new.") {
+			continue
+		}
+		path := filepath.Join(backups, e.Name())
+		info, err := os.Lstat(path)
+		if err != nil || (here != nil && os.SameFile(info, here)) {
+			continue
+		}
+		if err := os.RemoveAll(path); err != nil {
+			return refuse("%s is left from a backup that did not finish, and cannot be removed: %v", path, err)
+		}
+	}
+	return nil
+}
+
+// writeBackup writes the archive of the closed list to o.Out, and is its inner manifest, and that manifest as JSON. Its
+// members are counted by the limits Check reads them with, before anything is written.
+func writeBackup(o PackOptions) (*Inner, []byte, error) {
+	sources, err := collect(o)
+	if err != nil {
+		return nil, nil, err
 	}
 	byName := map[string]*source{}
 	for i := range sources {
@@ -148,20 +214,20 @@ func Pack(o PackOptions, stdout io.Writer) error {
 	}
 	for _, need := range required {
 		if byName[need] == nil {
-			return refuse("%s is missing on this server", need)
+			return nil, nil, refuse("%s is missing on this server", need)
 		}
 	}
 	fingerprint, err := caFingerprint(byName["pki/ca.crt"].data)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	id, err := ServerID(o.ServerIDFile)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	sequence, err := nextSequence(o.Backups)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	members := map[string]Member{}
 	for _, s := range sources {
@@ -176,18 +242,53 @@ func Pack(o PackOptions, stdout io.Writer) error {
 	}
 	data, err := encode(&inner, false)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	var archive bytes.Buffer
-	tw := tar.NewWriter(&archive)
+	// The same precondition Check reads the archive with, in the same order: the manifest, then each member.
+	var size limits
+	if err := size.member(); err != nil {
+		return nil, nil, err
+	}
+	if err := size.file("manifest.json", kindManifest, int64(len(data))); err != nil {
+		return nil, nil, err
+	}
+	for _, s := range sources {
+		k, _ := memberKind(s.member)
+		if err := size.member(); err != nil {
+			return nil, nil, err
+		}
+		if err := size.file(s.member, k, int64(len(s.data))); err != nil {
+			return nil, nil, err
+		}
+	}
+	f, err := os.OpenFile(o.Out, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := writeArchive(f, data, sources, now); err != nil {
+		f.Close()
+		os.Remove(o.Out)
+		return nil, nil, err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(o.Out)
+		return nil, nil, err
+	}
+	return &inner, data, nil
+}
+
+// writeArchive writes the tar of the manifest and the sources to f, and syncs it.
+func writeArchive(f *os.File, manifest []byte, sources []source, now time.Time) error {
+	buffered := bufio.NewWriterSize(f, 1<<16)
+	tw := tar.NewWriter(buffered)
 	header := func(name string, size int64, mode fs.FileMode, mtime time.Time) *tar.Header {
 		return &tar.Header{Typeflag: tar.TypeReg, Name: name, Size: size, Mode: int64(mode.Perm()),
 			ModTime: mtime.Truncate(time.Second), Uname: "root", Gname: "root", Format: tar.FormatPAX}
 	}
-	if err := tw.WriteHeader(header("manifest.json", int64(len(data)), 0o600, now)); err != nil {
+	if err := tw.WriteHeader(header("manifest.json", int64(len(manifest)), 0o600, now)); err != nil {
 		return err
 	}
-	if _, err := tw.Write(data); err != nil {
+	if _, err := tw.Write(manifest); err != nil {
 		return err
 	}
 	for _, s := range sources {
@@ -201,15 +302,10 @@ func Pack(o PackOptions, stdout io.Writer) error {
 	if err := tw.Close(); err != nil {
 		return err
 	}
-	if err := writeNew(o.Out, archive.Bytes()); err != nil {
+	if err := buffered.Flush(); err != nil {
 		return err
 	}
-	if err := writeNew(o.Inner, data); err != nil {
-		return err
-	}
-	fmt.Fprintf(stdout, "content=%s\ncreated=%s\nca_fingerprint=%s\nvalid=%d\nrevoked=%d\nserver_id=%s\nsequence=%d\n",
-		inner.Content, inner.Created, fingerprint, valid, revoked, id, sequence)
-	return nil
+	return f.Sync()
 }
 
 // writeNew writes a file that is not there yet, readable by root only, and syncs it.
@@ -231,13 +327,8 @@ func writeNew(path string, data []byte) error {
 
 // Outer prints the manifest kept beside an encrypted archive.
 func Outer(innerPath, archive, encryption string, stdout io.Writer) error {
-	f, err := os.Open(innerPath)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
 	var inner Inner
-	if err := strictjson.Read(f, &inner); err != nil {
+	if err := readManifest(innerPath, &inner); err != nil {
 		return err
 	}
 	sum, err := sha256File(archive)
@@ -320,11 +411,13 @@ func makeServerID(path string) error {
 	if err := os.Link(name, path); err != nil {
 		return err
 	}
-	if d, err := os.Open(dir); err == nil {
-		d.Sync()
-		d.Close()
+	// The new name is kept only once its folder is on the disk too.
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
 	}
-	return nil
+	defer d.Close()
+	return d.Sync()
 }
 
 // nextSequence is one more than the highest sequence of the backups in dir. A manifest that cannot be read, or one of

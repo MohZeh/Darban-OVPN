@@ -2194,6 +2194,47 @@ bob
     rc_is 'clients are told the upstream DNS' 'push "dhcp-option DNS 9.9.9.9"' "$(grep 'dhcp-option DNS' "$SERVER_CONF")"
 }
 
+test_restore_rollback_puts_dns_back() {
+    # N30-02: a restore that fails after DNS is built from the backup, before the CRL is checked, is rolled back:
+    # Unbound's file, the zone of blocked names and the flag that sends DNS here are as they ran, so Unbound answers
+    # on the gateway the old server.conf gives clients.
+    local out fp conf=$E/unbound/darban.conf zone=$E/unbound-zone/darban.rpz flag=$E/cfg/dns-redirect
+    template_server
+    unbound_here
+    sed -i '/dhcp-option DNS/d' "$SERVER_CONF"
+    printf 'push "dhcp-option DNS 10.8.0.1"\n' >> "$SERVER_CONF"
+    printf 'DNS_SERVER=yes\nDNS_UPSTREAM=9.9.9.9\nNAMES_BLOCK=x.example\n' >> "$E/cfg/config"
+    backup_key_set
+    menu '1\nbob\n0\n' >/dev/null
+    (cd "$E" && opened_backup "$E/backup.tar")
+    fp=$(ca_fp)
+    # This server now runs another VPN network, with its own DNS on it.
+    sed -i 's/^server 10\.8\.0\.0 /server 10.50.0.0 /; s/dhcp-option DNS 10\.8\.0\.1/dhcp-option DNS 10.50.0.1/' "$SERVER_CONF"
+    sed -i 's/^NAMES_BLOCK=.*/NAMES_BLOCK=old.example/' "$E/cfg/config"
+    mkdir -p "$E/unbound" "$E/unbound-zone"
+    printf 'server:\n    interface: 10.50.0.1\n' > "$conf"
+    printf 'old.example CNAME .\n' > "$zone"
+    : > "$flag"
+    cp "$conf" "$E/conf.before"; cp "$zone" "$E/zone.before"; cp "$SERVER_CONF" "$E/server.conf.before"
+    out=$(printf '2\n' | DARBAN_TEST_RESTORE_FAIL=dns bash "$E/manager.sh" restore "$E/backup.tar" --ca-fingerprint "$fp" 2>&1); rc_is 'a restore that fails after its DNS step' 1 "$?"
+    has 'is undone' 'The restore was undone' "$out"
+    ok_if 'no journal is left' test ! -e "$E/varlib/restore.journal"
+    cmp -s "$SERVER_CONF" "$E/server.conf.before"; rc_is 'server.conf gives clients the old gateway' 0 "$?"
+    cmp -s "$conf" "$E/conf.before"; rc_is "Unbound's file is as it ran" 0 "$?"
+    grep -qx '    interface: 10.50.0.1' "$conf"; rc_is 'so Unbound answers on the old gateway' 0 "$?"
+    cmp -s "$zone" "$E/zone.before"; rc_is 'the zone of blocked names is as it was' 0 "$?"
+    ok_if 'the flag that sends DNS here is back' test -e "$flag"
+    # Unbound that refuses the backup's file: the fallback takes the flag away and tells clients the upstream DNS;
+    # the rollback puts both back.
+    unbound_here refuse
+    out=$(printf '2\n' | DARBAN_TEST_RESTORE_FAIL=dns bash "$E/manager.sh" restore "$E/backup.tar" --ca-fingerprint "$fp" 2>&1); rc_is 'a fallback restore that fails' 1 "$?"
+    has 'took the fallback' 'does not run it: clients ask' "$out"
+    has 'and is undone' 'The restore was undone' "$out"
+    cmp -s "$SERVER_CONF" "$E/server.conf.before"; rc_is 'clients are told the old gateway again' 0 "$?"
+    ok_if 'the flag is back' test -e "$flag"
+    cmp -s "$conf" "$E/conf.before"; rc_is "and Unbound's file" 0 "$?"
+}
+
 name_sources() {
     # The name lists where the tool downloads them: ads (with a keyword line DNS cannot use), the three of malware,
     # and Iran's list, whose names a stand-in DNS answers.
