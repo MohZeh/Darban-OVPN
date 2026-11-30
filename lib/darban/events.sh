@@ -129,15 +129,15 @@ ledger_apply() {
     # ledger_apply <rows>: the rows of events_apply_claimed, "<cs>\t<file>\t<fields>", applied to the records in one
     # call, under the CA lock. Sets LEDGER_WHY[<file>] to '' for each event applied, or to why it was not.
     local rows=$1 out kind n result why file i=0
-    local -a files=()
-    while IFS=$'\t' read -r _ file _; do files+=("$file"); done <<<"$rows"
+    local -a queued=()
+    while IFS=$'\t' read -r _ file _; do queued+=("$file"); done <<<"$rows"
     out=$(cut -f3 <<<"$rows" | "$DARBAN_CORE" ledger events --dir "$LEDGER_DIR" 2>/dev/null) || return 1
     while IFS=$'\t' read -r kind n result why; do
-        [[ $kind == event && $n =~ ^[0-9]+$ ]] && (( n >= 1 && n <= ${#files[@]} )) || continue
-        if [[ $result == ok ]]; then LEDGER_WHY[${files[n - 1]}]=''; else LEDGER_WHY[${files[n - 1]}]=${why:-the client record could not be written}; fi
+        [[ $kind == event && $n =~ ^[0-9]+$ ]] && (( n >= 1 && n <= ${#queued[@]} )) || continue
+        if [[ $result == ok ]]; then LEDGER_WHY[${queued[n - 1]}]=''; else LEDGER_WHY[${queued[n - 1]}]=${why:-the client record could not be written}; fi
         i=$(( i + 1 ))
     done <<<"$out"
-    (( i == ${#files[@]} ))
+    (( i == ${#queued[@]} ))
 }
 link_meta() {
     # link_meta <meta>: the fields of a link record this tool uses, read in one pass.

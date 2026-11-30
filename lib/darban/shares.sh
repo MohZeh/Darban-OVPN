@@ -401,16 +401,16 @@ share_record_write() {
     # file was shared for that protocol only; without one, it has every endpoint of the server. A record there that
     # cannot be read is left, and nothing is written.
     local name=$1 now expires boot cs us
-    local -a extra=()
+    local -a write_args=()
     now=$(date -u +%s)
     expires=${5:-$(( now + $(link_hours) * 3600 ))}
     read -r boot </proc/sys/kernel/random/boot_id || boot=''
     cs=$(uptime_cs) || cs=''
     us=${EPOCHREALTIME//[!0-9]/}
-    if [[ ${6:-} == udp || ${6:-} == tcp ]]; then extra+=(--protocol "$6"); fi
-    if [[ $boot =~ ^[0-9a-f-]{36}$ && $cs =~ ^[0-9]+$ && $us =~ ^[0-9]{16}$ ]]; then extra+=(--boot "$boot" --cs "$cs" --us "$us"); fi
+    if [[ ${6:-} == udp || ${6:-} == tcp ]]; then write_args+=(--protocol "$6"); fi
+    if [[ $boot =~ ^[0-9a-f-]{36}$ && $cs =~ ^[0-9]+$ && $us =~ ^[0-9]{16}$ ]]; then write_args+=(--boot "$boot" --cs "$cs" --us "$us"); fi
     "$DARBAN_CORE" ledger share write --profile "$OUT_DIR/$name.ovpn" --id "$2" --name "$name" --serial "$3" --remote "${4//$'\r'/}" \
-        --created "$now" --expires "$expires" "${extra[@]}" || return 1
+        --created "$now" --expires "$expires" "${write_args[@]}" || return 1
     if (( SR_LISTED )); then SR_LIST[$name]=reload; fi
 }
 share_record_set() {
