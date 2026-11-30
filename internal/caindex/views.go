@@ -2,7 +2,6 @@ package caindex
 
 import (
 	"fmt"
-	"os"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -10,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/MohZeh/Darban-OVPN/internal/ledger"
 	"github.com/MohZeh/Darban-OVPN/internal/records"
 )
 
@@ -125,7 +125,7 @@ func listOf(idx *Index, o Options) listed {
 	}
 	each(len(seenOf), func(i int) {
 		r := &l.rows[seenOf[i]]
-		r.seen = ledgerValue(o.Ledger, r.cn, "last_seen")
+		r.seen = clientLastSeen(o.Ledger, r.cn)
 	})
 	var certOf []int
 	for _, cn := range names.Order {
@@ -224,31 +224,19 @@ func each(n int, f func(int)) {
 	wg.Wait()
 }
 
-// ledgerValue is ledger_value of lib/darban/events.sh: the last value of one key in a client's record, or "-".
-func ledgerValue(dir, cn, key string) string {
-	if dir == "" || strings.Contains(cn, "/") || cn == "." || cn == ".." {
+// clientLastSeen is ledger_value <cn> last_seen of lib/darban/events.sh: when the client was last seen, from its
+// record, or "-" when it has none, or a record that cannot be read. The list only shows it, so such a record is not
+// an error here; the diagnostics name it.
+func clientLastSeen(dir, cn string) string {
+	if dir == "" || !ledger.ValidID(cn) {
 		return "-"
 	}
-	path := dir + "/" + cn
-	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
+	c, _, err := ledger.ReadClient(dir, cn)
+	if err != nil || c.LastSeen == "" {
 		return "-"
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return "-"
-	}
-	value := "-"
-	for _, line := range strings.Split(string(data), "\n") {
-		fields := strings.Split(line, "=")
-		if len(fields) >= 2 && fields[0] == key && ledgerText.MatchString(fields[1]) {
-			value = fields[1]
-		}
-	}
-	return value
+	return c.LastSeen
 }
-
-var ledgerText = regexp.MustCompile(`^[0-9A-Fa-f.:]+$`)
 
 // Stats writes "stats <valid> <revoked> <expired> <expiring soon>" (client_stats in lib/darban/clients.sh).
 func Stats(w *records.Writer, idx *Index, o Options) {

@@ -289,6 +289,11 @@ write_profile() {
     fi
     chmod 600 "$tmp" || return 1
     if share_record_read "$outfile"; then old=$SR_ID; fi
+    if (( SR_DAMAGED )); then
+        rm -f -- "$tmp"
+        warn "The record of $outfile cannot be read, so it was left as it is, and nothing was written. Delete $OUT_DIR/$name.share, then try again."
+        return 1
+    fi
     # The old record goes first: for a moment the file has none, which can only make it last longer.
     rm -f -- "$OUT_DIR/$name.share"
     if ! mv -f -- "$tmp" "$outfile"; then rm -f -- "$tmp"; return 1; fi
@@ -533,7 +538,9 @@ act_shares_list() {
     #   link <name> <meta file> <expires> <downloads or ->, in the order of their files
     #   file <name> <path> <expires or -> <read|unread or ->, by name, the time and the read state from its record
     # A link whose time is up at <now> is removed here, under the CA lock, and not listed.
-    local now=$1 meta name expires downloads cn serial path label
+    local now=$1 meta name expires downloads cn serial path label SR_LISTED=0
+    local -A SR_LIST=()
+    share_records_load || true
     if [[ -d $LINK_DIR ]]; then
         for meta in "$LINK_DIR"/*.meta; do
             [[ -e $meta ]] || continue

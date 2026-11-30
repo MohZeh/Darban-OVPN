@@ -101,52 +101,49 @@ event_later() {
     case $tries in 1) wait=30 ;; 2) wait=60 ;; 3) wait=300 ;; *) wait=240 ;; esac
     printf '%s %s %s\n' "$tries" "$(( $(date -u +%s) + wait ))" "$2" >"$1.next" 2>/dev/null || true
 }
+# The record of when each client was seen, $LEDGER_DIR/<ID>, is read and written by darban-core ledger only: a record
+# that cannot be read stops what wanted it, and is left as it was (H6).
 ledger_value() {
-    # ledger_value <name> <field>: one value from the record of when a client was seen.
-    [[ -f $LEDGER_DIR/$1 ]] || return 1
-    awk -F= -v k="$2" '$1==k && $2 ~ /^[0-9A-Fa-f.:]+$/ {v=$2} END {if (v == "") exit 1; print v}' "$LEDGER_DIR/$1" 2>/dev/null
+    # ledger_value <ID> <field>: one value from the record of when a client was seen; 1 when it has none, or the
+    # record cannot be read.
+    local row i
+    local -a values=() keys=(first_seen last_seen last_connect last_address session_end session_received session_sent
+        session_seconds session_start)
+    row=$("$DARBAN_CORE" ledger client get --dir "$LEDGER_DIR" --id "$1" 2>/dev/null) || return 1
+    read -r -a values <<<"$row"
+    [[ ${values[0]:-} == client ]] || return 1
+    for i in "${!keys[@]}"; do
+        if [[ ${keys[i]} == "$2" && ${values[i + 1]:--} != - ]]; then printf '%s\n' "${values[i + 1]}"; return 0; fi
+    done
+    return 1
 }
 ledger_update() {
-    # ledger_update <kind> <cn> <boot> <cs> <us> <ip> <serial> <rx> <tx> <seconds> <start>: when the client was
-    # seen. Each value moves one way only, so an event applied twice, or two in another order, end the same.
-    local kind=$1 name=$2 us=$5 address=$6 file=$LEDGER_DIR/$2 key value temp
-    local first='' last='' connect='' ip='' end='' rx='' tx='' seconds='' start=''
-    if [[ -f $file ]]; then
-        while IFS='=' read -r key value; do
-            [[ $value =~ ^[0-9A-Fa-f.:]{1,45}$ ]] || continue
-            case $key in
-                first_seen) first=$value ;; last_seen) last=$value ;; last_connect) connect=$value ;; last_address) ip=$value ;;
-                session_end) end=$value ;; session_received) rx=$value ;; session_sent) tx=$value ;;
-                session_seconds) seconds=$value ;; session_start) start=$value ;;
-            esac
-        done <"$file"
-    fi
-    [[ $first =~ ^[0-9]{16}$ ]] || first=''
-    [[ $last =~ ^[0-9]{16}$ ]] || last=''
-    [[ $connect =~ ^[0-9]{16}$ ]] || connect=''
-    [[ $end =~ ^[0-9]{16}$ ]] || end=''
-    if [[ -z $first ]] || (( 10#$us < 10#$first )); then first=$us; fi
-    if [[ -z $last ]] || (( 10#$us > 10#$last )); then last=$us; fi
-    if [[ $kind == connect ]]; then
-        if [[ -z $connect ]] || (( 10#$us > 10#$connect )); then
-            connect=$us
-            if [[ $address != - ]]; then ip=$address; fi
-        fi
-    elif [[ -z $end ]] || (( 10#$us > 10#$end )); then
-        end=$us rx=${8#-} tx=${9#-} seconds=${10#-} start=${11#-}
-    fi
-    install -d -m 700 "$LEDGER_DIR" || return 1
-    temp=$(mktemp "$LEDGER_DIR/.$name.XXXXXXXX") || return 1
-    if ! {
-        printf 'first_seen=%s\nlast_seen=%s\n' "$first" "$last"
-        for key in last_connect:"$connect" last_address:"$ip" session_end:"$end" session_received:"$rx" session_sent:"$tx" \
-            session_seconds:"$seconds" session_start:"$start"; do
-            if [[ -n ${key#*:} ]]; then printf '%s=%s\n' "${key%%:*}" "${key#*:}"; fi
-        done
-    } >"$temp" || ! mv -f -- "$temp" "$file"; then
-        rm -f -- "$temp"
-        return 1
-    fi
+    # ledger_update <kind> <cn> <boot> <cs> <us> <ip> <serial> <rx> <tx> <seconds> <start> [share]: when the client
+    # was seen. Each value moves one way only, so an event applied twice, or two in another order, end the same.
+    # The worker applies all it has at once: ledger_apply.
+    local row
+    row=$(printf '%s\n' "$*" | "$DARBAN_CORE" ledger events --dir "$LEDGER_DIR" 2>/dev/null) || return 1
+    [[ $row == $'event\t1\tok' ]]
+}
+ledger_apply() {
+    # ledger_apply <rows> <most>: the first <most> rows of events_apply_claimed, "<cs>\t<file>\t<fields>", applied
+    # to the records in one call, under the CA lock. Sets LEDGER_WHY[<file>] to '' for each event applied, or to why
+    # it was not. An empty line is no event.
+    local rows=$1 most=$2 out kind n result why file fields input='' i=0
+    local -a queued=()
+    while IFS=$'\t' read -r _ file fields; do
+        (( ${#queued[@]} < most )) || break
+        [[ -n $file && -n $fields ]] || continue
+        queued+=("$file") input+=$fields$'\n'
+    done <<<"$rows"
+    (( ${#queued[@]} > 0 )) || return 0
+    out=$(printf '%s' "$input" | "$DARBAN_CORE" ledger events --dir "$LEDGER_DIR" 2>/dev/null) || return 1
+    while IFS=$'\t' read -r kind n result why; do
+        [[ $kind == event && $n =~ ^[0-9]+$ ]] && (( n >= 1 && n <= ${#queued[@]} )) || continue
+        if [[ $result == ok ]]; then LEDGER_WHY[${queued[n - 1]}]=''; else LEDGER_WHY[${queued[n - 1]}]=${why:-the client record could not be written}; fi
+        i=$(( i + 1 ))
+    done <<<"$out"
+    (( i == ${#queued[@]} ))
 }
 link_meta() {
     # link_meta <meta>: the fields of a link record this tool uses, read in one pass.
@@ -223,10 +220,11 @@ events_end_kept() {
     EXPIRE_DIRTY=1
 }
 event_apply() {
-    # event_apply <kind> <cn> <boot> <cs> <us> <ip> <serial> <rx> <tx> <seconds> <start> [share]. Applied first and
-    # deleted after, so a crash in between applies it again, which changes nothing more.
+    # event_apply <kind> <cn> <boot> <cs> <us> <ip> <serial> <rx> <tx> <seconds> <start> [share]: the links and the
+    # kept file the event ends, once its record of when the client was seen is written (ledger_apply, or
+    # ledger_update for one event). Applied first and deleted after, so a crash in between applies it again, which
+    # changes nothing more.
     local share=${12:--}
-    if ! ledger_update "$@"; then EVENT_WHY='the client record could not be written'; return 1; fi
     if [[ $1 == connect ]] && ! events_end_links "$2" "$3" "$4" "$7" "$share" 2>/dev/null; then EVENT_WHY='the link files were busy'; return 1; fi
     if [[ $1 == connect ]] && ! events_end_kept "$2" "$3" "$4" "$7" "$share" 2>/dev/null; then EVENT_WHY='the kept file could not be deleted'; return 1; fi
     return 0
@@ -243,8 +241,9 @@ events_apply_claimed() {
     # lock. An event that is not due yet waits. Each entry is read once: its checks, its order and what is applied
     # all come from that one copy, so a change to the file afterwards, through a descriptor its writer kept open,
     # changes nothing. This run stops at EVENT_MAX entries or its deadline; what is left waits for the next run.
-    local file uid boot now rows count=0 cs busy=0 restore tries next fields
+    local file uid boot now rows count=0 cs busy=0 restore tries next fields SR_LISTED=0
     local -a event=()
+    local -A LEDGER_WHY=() SR_LIST=()
     uid=$(stat -c %u -- "$EVENT_DIR/new" 2>/dev/null) || return 0
     read -r boot </proc/sys/kernel/random/boot_id || return 0
     now=$(date -u +%s)
@@ -266,6 +265,15 @@ events_apply_claimed() {
     done
     eval "$restore"
     if [[ -n $rows ]]; then
+        # printf, not a here-string: no empty line joins the rows.
+        rows=$(printf '%s' "$rows" | sort -t $'\t' -k1,1n -k2,2)
+        # The records of when each client was seen first, all in one call to darban-core, under the lock. Then the
+        # links and kept files each event ends, in turns. The kept files' records are read once for the run: one
+        # that changed since is read again (share_record_read).
+        if events_lock; then
+            ledger_apply "$rows" "$(( EVENT_MAX - EVENT_DONE ))" || true
+            share_records_load || true
+        fi
         while IFS=$'\t' read -r cs file fields; do
             [[ -n $file ]] || continue
             if (( EVENT_DONE >= EVENT_MAX || SECONDS >= EVENT_DEADLINE )); then EVENT_LEFT=1; break; fi
@@ -275,13 +283,15 @@ events_apply_claimed() {
                 if ! events_lock; then busy=1; event_later "$file" 'the CA lock was busy'; continue; fi
             fi
             count=$(( count + 1 )) EVENT_DONE=$(( EVENT_DONE + 1 ))
+            if [[ ! -v LEDGER_WHY[$file] ]]; then event_later "$file" 'the client record could not be written'; continue; fi
+            if [[ -n ${LEDGER_WHY[$file]} ]]; then event_later "$file" "${LEDGER_WHY[$file]}"; continue; fi
             read -r -a event <<<"$fields"
             if event_apply "${event[@]}"; then
                 rm -f -- "$file" "$file.next"
             else
                 event_later "$file" "$EVENT_WHY"
             fi
-        done < <(sort -t $'\t' -k1,1n -k2,2 <<<"$rows")
+        done <<<"$rows"
         ca_unlock
     fi
     if (( EVENT_REJECTED > 0 )); then
@@ -345,9 +355,10 @@ sweep_files() {
     # does not know records, gets a record now, and with it the whole time of Settings, once, in the journal. One
     # whose time is up goes, with the copy made for the SSH user. A record without its file goes. Only <name>.ovpn,
     # a regular file, of a name the CA knows: anything else there is someone else's.
-    local file record name now serial remote listed=0
-    local -A known=()
+    local file record name now serial remote listed=0 SR_LISTED=0
+    local -A known=() SR_LIST=()
     now=$(date -u +%s)
+    share_records_load || true
     for file in "$OUT_DIR"/*.ovpn; do
         [[ -f $file && ! -L $file ]] || continue
         if (( ! listed )); then
@@ -357,6 +368,8 @@ sweep_files() {
         name=${file##*/}; name=${name%.ovpn}
         valid_existing_name "$name" && [[ -n ${known[$name]:-} ]] || continue
         if ! share_record_read "$file"; then
+            # A record that cannot be read is left as it is: the diagnostics name it.
+            (( ! SR_DAMAGED )) || continue
             serial=$(share_serial "$file" "$name") || serial=''
             remote=$(grep -m1 '^remote ' "$file" 2>/dev/null) || remote=''
             share_record_write "$name" "$(openssl rand -hex 8)" "$serial" "$remote" || continue
@@ -370,7 +383,7 @@ sweep_files() {
         [[ -f $record && ! -e ${record%.share}.ovpn ]] || continue
         rm -f -- "$record"
     done
-    find "$OUT_DIR" -maxdepth 1 -name '.share.*' -mmin +10 -delete 2>/dev/null || true
+    find "$OUT_DIR" -maxdepth 1 \( -name '.share.*' -o -name '.*.share.*' \) -mmin +10 -delete 2>/dev/null || true
     home_copy_sweep
     HC_DONE='' HC_KEPT=
 }
@@ -406,8 +419,10 @@ sweep_connected_links() {
 }
 sweep_connected_files() {
     # sweep_connected_files <rows of connected_rows>: the same for the files kept on the server, under the CA lock.
-    local rows=$1 file name
+    local rows=$1 file name SR_LISTED=0
+    local -A SR_LIST=()
     [[ -n $rows ]] || return 0
+    share_records_load || true
     for file in "$OUT_DIR"/*.ovpn; do
         name=${file##*/}; name=${name%.ovpn}
         valid_existing_name "$name" && share_record_read "$file" && [[ -n $SR_SERIAL ]] || continue
@@ -528,6 +543,20 @@ events_health() {
         fi
     fi
     if (( HEALTH_BAD + HEALTH_WARN == before )); then check ok 'Connection events are seen: a link ends at the first connection'; fi
+}
+ledger_health() {
+    # Records that cannot be read: each stops what wants it, and is left as it is, so only the owner can end it. A
+    # client's record only says when it was seen: a warning. A kept file's holds a key past its time: a problem. Says
+    # nothing when there is none.
+    local clients shares
+    clients=$("$DARBAN_CORE" ledger client check --dir "$LEDGER_DIR" 2>/dev/null | awk -F '\t' '$1 == "damaged" {print $2}' | join_lines) || clients=''
+    shares=$(share_record_damaged | join_lines) || shares=''
+    if [[ -n $clients ]]; then
+        check warn "The record of when these clients were seen cannot be read, so their connections are not recorded: $(safe_text "$clients") $S_ARROW delete each from $LEDGER_DIR, and it starts again"
+    fi
+    if [[ -n $shares ]]; then
+        check bad "The record of these profiles kept on the server cannot be read, so they are not deleted on time: $(safe_text "$shares") $S_ARROW delete each <name>.share from $OUT_DIR, and the five-minute check makes it again"
+    fi
 }
 last_seen_label() {
     # last_seen_label <variable> <name> <online list> <events on> <last_seen from the client's record, or -> <now>:

@@ -238,7 +238,9 @@ home_copy_sweep() {
     # Under the CA lock: a record whose share has ended, because its file went, became a link or was made again,
     # ends its copy; one whose copy is gone goes. A copy recorded by a version before this one, in the record of
     # its share, is recorded here.
-    local entry file name
+    local entry file name SR_LISTED=0
+    local -A SR_LIST=()
+    share_records_load || true
     for file in "$OUT_DIR"/*.ovpn; do
         share_record_read "$file" && [[ -n $SR_HOME && -n $SR_HOME_FILE ]] || continue
         name=${file##*/}; name=${name%.ovpn}
@@ -251,6 +253,8 @@ home_copy_sweep() {
         # A kept copy stays known until it is gone.
         [[ -z $HC_KEPT_AT ]] || continue
         if share_record_read "$OUT_DIR/$HC_NAME.ovpn" && [[ $SR_ID == "$HC_SHARE" ]]; then continue; fi
+        # A record that cannot be read may be of this very share: the copy stays.
+        (( ! SR_DAMAGED )) || continue
         home_copy_drop "$entry" 'its share ended' || true
     done < <(home_copy_entries)
     find "$OUT_DIR" -maxdepth 1 -name '.homecopy-new.*' -mmin +10 -delete 2>/dev/null || true
@@ -335,62 +339,90 @@ share_by_download() {
 # ---------- shares: the copies of a profile this tool keeps ----------
 # A file kept on the server, $OUT_DIR/<name>.ovpn, has a record beside it, <name>.share, written with the file: the
 # share's own identity, when it was made by both clocks, when it expires, the certificate it holds, and where it
-# points. The copy made for the SSH user has a record of its own. With it the tool never reads the file again, since a read is what "file read"
-# shows. A record that no longer describes its file, because something else wrote the file, does not count.
+# points. The copy made for the SSH user has a record of its own. With it the tool never reads the file again, since
+# a read is what "file read" shows. A record that no longer describes its file, because something else wrote the
+# file, does not count. darban-core ledger alone reads and writes these records: one that cannot be read is
+# damaged, and is left as it is (H6). A caller that reads many declares "local SR_LISTED=0; local -A SR_LIST=()"
+# and calls share_records_load: one call to darban-core reads them all.
 file_id() { stat -c '%i:%Y:%s' -- "$1" 2>/dev/null; }
 share_record_read() {
-    # share_record_read <profile>: the record of a kept file into SR_*, when it describes that very file.
-    local record=${1%.ovpn}.share key value
+    # share_record_read <profile>: the record of a kept file into SR_*, when it describes that very file. 1 when it
+    # has none; with SR_DAMAGED=1 when it has one that cannot be read.
+    local name=${1##*/} row rc
+    name=${name%.ovpn}
     SR_ID='' SR_SERIAL='' SR_CREATED='' SR_BOOT='' SR_CS='' SR_US='' SR_EXPIRES='' SR_REMOTE='' SR_PROTOCOL='' SR_FILE='' SR_HOME='' SR_HOME_FILE=''
-    [[ -f $record && ! -L $record && -f $1 && ! -L $1 ]] || return 1
-    while IFS='=' read -r key value; do
-        case $key in
-            share_id) SR_ID=$value ;; serial) SR_SERIAL=$value ;; created) SR_CREATED=$value ;; created_boot) SR_BOOT=$value ;;
-            created_cs) SR_CS=$value ;; created_us) SR_US=$value ;; expires) SR_EXPIRES=$value ;; remote) SR_REMOTE=$value ;; protocol) SR_PROTOCOL=$value ;;
-            file) SR_FILE=$value ;; home) SR_HOME=$value ;; home_file) SR_HOME_FILE=$value ;;
-        esac
-    done <"$record" || return 1
-    [[ $SR_ID =~ ^[0-9a-f]{16}$ && $SR_CREATED =~ ^[0-9]{1,12}$ && $SR_EXPIRES =~ ^[0-9]{1,12}$ ]] || return 1
-    [[ $SR_SERIAL =~ ^[0-9A-F]+$ ]] || SR_SERIAL=''
-    [[ $SR_PROTOCOL == udp || $SR_PROTOCOL == tcp ]] || SR_PROTOCOL=''
-    [[ -n $SR_FILE && $SR_FILE == "$(file_id "$1")" ]]
+    SR_DAMAGED=0
+    [[ -f $1 && ! -L $1 ]] || return 1
+    row=''
+    if (( SR_LISTED )) && [[ ${1%/*} == "$OUT_DIR" ]]; then
+        row=${SR_LIST[$name]-none}
+        if [[ $row == damaged ]]; then SR_DAMAGED=1; return 1; fi
+        [[ $row != none ]] || return 1
+        if [[ $row != reload ]]; then
+            share_record_fields "$row"
+            # Read for the whole run: still the very file it described then, or read again.
+            if [[ $SR_FILE == "$(file_id "$1")" ]]; then return 0; fi
+            row=''
+        else
+            row=''
+        fi
+    fi
+    row=$("$DARBAN_CORE" ledger share get --profile "$1" 2>/dev/null) || { rc=$?; if (( rc == 3 )); then SR_DAMAGED=1; fi; return 1; }
+    [[ $row == share$'\t'* ]] || return 1
+    share_record_fields "${row#share$'\t'}"
+}
+share_record_fields() {
+    # share_record_fields <fields>: the fields of a record as darban-core ledger prints them, into SR_*.
+    local field
+    IFS=$'\t' read -r SR_ID SR_SERIAL SR_CREATED SR_EXPIRES SR_BOOT SR_CS SR_US SR_PROTOCOL SR_FILE SR_HOME SR_HOME_FILE SR_REMOTE <<<"$1"
+    for field in SR_ID SR_SERIAL SR_CREATED SR_EXPIRES SR_BOOT SR_CS SR_US SR_PROTOCOL SR_FILE SR_HOME SR_HOME_FILE SR_REMOTE; do
+        if [[ ${!field} == - ]]; then printf -v "$field" ''; fi
+    done
+}
+share_records_load() {
+    # share_records_load: the records of every kept file, read in one call, into the caller's SR_LIST; SR_LISTED=1.
+    local out kind name rest
+    if ! compgen -G "$OUT_DIR/*.share" >/dev/null; then SR_LISTED=1; return 0; fi
+    out=$("$DARBAN_CORE" ledger share list --dir "$OUT_DIR" 2>/dev/null) || return 1
+    while IFS=$'\t' read -r kind name rest; do
+        case $kind in share) SR_LIST[$name]=$rest ;; damaged) SR_LIST[$name]=damaged ;; esac
+    done <<<"$out"
+    SR_LISTED=1
+}
+share_record_damaged() {
+    # share_record_damaged: the kept files whose record cannot be read, one a line.
+    [[ -d $OUT_DIR ]] || return 0
+    compgen -G "$OUT_DIR/*.share" >/dev/null || return 0
+    "$DARBAN_CORE" ledger share list --dir "$OUT_DIR" 2>/dev/null | awk -F '\t' '$1 == "damaged" {print $2}'
 }
 share_record_write() {
     # share_record_write <name> <share id> <serial or ''> <remote line> [expires] [udp|tcp]: under the CA lock, once
     # the file is in place. Without [expires], the share lasts the hours of Settings from now. A protocol says the
-    # file was shared for that protocol only; without one, it has every endpoint of the server.
-    local name=$1 file=$OUT_DIR/$1.ovpn temp now expires boot cs us id
+    # file was shared for that protocol only; without one, it has every endpoint of the server. A record there that
+    # cannot be read is left, and nothing is written.
+    local name=$1 now expires boot cs us
+    local -a write_args=()
     now=$(date -u +%s)
     expires=${5:-$(( now + $(link_hours) * 3600 ))}
-    id=$(file_id "$file") || return 1
     read -r boot </proc/sys/kernel/random/boot_id || boot=''
     cs=$(uptime_cs) || cs=''
     us=${EPOCHREALTIME//[!0-9]/}
-    temp=$(mktemp "$OUT_DIR/.share.XXXXXXXX") || return 1
-    darban_tmp_register "$temp"
-    if ! {
-        printf 'share_id=%s\nname=%s\nserial=%s\ncreated=%s\nexpires=%s\nremote=%s\nfile=%s\n' "$2" "$name" "$3" "$now" "$expires" "$4" "$id"
-        if [[ ${6:-} == udp || ${6:-} == tcp ]]; then printf 'protocol=%s\n' "$6"; fi
-        if [[ $boot =~ ^[0-9a-f-]{36}$ && $cs =~ ^[0-9]+$ && $us =~ ^[0-9]{16}$ ]]; then
-            printf 'created_boot=%s\ncreated_cs=%s\ncreated_us=%s\n' "$boot" "$cs" "$us"
-        fi
-    } >"$temp" || ! chmod 600 "$temp" || ! mv -f -- "$temp" "$OUT_DIR/$name.share"; then
-        rm -f -- "$temp"
-        return 1
-    fi
+    if [[ ${6:-} == udp || ${6:-} == tcp ]]; then write_args+=(--protocol "$6"); fi
+    if [[ $boot =~ ^[0-9a-f-]{36}$ && $cs =~ ^[0-9]+$ && $us =~ ^[0-9]{16}$ ]]; then write_args+=(--boot "$boot" --cs "$cs" --us "$us"); fi
+    "$DARBAN_CORE" ledger share write --profile "$OUT_DIR/$name.ovpn" --id "$2" --name "$name" --serial "$3" --remote "${4//$'\r'/}" \
+        --created "$now" --expires "$expires" "${write_args[@]}" || return 1
+    if (( SR_LISTED )); then SR_LIST[$name]=reload; fi
 }
 share_record_set() {
     # share_record_set <profile> <key> <value> [<key> <value>]...: changes fields of a record that still describes
     # its file, under the CA lock.
-    local file=$1 record=${1%.ovpn}.share temp keys=' ' i
+    local file=$1 name
+    local -a pairs=()
     shift
-    share_record_read "$file" || return 1
-    for (( i = 1; i <= $#; i += 2 )); do keys+="${!i} "; done
-    temp=$(mktemp "$OUT_DIR/.share.XXXXXXXX") || return 1
-    darban_tmp_register "$temp"
-    if ! awk -F= -v keys="$keys" 'index(keys, " " $1 " ") == 0' "$record" >"$temp"; then rm -f -- "$temp"; return 1; fi
-    while (( $# >= 2 )); do printf '%s=%s\n' "$1" "$2" >>"$temp" || { rm -f -- "$temp"; return 1; }; shift 2; done
-    chmod 600 "$temp" && mv -f -- "$temp" "$record" || { rm -f -- "$temp"; return 1; }
+    while (( $# >= 2 )); do pairs+=("$1=$2"); shift 2; done
+    "$DARBAN_CORE" ledger share set --profile "$file" "${pairs[@]}" || return 1
+    name=${file##*/}; name=${name%.ovpn}
+    if (( SR_LISTED )) && [[ ${file%/*} == "$OUT_DIR" ]]; then SR_LIST[$name]=reload; fi
 }
 time_left() {
     # time_left <expires> <now>: "23 h 5 min", "40 min".
@@ -442,9 +474,10 @@ expire_schedule() {
     # from a file that went early never deletes a newer one. Returns 1 when the timer could not be set.
     local earliest='' now
     [[ -e $UNIT_DIR/darban-expire.service ]] || return 0
-    # One pass over every record. One left without its file only starts a check early, which removes it.
+    # One read of every record that describes its file. One left without its file goes at the next check.
     if compgen -G "$OUT_DIR/*.share" >/dev/null; then
-        earliest=$(awk -F= '$1=="expires" && $2 ~ /^[0-9]+$/ && length($2) <= 12 && (e == "" || $2 + 0 < e + 0) {e=$2} END {print e}' "$OUT_DIR"/*.share 2>/dev/null) || earliest=''
+        earliest=$("$DARBAN_CORE" ledger share list --dir "$OUT_DIR" 2>/dev/null \
+            | awk -F '\t' '$1 == "share" && (e == "" || $6 + 0 < e + 0) {e = $6} END {print e}') || earliest=''
     fi
     systemctl stop darban-expire.timer >/dev/null 2>&1 || true
     systemctl reset-failed darban-expire.timer >/dev/null 2>&1 || true
@@ -488,9 +521,10 @@ share_rows() {
     # set now is a "home" share only when it holds this CA's profile for that name. The certificate of each share is
     # found first, and the CA index then answers for all of them in one call to darban-core: one read of the index,
     # however many shares there are. An index that cannot be read leaves every share unknown, so none is deleted.
-    local meta name file home entry serial data kind place state i
+    local meta name file home entry serial data kind place state i SR_LISTED=0
     local -a sr_states=() sr_kinds=() sr_names=() sr_files=() sr_serials=() sr_known=() sr_found=()
-    local -A recorded=()
+    local -A recorded=() SR_LIST=()
+    share_records_load || true
     if [[ -d $LINK_DIR ]]; then
         for meta in "$LINK_DIR"/*.meta; do
             [[ -e $meta ]] || continue
