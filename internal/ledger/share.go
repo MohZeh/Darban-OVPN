@@ -165,8 +165,15 @@ func WriteShare(profile string, s Share) error {
 	if err != nil {
 		return err
 	}
-	if _, _, err := read(record); err != nil {
+	// The record there now is checked as a read checks it, values and all: one that cannot be read stays.
+	fields, exists, err := read(record)
+	if err != nil {
 		return err
+	}
+	if exists {
+		if _, err := shareOf(record, fields); err != nil {
+			return err
+		}
 	}
 	if s.File = FileID(profile); s.File == "" {
 		return fmt.Errorf("%s is not a regular file", profile)
