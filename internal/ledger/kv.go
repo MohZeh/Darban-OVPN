@@ -164,13 +164,3 @@ func syncDir(dir string) error {
 	defer d.Close()
 	return d.Sync()
 }
-
-// get is the last value of key, or "".
-func get(fields []field, key string) string {
-	for _, f := range fields {
-		if f.key == key {
-			return f.value
-		}
-	}
-	return ""
-}
