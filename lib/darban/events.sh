@@ -126,12 +126,18 @@ ledger_update() {
     [[ $row == $'event\t1\tok' ]]
 }
 ledger_apply() {
-    # ledger_apply <rows>: the rows of events_apply_claimed, "<cs>\t<file>\t<fields>", applied to the records in one
-    # call, under the CA lock. Sets LEDGER_WHY[<file>] to '' for each event applied, or to why it was not.
-    local rows=$1 out kind n result why file i=0
+    # ledger_apply <rows> <most>: the first <most> rows of events_apply_claimed, "<cs>\t<file>\t<fields>", applied
+    # to the records in one call, under the CA lock. Sets LEDGER_WHY[<file>] to '' for each event applied, or to why
+    # it was not. An empty line is no event.
+    local rows=$1 most=$2 out kind n result why file fields input='' i=0
     local -a queued=()
-    while IFS=$'\t' read -r _ file _; do queued+=("$file"); done <<<"$rows"
-    out=$(cut -f3 <<<"$rows" | "$DARBAN_CORE" ledger events --dir "$LEDGER_DIR" 2>/dev/null) || return 1
+    while IFS=$'\t' read -r _ file fields; do
+        (( ${#queued[@]} < most )) || break
+        [[ -n $file && -n $fields ]] || continue
+        queued+=("$file") input+=$fields$'\n'
+    done <<<"$rows"
+    (( ${#queued[@]} > 0 )) || return 0
+    out=$(printf '%s' "$input" | "$DARBAN_CORE" ledger events --dir "$LEDGER_DIR" 2>/dev/null) || return 1
     while IFS=$'\t' read -r kind n result why; do
         [[ $kind == event && $n =~ ^[0-9]+$ ]] && (( n >= 1 && n <= ${#queued[@]} )) || continue
         if [[ $result == ok ]]; then LEDGER_WHY[${queued[n - 1]}]=''; else LEDGER_WHY[${queued[n - 1]}]=${why:-the client record could not be written}; fi
@@ -259,12 +265,13 @@ events_apply_claimed() {
     done
     eval "$restore"
     if [[ -n $rows ]]; then
-        rows=$(sort -t $'\t' -k1,1n -k2,2 <<<"$rows")
+        # printf, not a here-string: no empty line joins the rows.
+        rows=$(printf '%s' "$rows" | sort -t $'\t' -k1,1n -k2,2)
         # The records of when each client was seen first, all in one call to darban-core, under the lock. Then the
         # links and kept files each event ends, in turns. The kept files' records are read once for the run: one
         # that changed since is read again (share_record_read).
         if events_lock; then
-            ledger_apply "$rows" || true
+            ledger_apply "$rows" "$(( EVENT_MAX - EVENT_DONE ))" || true
             share_records_load || true
         fi
         while IFS=$'\t' read -r cs file fields; do
