@@ -13,7 +13,8 @@
 # The part "all" does the setup and the data once and runs the three in this order, on the same server: commands
 # (the list must count exactly the valid clients, and the menu adds one), crl (it changes no row of the index, the
 # files it leaves are the same ones the setup made), and menu last (it creates clients, so no other part sees them).
-# Each part keeps its own summary table, rows and comparison.
+# Each part keeps its own summary table, rows and comparison. After the parts, a backup of the whole server is made
+# and checked as a restore checks it, in the table of the last part.
 set -Eeuo pipefail
 [[ ${1:-} == --i-know && ${2:-} =~ ^[0-9]+$ && -n ${3:-} ]] || { echo 'This reconfigures the machine. Use only on a disposable one: scale-ci.sh --i-know <valid clients> commands|menu|crl|all [results folder]' >&2; exit 2; }
 CLIENTS=$2
@@ -331,9 +332,10 @@ EOF
 for (( n = 1; n <= CLIENTS; n++ )); do
     printf -v name 'scale-%04d' "$n"
     printf -v serial 'C0%030X' "$n"
-    openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$PKI/private/$name.key" -subj "/CN=$name" 2>/dev/null |
-        openssl x509 -req -CA "$PKI/ca.crt" -CAkey "$PKI/private/ca.key" -set_serial "0x$serial" -days 825 -sha256 \
-            -extfile "$WORK/client.ext" -out "$PKI/issued/$name.crt" 2>/dev/null
+    openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$PKI/private/$name.key" \
+        -out "$PKI/reqs/$name.req" -subj "/CN=$name" 2>/dev/null
+    openssl x509 -req -in "$PKI/reqs/$name.req" -CA "$PKI/ca.crt" -CAkey "$PKI/private/ca.key" -set_serial "0x$serial" \
+        -days 825 -sha256 -extfile "$WORK/client.ext" -out "$PKI/issued/$name.crt" 2>/dev/null
     chmod 600 "$PKI/private/$name.key"
     end=$(openssl x509 -in "$PKI/issued/$name.crt" -noout -enddate)
     printf 'V\t%s\t\t%s\tunknown\t/CN=%s\n' "$(date -u -d "${end#notAfter=}" +%y%m%d%H%M%SZ)" "$serial" "$name" >>"$PKI/index.txt"
@@ -500,6 +502,44 @@ if want menu; then
         (( made >= 4 )) || { echo "FAIL: the compared runs made $made profiles, not one each."; exit 1; }
     fi
 fi
+
+# ---------- a backup of all of it ----------
+# darban-core backup pack, then check, as lib/darban/backup.sh and lib/darban/restore.sh run them, on this server's
+# CA and files: the valid clients with their certificates, keys and requests, and a record of when each client was
+# seen for every row of the index, as the ledger keeps one for a revoked client too. The backup must be made, and
+# pass the check a restore runs. Each runs once; the most memory each took goes to the notes of the last part.
+CUR=${PARTS[-1]}
+CORE=/usr/local/lib/darban/darban-core
+[[ -x $CORE ]] || { echo "FAIL: $CORE is not installed."; exit 1; }
+awk -F '\t' '$6 ~ /^\/CN=(scale|gone)-/ {sub(/^\/CN=/, "", $6); print $6}' "$PKI/index.txt" | while read -r name; do
+    [[ -e $LEDGER/$name ]] && continue
+    printf 'first_seen=1700000000000000\nlast_seen=1700003600000000\nlast_connect=1700000000000000\nlast_address=198.51.100.7\nsession_end=1700003600000000\nsession_received=123456789\nsession_sent=987654321\nsession_seconds=3600\nsession_start=1700000000000000\n' >"$LEDGER/$name"
+    chmod 600 "$LEDGER/$name"
+done
+cat >"$WORK/peak.py" <<'EOF'
+# peak.py <file> <command...>: runs the command, and writes the most memory it held, in KiB, to the file.
+import resource, subprocess, sys
+code = subprocess.call(sys.argv[2:])
+with open(sys.argv[1], "w") as out:
+    out.write("%d\n" % resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)
+sys.exit(code)
+EOF
+store=$WORK/backups
+mkdir -m 700 "$store" "$store/.new.scale" "$WORK/stage"
+out=$store/.new.scale
+measure backup-pack "darban-core backup pack, of the whole server" 1 \
+    "python3 $WORK/peak.py $WORK/pack.kib $CORE backup pack --out $out/archive.tar --inner $out/inner.json --pki $PKI --server /etc/openvpn/server --config /etc/darban --ledger $LEDGER --host scale --version scale --server-id $store/server-id --backups $store"
+measure backup-check "darban-core backup check, of that backup" 1 \
+    "python3 $WORK/peak.py $WORK/check.kib $CORE backup check --archive $out/archive.tar --stage $WORK/stage"
+counts=$(awk -F '\t' '$6 ~ /\/CN=/ && $1 == "V" {v++} $6 ~ /\/CN=/ && $1 == "R" {r++} END {printf "valid=%d revoked=%d", v, r}' "$PKI/index.txt")
+got=$(grep -E '^(valid|revoked)=' "$WORK/backup-check.1.log" | paste -sd ' ')
+[[ $got == "$counts" ]] || { cat "$WORK/backup-check.1.log"; echo "FAIL: the check of the backup counts $got, not $counts."; exit 1; }
+members=$(tar -tf "$out/archive.tar" | wc -l)
+archive_kib=$(( $(stat -c %s "$out/archive.tar") / 1024 ))
+pack_kib=$(<"$WORK/pack.kib") check_kib=$(<"$WORK/check.kib")
+echo "MEMORY: backup of $members members, $archive_kib KiB: pack took at most $pack_kib KiB, check $check_kib KiB."
+NOTE_BY[$CUR]+=" The backup ($counts): $members members, $archive_kib KiB; the most memory darban-core held: $pack_kib KiB to pack it, $check_kib KiB to check it."
+rm -rf -- "$store" "$WORK/stage"
 
 if [[ -n $ALL_FAILED ]]; then echo "FAIL: more than 10% slower than the base: $ALL_FAILED."; exit 1; fi
 echo "PASS: every measurement of the ${PARTS[*]} part(s) ran."
