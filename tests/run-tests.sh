@@ -5905,6 +5905,32 @@ test_event_worker_applies_and_sets_aside() {
     ok_if 'and nothing is left' test -z "$(queue_left)"
 }
 
+test_a_record_that_cannot_be_read_is_left_as_it_was() {
+    # H6 (#110): a record of when a client was seen, or of a file kept on the server, that cannot be read stops what
+    # wanted it, and is left as it was: nothing empty or new is written in its place. Diagnostics name it. A client
+    # with a random ID is recorded as one with a name.
+    local before out
+    events_here
+    mkdir -p "$E/varlib/clients"
+    printf 'first_seen=1700000000000001\nlast_se' > "$E/varlib/clients/alice"
+    before=$(stat -c '%i:%Y:%s' "$E/varlib/clients/alice")
+    raw_event a connect alice 5
+    raw_event b connect K7m2Qx9TpR4vW8nZ 5
+    mgr events >/dev/null
+    [[ $(stat -c '%i:%Y:%s' "$E/varlib/clients/alice") == "$before" ]]; rc_is 'a client record that cannot be read is not written' 0 "$?"
+    [[ $(cat "$E/varlib/clients/alice") == $'first_seen=1700000000000001\nlast_se' ]]; rc_is 'and is left as it was' 0 "$?"
+    ok_if 'its event waits for a later run' test -n "$(queue_left)"
+    has 'the event of a client with a random ID is recorded' 'last_connect=' "$(cat "$E/varlib/clients/K7m2Qx9TpR4vW8nZ")"
+    menu '1\nbob\n0\n' >/dev/null
+    printf 'share_id=0123\n' > "$E/clients/bob.share"
+    mgr sweep >/dev/null
+    [[ $(cat "$E/clients/bob.share") == 'share_id=0123' ]]; rc_is 'the check leaves a kept file record that cannot be read' 0 "$?"
+    ok_if 'and the file it would describe' test -s "$E/clients/bob.ovpn"
+    out=$(mgr status)
+    has 'Diagnostics name the client record' 'so their connections are not recorded: alice' "$out"
+    has 'and the record of the kept file' 'so they are not deleted on time: bob' "$out"
+}
+
 test_a_connection_event_ends_only_links_made_before_it() {
     # C.12.5, C.13.3, T29 and T47: a link records when it was made by a clock NTP cannot move. A connection after
     # that ends it; one at the same hundredth, one before it, or another client's leaves it. A link of an earlier

@@ -269,6 +269,7 @@ act_health() {
 
     group 'Connection events'
     events_health
+    ledger_health
 
     group 'Backup of the CA'
     backup_health
