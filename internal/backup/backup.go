@@ -42,12 +42,66 @@ A refusal is "REFUSED: <reason>" on standard error with exit status 2; value exi
 // Schema is the version of the manifest. A backup of another schema is never restored (C.16.4).
 const Schema = 1
 
-// The limits of an archive.
+// The limits of an archive, which Pack and Check share (limits). They hold, with room to spare, a server of the
+// scale baseline: 1,000 valid clients, each with its certificate, key and request, and 8,999 revoked ones, whose rows
+// stay in index.txt, whose serials stay in the CRL and whose records of when they were seen stay in the ledger. That
+// is about 13,000 members and 15 MiB.
 const (
-	MaxMembers = 2000
-	MaxFile    = 1024 * 1024
-	MaxTotal   = 20 * 1024 * 1024
+	// MaxMembers counts every header of the archive, the manifest and any folder included.
+	MaxMembers = 40000
+	// MaxFile is the most bytes of a member that none of the limits below names.
+	MaxFile = 1024 * 1024
+	// MaxIndex is the most bytes of pki/index.txt: a row is about 92 bytes, so about 90,000 rows.
+	MaxIndex = 8 * 1024 * 1024
+	// MaxCRL is the most bytes of a CRL: about 70 bytes of PEM for each revoked serial, so about 110,000.
+	MaxCRL = 8 * 1024 * 1024
+	// MaxManifest is the most bytes of a manifest: one entry for each member, at most about 250 bytes each.
+	MaxManifest = 16 * 1024 * 1024
+	// MaxTotal is the most bytes of all the members together; Check holds them all in memory.
+	MaxTotal = 64 * 1024 * 1024
 )
+
+// maxSize is the most bytes a member of kind k may hold.
+func maxSize(k kind) int64 {
+	switch k {
+	case kindManifest:
+		return MaxManifest
+	case kindIndex:
+		return MaxIndex
+	case kindCRL:
+		return MaxCRL
+	}
+	return MaxFile
+}
+
+// limits is the precondition Pack and Check share: how many members an archive holds, how large each one is for its
+// kind, and how large they are together. Pack counts what it is about to write with it, and Check what it reads, so
+// a backup is never made that Check would refuse for its size.
+type limits struct {
+	count int
+	total int64
+}
+
+// member counts one more header of the archive, a folder or a file.
+func (l *limits) member() error {
+	l.count++
+	if l.count > MaxMembers {
+		return refuse("more than %d members", MaxMembers)
+	}
+	return nil
+}
+
+// file counts the bytes of a regular member of kind k, after member counted its header.
+func (l *limits) file(name string, k kind, size int64) error {
+	if most := maxSize(k); size > most {
+		return refuse("member %s is larger than %d bytes", say(name), most)
+	}
+	l.total += size
+	if l.total > MaxTotal {
+		return refuse("the members together are larger than %d bytes", MaxTotal)
+	}
+	return nil
+}
 
 // Mark is the first line of a server.conf made by this tool's setup.
 const Mark = "# Created by Darban OVPN server-setup."
