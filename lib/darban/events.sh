@@ -545,13 +545,14 @@ events_health() {
     if (( HEALTH_BAD + HEALTH_WARN == before )); then check ok 'Connection events are seen: a link ends at the first connection'; fi
 }
 ledger_health() {
-    # Records that cannot be read: each stops what wants it, and is left as it is, so only the owner can end it. Says
+    # Records that cannot be read: each stops what wants it, and is left as it is, so only the owner can end it. A
+    # client's record only says when it was seen: a warning. A kept file's holds a key past its time: a problem. Says
     # nothing when there is none.
     local clients shares
     clients=$("$DARBAN_CORE" ledger client check --dir "$LEDGER_DIR" 2>/dev/null | awk -F '\t' '$1 == "damaged" {print $2}' | join_lines) || clients=''
     shares=$(share_record_damaged | join_lines) || shares=''
     if [[ -n $clients ]]; then
-        check bad "The record of when these clients were seen cannot be read, so their connections are not recorded: $(safe_text "$clients") $S_ARROW delete each from $LEDGER_DIR, and it starts again"
+        check warn "The record of when these clients were seen cannot be read, so their connections are not recorded: $(safe_text "$clients") $S_ARROW delete each from $LEDGER_DIR, and it starts again"
     fi
     if [[ -n $shares ]]; then
         check bad "The record of these profiles kept on the server cannot be read, so they are not deleted on time: $(safe_text "$shares") $S_ARROW delete each <name>.share from $OUT_DIR, and the five-minute check makes it again"
