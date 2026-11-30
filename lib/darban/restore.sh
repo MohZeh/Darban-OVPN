@@ -220,7 +220,16 @@ restore_commit() {
             || { RESTORE_WHY="the record of when $name was seen could not be put back in $LEDGER_DIR"; return 1; }
     done
     restore_extras_note "$stage/files/clients" || true
-    dns_restore_check || true
+    # DNS on this server as it runs now is kept before it is built from the backup: a rollback puts it back, so
+    # Unbound answers again on the gateway the old server.conf gives clients. Kept once; a resume finds it kept.
+    if [[ -z $(journal_value saved_dns) ]]; then
+        dns_restore_take "$stage" || { RESTORE_WHY='the DNS files of this server could not be kept for a rollback'; return 1; }
+        journal_write saved_dns=yes "unbound_state=$(dns_unit_state unbound.service)" \
+            "resolvconf_state=$(dns_unit_state unbound-resolvconf.service)" || return 1
+    fi
+    # C.16.7: DNS never fails a restore, but a failure is said, not hidden.
+    dns_restore_check || warn "DNS for clients could not be set up from the backup: server.conf could not be written. Settings > DNS on this server sets it again."
+    restore_failpoint dns || return 1
     if ! restore_nat; then journal_write nat=failed || return 1; fi
     # Connection events, when this server can have them: the lines go into the new server.conf while OpenVPN is off.
     if ! events_lines_on && ! events_blocker >/dev/null; then
@@ -416,6 +425,11 @@ act_restore_rollback() {
         rm -f -- "$LEDGER_DIR/$name" 2>/dev/null || true
         if [[ -e $LEDGER_DIR/$name ]]; then failed+="${failed:+, }$LEDGER_DIR/$name"; fi
     done
+    # DNS on this server as it ran before the restore, before NAT, which reads the flag that sends DNS here.
+    if [[ $(journal_value saved_dns) == yes ]] \
+        && ! dns_restore_back "$(journal_value stage)" "$(journal_value unbound_state)" "$(journal_value resolvconf_state)"; then
+        failed+="${failed:+, }DNS on this server (Unbound's file, the zone of blocked names and the flag that sends DNS here)"
+    fi
     if ! restore_nat; then failed+="${failed:+, }the NAT rules"; fi
     if ! restore_unit_as_before; then failed+="${failed:+, }OpenVPN as it was (active $(journal_value unit_active), enabled at boot $(journal_value unit_enabled))"; fi
     if [[ -n $failed ]]; then
