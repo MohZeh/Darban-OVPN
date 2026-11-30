@@ -118,15 +118,28 @@ func (s *Stores) check() error {
 	return nil
 }
 
-// readOuter is the outer manifest in a file, decoded strictly.
-func readOuter(path string) (*OuterManifest, error) {
+// readManifest decodes a manifest in a file strictly into v. A manifest lists every member, so it may be larger than
+// strictjson.Read takes: up to MaxManifest, the size Pack and Check allow it.
+func readManifest(path string, v any) error {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, MaxManifest+1))
+	if err != nil {
+		return err
+	}
+	if len(data) > MaxManifest {
+		return fmt.Errorf("%s is larger than %d bytes", path, MaxManifest)
+	}
+	return strictjson.Decode(data, v)
+}
+
+// readOuter is the outer manifest in a file, decoded strictly.
+func readOuter(path string) (*OuterManifest, error) {
 	var m OuterManifest
-	if err := strictjson.Read(f, &m); err != nil {
+	if err := readManifest(path, &m); err != nil {
 		return nil, err
 	}
 	if m.Schema != Schema {

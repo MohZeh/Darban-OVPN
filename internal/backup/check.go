@@ -25,10 +25,9 @@ type member struct {
 	data []byte
 }
 
-// Check reads the archive whole, in memory, and checks it: every member against the closed list, the manifest
-// inside, each member against its checksum there, and each member's bytes as the kind of file its name says. Only
-// when all of that passed are the members written into stage, which must be empty, under the names of the closed
-// list. Then it prints the facts restore.sh reads.
+// Check reads the archive whole, in memory, and checks it (inspect). Only when all of that passed are the members
+// written into stage, which must be empty, under the names of the closed list. Then it prints the facts restore.sh
+// reads.
 func Check(archive, stage string, stdout io.Writer) error {
 	entries, err := os.ReadDir(stage)
 	if err != nil {
@@ -37,9 +36,52 @@ func Check(archive, stage string, stdout io.Writer) error {
 	if len(entries) != 0 {
 		return refuse("the staging folder is not empty")
 	}
-	members, err := readArchive(archive)
+	c, err := inspect(archive)
 	if err != nil {
 		return err
+	}
+	// Written only now, each under its name of the closed list, in folders made here: nothing of the archive decides
+	// where a file goes.
+	for _, m := range c.members {
+		path := filepath.Join(stage, filepath.FromSlash(m.name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return err
+		}
+		if err := writeNew(path, m.data); err != nil {
+			return err
+		}
+	}
+	created, host, version := c.inner.Created, c.inner.Host, c.inner.Version
+	if !createdPattern.MatchString(created) {
+		created = ""
+	}
+	if !hostPattern.MatchString(host) {
+		host = ""
+	}
+	if !versionPattern.MatchString(version) {
+		version = ""
+	}
+	valid, revoked := indexCounts(c.byName["pki/index.txt"].data)
+	fmt.Fprintf(stdout, "schema=%d\ncreated=%s\nhost=%s\nversion=%s\nca_fingerprint=%s\nvalid=%d\nrevoked=%d\nserver_id=%s\nsequence=%d\n",
+		Schema, created, host, version, c.fingerprint, valid, revoked, c.inner.ServerID, c.inner.Sequence)
+	return nil
+}
+
+// inspected is an archive that passed inspect.
+type inspected struct {
+	members     []member
+	byName      map[string]*member
+	inner       Inner
+	fingerprint string
+}
+
+// inspect reads an archive whole, in memory, and checks it: every member against the closed list and the limits, the
+// manifest inside, each member against its checksum there, and each member's bytes as the kind of file its name says.
+// It writes nothing. Check runs it before anything is restored, and Pack on the archive it just made.
+func inspect(archive string) (*inspected, error) {
+	members, err := readArchive(archive)
+	if err != nil {
+		return nil, err
 	}
 	byName := map[string]*member{}
 	for i := range members {
@@ -48,14 +90,14 @@ func Check(archive, stage string, stdout io.Writer) error {
 	// C.16.4: an archive whose schema is not known is never restored.
 	manifest := byName["manifest.json"]
 	if manifest == nil {
-		return refuse("the archive has no manifest.json, so its schema is not known")
+		return nil, refuse("the archive has no manifest.json, so its schema is not known")
 	}
 	var inner Inner
 	if err := strictjson.Decode(manifest.data, &inner); err != nil {
 		if strictjson.IsRefused(err) {
-			return refuse("manifest.json is not valid: %s", strings.TrimPrefix(err.Error(), "json: "))
+			return nil, refuse("manifest.json is not valid: %s", strings.TrimPrefix(err.Error(), "json: "))
 		}
-		return err
+		return nil, err
 	}
 	var files, odd []string
 	for _, m := range members {
@@ -73,53 +115,29 @@ func Check(archive, stage string, stdout io.Writer) error {
 	}
 	if len(odd) != 0 {
 		sort.Strings(odd)
-		return refuse("the members do not match manifest.json: %s", strings.Join(odd, ", "))
+		return nil, refuse("the members do not match manifest.json: %s", strings.Join(odd, ", "))
 	}
 	sort.Strings(files)
 	for _, name := range files {
 		m, listed := byName[name], inner.Members[name]
 		if sha256Hex(m.data) != listed.SHA256 || int64(len(m.data)) != listed.Size {
-			return refuse("%s does not match its checksum in manifest.json", name)
+			return nil, refuse("%s does not match its checksum in manifest.json", name)
 		}
 	}
 	for _, name := range files {
 		m := byName[name]
 		if err := checkData(m.kind, m.data); err != nil {
-			return refuse("%s is not valid data: %s", name, err)
+			return nil, refuse("%s is not valid data: %s", name, err)
 		}
 	}
 	fingerprint, err := caFingerprint(byName["pki/ca.crt"].data)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if inner.CAFingerprint != "" && inner.CAFingerprint != fingerprint {
-		return refuse("manifest.json names another CA than the one pki/ca.crt holds")
+		return nil, refuse("manifest.json names another CA than the one pki/ca.crt holds")
 	}
-	// Written only now, each under its name of the closed list, in folders made here: nothing of the archive decides
-	// where a file goes.
-	for _, m := range members {
-		path := filepath.Join(stage, filepath.FromSlash(m.name))
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			return err
-		}
-		if err := writeNew(path, m.data); err != nil {
-			return err
-		}
-	}
-	created, host, version := inner.Created, inner.Host, inner.Version
-	if !createdPattern.MatchString(created) {
-		created = ""
-	}
-	if !hostPattern.MatchString(host) {
-		host = ""
-	}
-	if !versionPattern.MatchString(version) {
-		version = ""
-	}
-	valid, revoked := indexCounts(byName["pki/index.txt"].data)
-	fmt.Fprintf(stdout, "schema=%d\ncreated=%s\nhost=%s\nversion=%s\nca_fingerprint=%s\nvalid=%d\nrevoked=%d\nserver_id=%s\nsequence=%d\n",
-		Schema, created, host, version, fingerprint, valid, revoked, inner.ServerID, inner.Sequence)
-	return nil
+	return &inspected{members, byName, inner, fingerprint}, nil
 }
 
 var (
@@ -139,8 +157,8 @@ func readArchive(archive string) ([]member, error) {
 	tr := tar.NewReader(f)
 	seen := map[string]bool{}
 	var members []member
-	var total int64
-	for count := 1; ; count++ {
+	var size limits
+	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
 			break
@@ -151,8 +169,8 @@ func readArchive(archive string) ([]member, error) {
 			}
 			return nil, refuse("the archive cannot be read: %v", err)
 		}
-		if count > MaxMembers {
-			return nil, refuse("more than %d members", MaxMembers)
+		if err := size.member(); err != nil {
+			return nil, err
 		}
 		name := strings.TrimPrefix(hdr.Name, "./")
 		dir := hdr.Typeflag == tar.TypeDir
@@ -179,14 +197,10 @@ func readArchive(archive string) ([]member, error) {
 		if !ok {
 			return nil, refuse("member %s is not one a backup holds", say(name))
 		}
-		if hdr.Size > MaxFile {
-			return nil, refuse("member %s is larger than %d bytes", name, MaxFile)
+		if err := size.file(name, k, hdr.Size); err != nil {
+			return nil, err
 		}
-		total += hdr.Size
-		if total > MaxTotal {
-			return nil, refuse("the members together are larger than %d bytes", MaxTotal)
-		}
-		data, err := io.ReadAll(io.LimitReader(tr, MaxFile+1))
+		data, err := io.ReadAll(io.LimitReader(tr, hdr.Size+1))
 		if err != nil || int64(len(data)) != hdr.Size {
 			return nil, refuse("the archive cannot be read: member %s is cut short", name)
 		}

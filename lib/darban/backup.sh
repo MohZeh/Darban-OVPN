@@ -76,7 +76,8 @@ backup_pack() {
     command -v age >/dev/null || { BACKUP_WHY='age is not installed'; return 1; }
     { install -d -o root -g root -m 700 "$PKI_BACKUP_DIR" 2>/dev/null || install -d -m 700 "$PKI_BACKUP_DIR"; } && chmod 700 "$PKI_BACKUP_DIR" || { BACKUP_WHY="$PKI_BACKUP_DIR cannot be made"; return 1; }
     dir=$(mktemp -d "$PKI_BACKUP_DIR/.new.XXXXXXXX") || { BACKUP_WHY='no room for a new backup'; return 1; }
-    # The manifests of the backups here give the next sequence number, by which the newest are kept.
+    # The manifests of the backups here give the next sequence number, by which the newest are kept. Pack removes the
+    # .new.* folders a stopped backup left, checks the archive as a restore would, and refuses one that would not restore.
     if ! facts=$("$DARBAN_CORE" backup pack --out "$dir/archive.tar" --inner "$dir/inner.json" --pki "$DARBAN_PKI" \
         --server "$DARBAN_SERVER_DIR" --config "$CONFIG_DIR" --ledger "$LEDGER_DIR" --host "$(backup_host)" --version "$DARBAN_VERSION" \
         --server-id "$SERVER_ID_FILE" --backups "$PKI_BACKUP_DIR" 2>&1); then
@@ -91,17 +92,21 @@ backup_place() {
     # place, "latest" moved to them, and the oldest pruned.
     local tmp=$1 encryption=$2 reason=$3 name stamp link
     rm -f -- "$tmp/archive.tar"
-    sync -- "$tmp/archive.tar.age" 2>/dev/null || sync
+    if ! sync -- "$tmp/archive.tar.age"; then rm -rf -- "$tmp"; BACKUP_WHY='the archive could not be written to the disk'; return 1; fi
     stamp=$(date -u +%Y%m%dT%H%M%SZ)
     name=darban-pki-$(backup_host)-$stamp
     while [[ -e $PKI_BACKUP_DIR/$name.tar.age ]]; do name=darban-pki-$(backup_host)-$stamp-$RANDOM; done
     if ! mv -- "$tmp/archive.tar.age" "$PKI_BACKUP_DIR/$name.tar.age"; then rm -rf -- "$tmp"; BACKUP_WHY='the archive could not be put in place'; return 1; fi
-    sync -- "$PKI_BACKUP_DIR" 2>/dev/null || true
     if ! "$DARBAN_CORE" backup outer --inner "$tmp/inner.json" --archive "$PKI_BACKUP_DIR/$name.tar.age" --encryption "$encryption" >"$tmp/manifest.json" \
-        || ! chmod 600 "$tmp/manifest.json" || ! mv -- "$tmp/manifest.json" "$PKI_BACKUP_DIR/$name.manifest.json"; then
-        rm -rf -- "$tmp"; BACKUP_WHY='its manifest could not be written'; return 1
+        || ! chmod 600 "$tmp/manifest.json" || ! sync -- "$tmp/manifest.json" || ! mv -- "$tmp/manifest.json" "$PKI_BACKUP_DIR/$name.manifest.json"; then
+        rm -rf -- "$tmp"; rm -f -- "$PKI_BACKUP_DIR/$name.tar.age"; BACKUP_WHY='its manifest could not be written'; return 1
     fi
     rm -rf -- "$tmp"
+    # Both new names are on the disk before "latest" names them; when they cannot be, the backup is not kept.
+    if ! sync -- "$PKI_BACKUP_DIR"; then
+        rm -f -- "$PKI_BACKUP_DIR/$name.tar.age" "$PKI_BACKUP_DIR/$name.manifest.json"
+        BACKUP_WHY="$PKI_BACKUP_DIR could not be written to the disk"; return 1
+    fi
     # The names "latest" change in one step each.
     for link in tar.age manifest.json; do
         ln -sfn -- "$name.$link" "$PKI_BACKUP_DIR/.latest.$link" && mv -T -f -- "$PKI_BACKUP_DIR/.latest.$link" "$PKI_BACKUP_DIR/latest.$link"
