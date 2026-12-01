@@ -140,6 +140,21 @@ func parseRecord(data []byte) (*record, bool) {
 	return r, true
 }
 
+// offeredRE is the name a profile is offered under, as darban writes it in the field "file" of a record: Latin
+// letters, digits, - and _, at most 40 characters (internal/ledger, Offered).
+var offeredRE = regexp.MustCompile(`^[A-Za-z0-9_-]{1,40}$`)
+
+// offered is the name, without .ovpn, the profile of the link is offered under: the field "file" darban wrote, or
+// the client's ID, which is the name of a client made before v1.1 and of a link made before this field.
+func (r *record) offered() string {
+	for _, f := range r.extra {
+		if f.key == "file" && offeredRE.MatchString(f.value) {
+			return f.value
+		}
+	}
+	return r.name
+}
+
 func isKnown(key string) bool {
 	for _, k := range knownFields {
 		if k == key {
@@ -239,8 +254,9 @@ func (s *Store) Find(token string) *record {
 	return r
 }
 
-// Take returns the profile of a link and counts the download. The link stays until the first connection. ok is
-// false for a link that is gone, and for one whose files cannot be read or written, which is refused as gone.
+// Take returns the name the profile of a link is offered under, and the profile, and counts the download. The link
+// stays until the first connection. ok is false for a link that is gone, and for one whose files cannot be read or
+// written, which is refused as gone.
 func (s *Store) Take(token string) (name string, data []byte, ok bool) {
 	key := tokenHash(token)
 	err := s.locked(func() error {
@@ -259,7 +275,7 @@ func (s *Store) Take(token string) (name string, data []byte, ok bool) {
 			s.logf("link record not written, download refused: %s: %s", r.name, describe(err))
 			return nil
 		}
-		name, data, ok = r.name, profile, true
+		name, data, ok = r.offered(), profile, true
 		return nil
 	})
 	if err != nil {

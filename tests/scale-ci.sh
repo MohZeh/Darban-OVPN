@@ -16,6 +16,8 @@
 # Each part keeps its own summary table, rows and comparison. After the parts, a backup of the whole server is made
 # and checked as a restore checks it, in the table of the last part.
 set -Eeuo pipefail
+# shellcheck source=tests/lib-ids.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib-ids.sh"
 [[ ${1:-} == --i-know && ${2:-} =~ ^[0-9]+$ && -n ${3:-} ]] || { echo 'This reconfigures the machine. Use only on a disposable one: scale-ci.sh --i-know <valid clients> commands|menu|crl|all [results folder]' >&2; exit 2; }
 CLIENTS=$2
 PART=$3
@@ -480,10 +482,12 @@ if want menu; then
     profile menu 'opening the menu, traced' "$WORK/menu.trace"
     # From a script, as tests/vm-reboot.sh creates one: the menu opens, takes the name, and closes.
     measure create 'create one client, from opening the menu to leaving it' 1 "printf '1\\nscale-new\\n0\\n' | darban"
-    [[ -s /root/openvpn-clients/scale-new.ovpn ]] || { echo 'FAIL: the new client has no profile.'; exit 1; }
+    # A new client has a random ID, and its name in its record (#110).
+    new_id=$(cn_of scale-new)
+    [[ -s /root/openvpn-clients/$new_id.ovpn ]] || { echo 'FAIL: the new client has no profile.'; exit 1; }
     # Read from the index itself: a darban list would take minutes and measure nothing.
-    valid=$(awk -F '\t' '$1 == "V" && $6 ~ /\/CN=scale-/ {n++} $1 == "V" && $6 ~ /\/CN=scale-new$/ {new++} END {printf "%d %d\n", n, new}' "$PKI/index.txt")
-    [[ $valid == "$(( CLIENTS + 1 )) 1" ]] || { echo "FAIL: index.txt has valid clients and rows of scale-new: $valid, not $(( CLIENTS + 1 )) 1."; exit 1; }
+    valid=$(awk -F '\t' -v id="/CN=$new_id" '$1 == "V" && $6 ~ /\/CN=scale-/ {n++} $1 == "V" && $6 == id {new++} END {printf "%d %d\n", n, new}' "$PKI/index.txt")
+    [[ $valid == "$CLIENTS 1" ]] || { echo "FAIL: index.txt has valid clients of the setup and rows of scale-new: $valid, not $CLIENTS 1."; exit 1; }
     # The same, with the base: the time to the menu's question, then leaving it; and a client of its own name each run.
     compare menu 'open the menu until it asks "Choose [0-9]", then leave it' '' \
         "python3 tests/time-to-text.py $LIMIT 'Choose [0-9]' '0\r' -- darban" \
@@ -492,13 +496,22 @@ if want menu; then
     # index, so a run that finds one more than the run before it, as each new run does after the base's, is slower for
     # that alone. The profiles of the runs before are put aside, and counted from there.
     mkdir -p "$WORK/kept-cmp"
+    # The files of a run of the base are named scale-cmp-<run>; those of this change by a random ID, whose record
+    # carries the name (#110).
+    cmp_files() {
+        local id
+        find /root/openvpn-clients -maxdepth 1 -name 'scale-cmp-*'
+        while IFS=$'\t' read -r _ id _; do
+            find /root/openvpn-clients -maxdepth 1 -name "$id.*"
+        done < <(/usr/local/lib/darban/darban-core ledger client names --dir /var/lib/darban/clients | awk -F '\t' '$3 ~ /^scale-cmp-/')
+    }
     prepare_create() {
-        find /root/openvpn-clients -maxdepth 1 -name 'scale-cmp-*' -exec mv -t "$WORK/kept-cmp" -- {} +
+        cmp_files | xargs -r mv -t "$WORK/kept-cmp" --
     }
     compare create 'create one client, from opening the menu to leaving it' prepare_create \
         "printf '1\nscale-cmp-@RUN@\n0\n' | darban" "printf '1\nscale-cmp-@RUN@\n0\n' | bash $BASE_DIR/darban"
     if (( COMPARE )); then
-        made=$(find /root/openvpn-clients "$WORK/kept-cmp" -maxdepth 1 -name 'scale-cmp-*.ovpn' -size +0 | wc -l)
+        made=$( { cmp_files; find "$WORK/kept-cmp" -maxdepth 1; } | grep -c '\.ovpn$' || true)
         (( made >= 4 )) || { echo "FAIL: the compared runs made $made profiles, not one each."; exit 1; }
     fi
 fi

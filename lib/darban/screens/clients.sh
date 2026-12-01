@@ -68,29 +68,29 @@ scr_list_menu() {
 }
 scr_create_client() {
     # scr_create_client [suggested name]: with a suggestion, Enter takes it; without one, Enter cancels.
-    local suggested=${1:-} name similar reason reused=0
-    local hint='Use 1-64 letters, digits, _ or -, starting with a letter or digit. It cannot be "server" or only digits.'
+    local suggested=${1:-} name similar reused=0 id
+    local hint='Use 1-64 characters, in any language, not starting or ending with a space.'
     profile_preconditions || return 1
-    info 'A name for this person or device, such as ali-phone. Letters, digits, _ and - only.'
+    info 'A name for this person or device, such as ali-phone, in any language.'
     if [[ -n $suggested ]]; then info "Press Enter to use $suggested, or type a name and press Enter."; fi
     say
     while :; do
         if [[ -n $suggested ]]; then
             ask "Client name [$suggested]: " || { cancelled; return 0; }
             REPLY=${REPLY:-$suggested}
-            if ! valid_name "$REPLY"; then warn "$hint"; continue; fi
+            if ! valid_client_name "$REPLY"; then warn "$hint"; continue; fi
         else
-            prompt_valid 'New client name (Enter = cancel): ' valid_name "$hint" || return 0
+            prompt_valid 'New client name (Enter = cancel): ' valid_client_name "$hint" || return 0
         fi
         name=$REPLY
         reused=0
+        # A new client gets an ID of its own, so only a client with a valid certificate keeps a name from another.
+        if name_in_use "$name"; then
+            warn "\"$name\" cannot be used: it still has a valid certificate."
+            continue
+        fi
         if name_taken "$name"; then
-            reason=$(name_reuse_block_reason "$name")
-            if [[ -n $reason ]]; then
-                warn "\"$name\" cannot be used: $reason"
-                continue
-            fi
-            confirm_name_reuse "$name" || { say; continue; }
+            info "\"$name\" was revoked before. Its old .ovpn files stay blocked; only the new file will connect."
             reused=1
         fi
         break
@@ -101,20 +101,21 @@ scr_create_client() {
         confirm_choice "Create \"$name\" anyway?" 'No, do not create it' "Create $name" caution || { cancelled; return 0; }
     fi
     act_client_create "$name" "$reused"
+    id=$CREATED_ID
     say
     if (( ! UI_TTY )); then
         # A script has nobody to answer the sharing questions.
-        download_panel "$OUT_DIR/$name.ovpn" "Client \"$name\" created and verified"
+        download_panel "$OUT_DIR/$id.ovpn" "Client \"$name\" created and verified"
         no_pause
     fi
     ok "Client \"$name\" created and verified"
     say
-    share_client "$name"
-    if ! { (( SHARED )) && wait_for_connection "$name"; }; then pause; fi
+    share_client "$id"
+    if ! { (( SHARED )) && wait_for_connection "$id"; }; then pause; fi
     no_pause
 }
 scr_revoke_client() {
-    local name state client_serial db_serial pending unknown data rc=0
+    local name label state client_serial db_serial pending unknown data rc=0
     pending=$(revocation_pending_names | join_lines) || pending=''
     if [[ -n $pending ]]; then
         urgent "Revoked but NOT blocked yet: $(safe_text "$pending"). Finish this first: Maintenance $S_CRUMB 2, or: sudo darban repair-crl"
@@ -122,6 +123,7 @@ scr_revoke_client() {
     fi
     pick_client 'Revoke which client?' can_revoke revoke_block_reason || return 0
     name=$PICKED
+    label=$(client_label "$name")
     state=$(client_index_status "$name")
     [[ $state == V ]] || { warn "Client is not uniquely valid: ${state:-not found}"; return 1; }
     client_cert_safe "$name" || {
@@ -143,21 +145,21 @@ scr_revoke_client() {
         warn 'Client certificate serial does not match the CA index. No changes made.'; return 1;
     }
     say
-    printf '%sRevoking %s is PERMANENT:%s\n' "$C_BOLD" "$name" "$C_RESET"
+    printf '%sRevoking %s is PERMANENT:%s\n' "$C_BOLD" "$label" "$C_RESET"
     bullet 'every copy of its .ovpn profile stops working for new connections'
     bullet 'this certificate can never be restored; only a new one can be issued later'
     bullet 'the server-side copy is deleted; copies on devices cannot be deleted remotely'
     say
-    confirm_choice "Revoke $name permanently?" 'No, keep this client' "Revoke $name" danger "$name" || { cancelled; return 0; }
+    confirm_choice "Revoke $label permanently?" 'No, keep this client' "Revoke $label" danger "$label" || { cancelled; return 0; }
     capture_records data act_client_revoke "$name" "$client_serial" "$db_serial" || rc=$?
     if (( rc != 0 && rc != ACT_PARTIAL )); then return "$rc"; fi
     if [[ $'\n'$data$'\n' == *$'\n'open_session$'\t'* ]]; then restart_for_revoked "$name"; fi
     say
     if (( rc == ACT_PARTIAL )); then
-        warn "$name is revoked; link cleanup unfinished. Finish it: Maintenance $S_CRUMB 2, or: sudo darban repair-crl"
+        warn "$label is revoked; link cleanup unfinished. Finish it: Maintenance $S_CRUMB 2, or: sudo darban repair-crl"
         return 1
     fi
-    ok "$name is revoked."
+    ok "$label is revoked."
 }
 scr_share_protocol() {
     # scr_share_protocol: sets PICKED_PROTOCOL to auto, udp or tcp. Asked only when the server listens on both, once;
@@ -213,10 +215,13 @@ scr_links_and_files() {
     if (( any_read )); then info 'file read: the file was read after it was made; Darban cannot tell by whom.'; fi
     say
     if (( ${#kinds[@]} == 0 )); then info 'No open links and no files on the server. Share a profile from menu 5.'; return 0; fi
+    # Each by the name of its client, as the list of clients shows it.
+    local -A CLIENT_LABELS=()
+    client_labels_load || true
     for i in "${!kinds[@]}"; do
         if [[ ${kinds[i]} == link ]] && { (( i == 0 )); }; then menu_group 'OPEN LINKS'; fi
         if [[ ${kinds[i]} == file ]] && { (( i == 0 )) || [[ ${kinds[i - 1]} == link ]]; }; then menu_group 'FILES ON THE SERVER'; fi
-        printf '  %s%3d%s  %-20s %s\n' "$C_KEY" $((i + 1)) "$C_RESET" "$(safe_text "${names[i]}")" "${details[i]}"
+        printf '  %s%3d%s  %-20s %s\n' "$C_KEY" $((i + 1)) "$C_RESET" "$(safe_text "${CLIENT_LABELS[${names[i]}]-${names[i]}}")" "${details[i]}"
     done
     say
     while :; do
@@ -275,6 +280,7 @@ scr_file_delete() {
 }
 scr_connected() {
     local data rc=0 kind name address since epoch received sent transport protocol out line
+    local -A CLIENT_LABELS=()
     { data=$(act_sessions 3>&1 1>&4); } 4>&1 || rc=$?
     if (( rc == ACT_UNAVAILABLE )); then
         info "Not available: this needs $(engine_sessions_need)."
@@ -282,13 +288,15 @@ scr_connected() {
     fi
     if (( rc != 0 )); then fail 'The OpenVPN management interface did not answer.'; return 1; fi
     if [[ -z $data ]]; then info 'No client is connected right now.'; return 0; fi
+    # Each by its name, as the list of clients shows it.
+    client_labels_load || true
     # Built first and written at once, like the client list: a reader that stops early, such as grep -q, then
     # finds everything already in the pipe, and the tool does not end on a closed pipe halfway through.
     printf -v out '  %s%-20s %-15s %-8s %-13s %s%s\n' "$C_BOLD" CLIENT ADDRESS PROTOCOL 'CONNECTED FOR' 'TRAFFIC (down / up)' "$C_RESET"
     while IFS=$'\t' read -r kind name address since epoch received sent transport; do
         if [[ $address == - ]]; then address=''; fi
         case $transport in udp) protocol=UDP ;; tcp) protocol=TCP ;; *) protocol='?' ;; esac
-        printf -v line '  %-20s %-15s %-8s %-13s %s\n' "$(safe_text "$name")" "$(safe_text "$address")" "$protocol" \
+        printf -v line '  %-20s %-15s %-8s %-13s %s\n' "$(safe_text "${CLIENT_LABELS[$name]-$name}")" "$(safe_text "$address")" "$protocol" \
             "$(duration_since "$epoch")" "$(human_bytes "$sent") / $(human_bytes "$received")"
         out+=$line
     done <<<"$data"

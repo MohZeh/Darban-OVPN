@@ -72,6 +72,16 @@ type listed struct {
 type listedRow struct {
 	rank, cn, label, e, day, state, seen string
 	epoch                                int64
+	named                                string // the name in the client's record, "" when it has none
+}
+
+// shown is how the list names a client: the name in its record, or its ID, which is the name of a client made before
+// v1.1.
+func (r listedRow) shown() string {
+	if r.named != "" {
+		return r.named
+	}
+	return r.cn
 }
 
 type listedBlock struct {
@@ -121,11 +131,19 @@ func listOf(idx *Index, o Options) listed {
 		if label == "VALID" {
 			seenOf = append(seenOf, len(l.rows))
 		}
-		l.rows = append(l.rows, listedRow{rank, row.CN, label, strconv.FormatInt(e, 10), day, names.Get(row.CN).State(), "-", e})
+		l.rows = append(l.rows, listedRow{rank, row.CN, label, strconv.FormatInt(e, 10), day, names.Get(row.CN).State(), "-", e, ""})
 	}
-	each(len(seenOf), func(i int) {
-		r := &l.rows[seenOf[i]]
-		r.seen = clientLastSeen(o.Ledger, r.cn)
+	wantSeen := make([]bool, len(l.rows))
+	for _, i := range seenOf {
+		wantSeen[i] = true
+	}
+	each(len(l.rows), func(i int) {
+		r := &l.rows[i]
+		seen, named := clientRecord(o.Ledger, r.cn)
+		r.named = named
+		if wantSeen[i] {
+			r.seen = seen
+		}
 	})
 	var certOf []int
 	for _, cn := range names.Order {
@@ -224,18 +242,21 @@ func each(n int, f func(int)) {
 	wg.Wait()
 }
 
-// clientLastSeen is ledger_value <cn> last_seen of lib/darban/events.sh: when the client was last seen, from its
-// record, or "-" when it has none, or a record that cannot be read. The list only shows it, so such a record is not
-// an error here; the diagnostics name it.
-func clientLastSeen(dir, cn string) string {
+// clientRecord is ledger_value <cn> last_seen and name of lib/darban/events.sh: when the client was last seen, from
+// its record, or "-" when it has none; and its name, or "". A record that cannot be read gives neither: the list only
+// shows them, so it is not an error here; the diagnostics name it.
+func clientRecord(dir, cn string) (seen, named string) {
 	if dir == "" || !ledger.ValidID(cn) {
-		return "-"
+		return "-", ""
 	}
 	c, _, err := ledger.ReadClient(dir, cn)
-	if err != nil || c.LastSeen == "" {
-		return "-"
+	if err != nil {
+		return "-", ""
 	}
-	return c.LastSeen
+	if c.LastSeen == "" {
+		return "-", c.Name
+	}
+	return c.LastSeen, c.Name
 }
 
 // Stats writes "stats <valid> <revoked> <expired> <expiring soon>" (client_stats in lib/darban/clients.sh).

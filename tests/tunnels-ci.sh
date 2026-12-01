@@ -10,6 +10,8 @@
 # It fails when a tunnel does not connect, when a transfer does not finish, when more than MAX_LOSS_PERCENT of the
 # pings are lost, or when Connected now does not list every tunnel. A slow time or a high CPU fails nothing.
 set -Eeuo pipefail
+# shellcheck source=tests/lib-ids.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib-ids.sh"
 [[ ${1:-} == --i-know && ${2:-} =~ ^[0-9]+$ ]] || { echo 'This reconfigures the machine. Use only on a disposable one: tunnels-ci.sh --i-know <tunnels> [results folder]' >&2; exit 2; }
 COUNT=$2
 (( COUNT >= 2 && COUNT <= 200 )) || { echo 'From 2 to 200 tunnels.' >&2; exit 2; }
@@ -94,9 +96,11 @@ names=()
 for (( i = 1; i <= COUNT; i++ )); do
     name=$(printf 'tunnel-%03d' "$i")
     printf '1\n%s\n0\n' "$name" | darban >"$WORK/create-$i.log" 2>&1 || { cat "$WORK/create-$i.log"; fail "the tool could not create $name"; }
-    [[ -s /root/openvpn-clients/$name.ovpn ]] || fail "$name has no profile"
+    # Its files are named by its ID, which is random (#110).
+    id=$(cn_of "$name") || fail "$name has no ID"
+    [[ -s /root/openvpn-clients/$id.ovpn ]] || fail "$name has no profile"
     # The profile is kept on the server only until its first connection, so each is copied now.
-    cp -- "/root/openvpn-clients/$name.ovpn" "$WORK/$name.ovpn"
+    cp -- "/root/openvpn-clients/$id.ovpn" "$WORK/$name.ovpn"
     names+=("$name")
 done
 echo "PASS: $COUNT clients were created with the tool."

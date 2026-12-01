@@ -4,6 +4,8 @@
 # --i-know. The questions are answered in a real terminal, as a person would. Clients connect over loopback,
 # and one more runs in its own network namespace to send real traffic through the tunnel and the NAT.
 set -Eeuo pipefail
+# shellcheck source=tests/lib-ids.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib-ids.sh"
 [[ ${1:-} == --i-know ]] || { echo 'This reconfigures the machine. Use only on a disposable one: acceptance-ci.sh --i-know [1|2]' >&2; exit 2; }
 # After the install and the first client, the checks come in two parts, so CI runs each on a runner of its own:
 # 1 is revocation, the CRL, the ends of sessions and the connection events; 2 is the settings, the network, links
@@ -211,7 +213,7 @@ Waiting for accept1 to connect => \r
 Choose [0-9] => {Exit}\r
 EOF
 in_terminal welcome 60 darban welcome
-cp /root/openvpn-clients/accept1.ovpn "$LOG/old.ovpn"
+cp "/root/openvpn-clients/$(cn_of accept1).ovpn" "$LOG/old.ovpn"
 echo 'PASS: the first client was created from the end of the install.'
 
 connect "$LOG/old.ovpn" "$LOG/a.log"
@@ -226,10 +228,10 @@ grep -qx 'last_address=127.0.0.1' "$LEDGER/accept1"
 echo "PASS: the real connection reached the client record in about $attempt s: $(tr '\n' ' ' <"$LEDGER/accept1")"
 # E3 and E10': the same connection deletes the file kept on the server, with its record.
 for attempt in $(seq 1 10); do
-    if [[ ! -e /root/openvpn-clients/accept1.ovpn ]]; then break; fi
+    if [[ ! -e "/root/openvpn-clients/$(cn_of accept1).ovpn" ]]; then break; fi
     sleep 1
 done
-[[ ! -e /root/openvpn-clients/accept1.ovpn && ! -e /root/openvpn-clients/accept1.share ]]
+[[ ! -e "/root/openvpn-clients/$(cn_of accept1).ovpn" && ! -e "/root/openvpn-clients/$(cn_of accept1).share" ]]
 echo "PASS: the connection deleted the file kept on the server in about $attempt s."
 for attempt in $(seq 1 10); do
     if darban connected | grep accept1 >/dev/null; then break; fi
@@ -270,7 +272,7 @@ if part 1; then
 
 # Revoked while connected: only this session ends, without restarting OpenVPN for everyone.
 printf '4\naccept1\naccept1\n0\n' | darban | tee "$LOG/revoke.log"
-grep -q 'Active session of accept1 disconnected' "$LOG/revoke.log"
+grep -q "Active session of $(cn_of accept1) disconnected" "$LOG/revoke.log"
 echo 'PASS: revoking ends the active session of that client alone.'
 disconnect
 
@@ -281,7 +283,7 @@ echo 'PASS: the revoked profile was refused.'
 
 printf '1\naccept1\n0\n' | darban
 # A copy: the first connection deletes the file kept on the server, and sharing it by a link takes it off too.
-cp /root/openvpn-clients/accept1.ovpn "$LOG/accept1.ovpn"
+cp "/root/openvpn-clients/$(cn_of accept1).ovpn" "$LOG/accept1.ovpn"
 connect "$LOG/accept1.ovpn" "$LOG/c.log"
 echo 'PASS: a new certificate under the same name connects.'
 disconnect
@@ -312,7 +314,8 @@ KEEPALIVE_OLD=$(grep -E '^keepalive ' "$CONF")
 disconnect
 sed -i 's/^keepalive .*/keepalive 2 10/' "$CONF"
 systemctl restart "$UNIT"
-session_end() { awk -F= '$1=="session_end" {print $2}' "$LEDGER/${1:-accept1}" 2>/dev/null || true; }
+# By the client's name: its record is named by its ID (#110).
+session_end() { awk -F= '$1=="session_end" {print $2}' "$LEDGER/$(cn_of "${1:-accept1}")" 2>/dev/null || true; }
 wait_session_end() {
     # wait_session_end <value before> <seconds> [client]: prints how long the record took, or fails.
     local start=$SECONDS
@@ -327,7 +330,7 @@ kill_client() { kill -9 "$(cat "${1:-$PIDFILE}")"; sleep 1; ip link del "${2:-tu
 # A client stopped by SIGTERM and one killed with kill -9 wait for the same timeout of the server, about two
 # minutes, so they wait side by side: two clients, each with its own device.
 printf '1\nt67kill\n0\n' | darban >/dev/null
-cp /root/openvpn-clients/t67kill.ovpn "$LOG/t67kill.ovpn"
+cp "/root/openvpn-clients/$(cn_of t67kill).ovpn" "$LOG/t67kill.ovpn"
 connect "$PROFILE" "$LOG/t67-term.log"; before=$(session_end)
 connect "$LOG/t67kill.ovpn" "$LOG/t67-kill.log" tun8 "$LOG/t67kill.pid"; before_kill=$(session_end t67kill)
 kill -TERM "$(cat "$PIDFILE")"
@@ -394,7 +397,7 @@ if mountpoint -q "$EVENTS"; then
     systemctl list-dependencies --reverse 'run-darban\x2devents.mount' --no-pager || true
     exit 1
 fi
-runuser -u nobody -- env -i script_type=client-connect common_name=accept1 "$EVENT_SCRIPT"
+runuser -u nobody -- env -i script_type=client-connect common_name="$(cn_of accept1)" "$EVENT_SCRIPT"
 [[ -z $(ls -A "$EVENTS" 2>/dev/null) ]]
 connect "$PROFILE" "$LOG/no-mount.log"; disconnect
 darban status >"$LOG/no-mount-status.log" || true
@@ -402,7 +405,7 @@ grep "The event queue $EVENTS is not mounted" "$LOG/no-mount-status.log" >/dev/n
 systemctl restart darban-events-setup.service darban-events.path
 [[ -e $EVENTS/.mounted ]]
 rm -f "$EVENTS/.mounted"
-runuser -u nobody -- env -i script_type=client-connect common_name=accept1 "$EVENT_SCRIPT"
+runuser -u nobody -- env -i script_type=client-connect common_name="$(cn_of accept1)" "$EVENT_SCRIPT"
 [[ -z $(find "$EVENTS/tmp" "$EVENTS/new" -mindepth 1) ]]
 darban status >"$LOG/no-mark.log" || true
 grep 'is not mounted' "$LOG/no-mark.log" >/dev/null
@@ -498,19 +501,19 @@ if (( USE_UFW )); then ufw allow "$T1_TCP/tcp" >/dev/null; fi
 darban status >"$LOG/t1-status.log" 2>&1 || true
 grep "Listening on TCP $T1_TCP" "$LOG/t1-status.log" >/dev/null
 printf '1\nt1both\n0\n' | darban >/dev/null
-cp /root/openvpn-clients/t1both.ovpn "$LOG/t1both.ovpn"
+cp "/root/openvpn-clients/$(cn_of t1both).ovpn" "$LOG/t1both.ovpn"
 grep -qx "remote 127.0.0.1 $T1_TCP tcp4" "$LOG/t1both.ovpn" && grep -qx 'server-poll-timeout 5' "$LOG/t1both.ovpn"
 # T2 (#117): sharing asks the protocol once when the server has both: 1 automatic, 2 UDP only, 3 TCP only. Each choice
 # keeps only its own remote lines, and Enter gives the profile of before.
 printf '5\nt1both\n3\n2\n0\n' | darban | tee "$LOG/t2-share-tcp.log"
 grep -q 'Which protocol should this profile use?' "$LOG/t2-share-tcp.log"
-grep -qx 'proto tcp4' /root/openvpn-clients/t1both.ovpn && grep -qx "remote 127.0.0.1 $T1_TCP" /root/openvpn-clients/t1both.ovpn
-if grep -q ' udp4$' /root/openvpn-clients/t1both.ovpn; then echo 'FAIL: a profile shared as TCP only has a UDP remote.'; exit 1; fi
+grep -qx 'proto tcp4' "/root/openvpn-clients/$(cn_of t1both).ovpn" && grep -qx "remote 127.0.0.1 $T1_TCP" "/root/openvpn-clients/$(cn_of t1both).ovpn"
+if grep -q ' udp4$' "/root/openvpn-clients/$(cn_of t1both).ovpn"; then echo 'FAIL: a profile shared as TCP only has a UDP remote.'; exit 1; fi
 printf '5\nt1both\n2\n2\n0\n' | darban >/dev/null
-grep -qx 'proto udp4' /root/openvpn-clients/t1both.ovpn && grep -qx 'remote 127.0.0.1 1194' /root/openvpn-clients/t1both.ovpn
-if grep -q ' tcp4$' /root/openvpn-clients/t1both.ovpn; then echo 'FAIL: a profile shared as UDP only has a TCP remote.'; exit 1; fi
+grep -qx 'proto udp4' "/root/openvpn-clients/$(cn_of t1both).ovpn" && grep -qx 'remote 127.0.0.1 1194' "/root/openvpn-clients/$(cn_of t1both).ovpn"
+if grep -q ' tcp4$' "/root/openvpn-clients/$(cn_of t1both).ovpn"; then echo 'FAIL: a profile shared as UDP only has a TCP remote.'; exit 1; fi
 printf '5\nt1both\n\n2\n0\n' | darban >/dev/null
-cmp -s <(sed '/^setenv UV_DARBAN_SHARE /d' /root/openvpn-clients/t1both.ovpn) <(sed '/^setenv UV_DARBAN_SHARE /d' "$LOG/t1both.ovpn")
+cmp -s <(sed '/^setenv UV_DARBAN_SHARE /d' "/root/openvpn-clients/$(cn_of t1both).ovpn") <(sed '/^setenv UV_DARBAN_SHARE /d' "$LOG/t1both.ovpn")
 echo 'PASS: sharing with both asks the protocol; UDP only and TCP only have one remote each, and Enter gives the profile of before.'
 connect "$LOG/t1both.ovpn" "$LOG/t1-both-client.log"
 [[ $(t1_transport "$LOG/t1-both-client.log") == UDP ]] || { echo 'FAIL: a profile with both did not start on UDP.'; exit 1; }
@@ -584,7 +587,7 @@ printf '7\n2\n2\n2\n0\n0\n0\n' | darban | tee "$LOG/t1-tcp.log"
 grep -qx "port $T1_TCP" "$CONF" && grep -qx 'proto tcp4-server' "$CONF"
 if grep -q 'explicit-exit-notify' "$CONF"; then echo 'FAIL: TCP only kept explicit-exit-notify.'; exit 1; fi
 printf '1\nt1tcp\n0\n' | darban >/dev/null
-cp /root/openvpn-clients/t1tcp.ovpn "$LOG/t1tcp.ovpn"
+cp "/root/openvpn-clients/$(cn_of t1tcp).ovpn" "$LOG/t1tcp.ovpn"
 grep -qx 'proto tcp4' "$LOG/t1tcp.ovpn"
 if grep -q 'explicit-exit-notify' "$LOG/t1tcp.ovpn"; then echo 'FAIL: a TCP-only profile has explicit-exit-notify.'; exit 1; fi
 connect "$LOG/t1tcp.ovpn" "$LOG/t1-tcp-client.log"
@@ -932,7 +935,7 @@ ip netns exec "$NS-b" ip link set lo up
 ip netns exec "$NS-b" ip addr add 198.18.0.6/30 dev dt3
 ip netns exec "$NS-b" ip link set dt3 up
 ip netns exec "$NS-b" ip route add default via 198.18.0.5
-sed 's/^remote .*/remote 198.18.0.5 1194/' /root/openvpn-clients/accept2.ovpn > "$LOG/ns-b.ovpn"
+sed 's/^remote .*/remote 198.18.0.5 1194/' "/root/openvpn-clients/$(cn_of accept2).ovpn" > "$LOG/ns-b.ovpn"
 ip netns exec "$NS-b" openvpn --config "$LOG/ns-b.ovpn" --daemon --writepid "$LOG/ns-b.pid" --log "$LOG/g.log" --verb 3
 for attempt in $(seq 1 20); do
     if grep -q 'Initialization Sequence Completed' "$LOG/g.log"; then break; fi
@@ -1044,7 +1047,7 @@ done
 [[ $(curl -ks -o /dev/null -w '%{http_code}' "$url") == 410 ]]
 disconnect
 # With connection events on, the event of that connection ended the link, not the link service.
-journalctl -t darban --no-pager | grep 'temporary link ended: accept1 connected' >/dev/null
+journalctl -t darban --no-pager | grep "temporary link ended: $(cn_of accept1) connected" >/dev/null
 if journalctl -u darban-links.service --no-pager | grep '[0-9a-f]\{64\}' >/dev/null; then echo 'FAIL: a token reached the log.'; exit 1; fi
 echo 'PASS: the temporary link works until the first connection, which its event ends, and keeps tokens out of the log.'
 
@@ -1065,7 +1068,7 @@ late=$(( $(date +%s) - due ))
 echo "T50: a file kept on the server went ${late} s after its time"
 (( late <= 6 )) || { echo 'FAIL: the file went more than 6 seconds after its time.'; exit 1; }
 [[ ! -e $KEPT/kept1.share ]]
-journalctl -t darban --no-pager | grep 'kept1.ovpn, its time was up' >/dev/null
+journalctl -t darban --no-pager | grep "$(cn_of kept1).ovpn, its time was up" >/dev/null
 printf '1\nkept2\n0\n' | darban >/dev/null
 systemctl stop darban-expire.timer
 systemd-run --quiet --unit=darban-expire --on-calendar="@$(( $(date +%s) + 4 ))" --timer-property=AccuracySec=1s

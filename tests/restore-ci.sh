@@ -4,6 +4,8 @@
 # everything removed, a new server with a new CA, the backup restored, and the profiles made before connecting.
 #   restore-ci.sh --i-know
 set -Eeuo pipefail
+# shellcheck source=tests/lib-ids.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib-ids.sh"
 [[ ${1:-} == --i-know ]] || { echo 'This reconfigures the machine. Usage: restore-ci.sh --i-know' >&2; exit 2; }
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 LOG=$(mktemp -d)
@@ -43,7 +45,8 @@ bash setup/server-setup.sh --yes --host 127.0.0.1 --port 1194 >"$LOG/setup.log" 
 bash setup/install.sh >"$LOG/install.log" 2>&1
 age-keygen -o "$LOG/owner.key" 2>/dev/null
 recipient=$(age-keygen -y "$LOG/owner.key")
-for name in a1 b1; do printf '1\n%s\n0\n' "$name" | darban >/dev/null; cp "$KEPT/$name.ovpn" "$LOG/$name.ovpn"; done
+# Each profile is named by the client's random ID (#110).
+for name in a1 b1; do printf '1\n%s\n0\n' "$name" | darban >/dev/null; cp "$KEPT/$(cn_of "$name").ovpn" "$LOG/$name.ovpn"; done
 printf '4\nb1\nb1\n0\n' | darban >/dev/null
 # A TCP MSS set in Settings > Advanced goes into the backup with the tool's settings.
 printf '7\n6\n9\n1400\n0\n0\n0\n' | darban >/dev/null
@@ -109,7 +112,7 @@ printf '4\nc1\nc1\n0\n' | darban >/dev/null
 before=$(state)
 if printf '2\n' | darban restore "$LOG/backup.tar" --ca-fingerprint "$fp" 2>&1 | tee "$LOG/revoked-since.log"; then echo 'FAIL: the restore would make c1 valid again.'; exit 1; fi
 grep 'this backup is older than the CA in use here' "$LOG/revoked-since.log" >/dev/null
-grep 'c1 (serial ' "$LOG/revoked-since.log" >/dev/null
+grep "$(cn_of c1) (serial " "$LOG/revoked-since.log" >/dev/null
 [[ $(state) == "$before" ]]
 systemctl is-active --quiet "$UNIT"
 echo 'PASS: a restore older than the CA in use is refused, and names the client issued and revoked since.'

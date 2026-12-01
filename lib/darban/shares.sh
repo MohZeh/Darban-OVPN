@@ -8,7 +8,7 @@ share_client() {
     # link is offered with the link itself, and the download commands come with keeping the file on the server. The
     # protocol is the one the profile was written for, which a rewrite with a password keeps.
     local name=$1 only=${2:-auto} method
-    choose_one "How will $name get this profile?" \
+    choose_one "How will $(client_label "$name") get this profile?" \
         'Temporary link: send it to the user' \
         'Keep it on the server: download it with scp or sftp' || {
         info "Kept on the server: $OUT_DIR/$name.ovpn. $(kept_until "$name") Share it from menu 5, or delete it from menu 6."
@@ -694,6 +694,8 @@ share_by_link() {
     # The identity the profile carries, when it carries one: a connection that names another share leaves this one.
     if share_record_read "$OUT_DIR/$name.ovpn"; then share=$SR_ID; fi
     if [[ -n $share ]]; then printf 'share_id=%s\n' "$share" >>"$temp" || return 1; fi
+    # The name the profile is offered under, which the link page shows and the download keeps.
+    printf 'file=%s\n' "$(offered=$(client_offered_name "$name"); printf '%s' "${offered%.ovpn}")" >>"$temp" || return 1
     mv -f -- "$temp" "$LINK_DIR/$key.meta" || return 1
     if ! start_link_service "$host"; then
         rm -f -- "$LINK_DIR/$key.meta" "$LINK_DIR/$key.ovpn" "$LINK_DIR/$key.url"
