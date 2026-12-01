@@ -53,8 +53,8 @@ unmounted() { local attempt; for attempt in $(seq 1 10); do mountpoint -q "$EVEN
 last_connect() { awk -F= '$1=="last_connect" {print $2}' "$LEDGER/up1" 2>/dev/null || true; }
 
 # The release itself, checked against its own checksums.
-curl -fsSL --retry 3 -o "$LOG/darban-ovpn.tar.gz" "https://github.com/MohZeh/Darban-OVPN/releases/download/$RC/darban-ovpn.tar.gz"
-curl -fsSL --retry 3 -o "$LOG/SHA256SUMS" "https://github.com/MohZeh/Darban-OVPN/releases/download/$RC/SHA256SUMS"
+curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --max-time 120 -o "$LOG/darban-ovpn.tar.gz" "https://github.com/MohZeh/Darban-OVPN/releases/download/$RC/darban-ovpn.tar.gz"
+curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --max-time 120 -o "$LOG/SHA256SUMS" "https://github.com/MohZeh/Darban-OVPN/releases/download/$RC/SHA256SUMS"
 (cd "$LOG" && grep ' darban-ovpn.tar.gz$' SHA256SUMS | sha256sum -c -)
 mkdir "$LOG/rc"
 tar -xzf "$LOG/darban-ovpn.tar.gz" -C "$LOG/rc"
@@ -213,8 +213,8 @@ echo 'PASS: runs during updates and a way back each ran the files of one install
 # updates it, and its profiles keep connecting.
 REL=v1.0.1
 bash /usr/local/lib/darban/remove-server.sh --yes >"$LOG/remove.log" 2>&1
-curl -fsSL --retry 3 -o "$LOG/rel.tar.gz" "https://github.com/MohZeh/Darban-OVPN/releases/download/$REL/darban-ovpn.tar.gz"
-curl -fsSL --retry 3 -o "$LOG/REL-SHA256SUMS" "https://github.com/MohZeh/Darban-OVPN/releases/download/$REL/SHA256SUMS"
+curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --max-time 120 -o "$LOG/rel.tar.gz" "https://github.com/MohZeh/Darban-OVPN/releases/download/$REL/darban-ovpn.tar.gz"
+curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --max-time 120 -o "$LOG/REL-SHA256SUMS" "https://github.com/MohZeh/Darban-OVPN/releases/download/$REL/SHA256SUMS"
 (cd "$LOG" && grep ' darban-ovpn.tar.gz$' REL-SHA256SUMS | sed 's/darban-ovpn.tar.gz$/rel.tar.gz/' | sha256sum -c -)
 mkdir "$LOG/rel"
 tar -xzf "$LOG/rel.tar.gz" -C "$LOG/rel"

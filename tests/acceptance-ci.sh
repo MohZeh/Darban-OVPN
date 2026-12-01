@@ -1345,7 +1345,7 @@ echo 'PASS: an update installs, Restore previous version goes back, and an older
 assets=$(mktemp -d)
 # As root, git would not read the runner's checkout; any time does for these files.
 SOURCE_DATE_EPOCH=$(date +%s) bash scripts/build-release.sh "$assets/release" >/dev/null
-curl -fsSL --retry 3 -o "$assets/get-v1.0.1.sh" https://github.com/MohZeh/Darban-OVPN/releases/download/v1.0.1/get.sh
+curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --max-time 120 -o "$assets/get-v1.0.1.sh" https://github.com/MohZeh/Darban-OVPN/releases/download/v1.0.1/get.sh
 grep -qx 'ARCHIVE=darban-ovpn.tar.gz' "$assets/get-v1.0.1.sh"
 mkdir "$assets/bin"
 cat >"$assets/bin/curl" <<'STUB'
