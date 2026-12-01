@@ -1523,6 +1523,9 @@ built_server() {
     INSTALLED_PKGS=nftables setup_run --port 21194 --yes >/dev/null
     install_removal_scripts
     menu '1\nfirst\n0\n' >/dev/null
+    # Its ID, read while its record is there: the removal takes the records too.
+    local first_id
+    first_id=$(cn_of first)
 }
 
 test_remove_everything_removes_only_what_setup_added() {
@@ -1558,7 +1561,7 @@ test_remove_everything_removes_only_what_setup_added() {
     # Read the whole list first: grep -q stops early, and with pipefail that can fail tar with SIGPIPE.
     listing=$(tar -tzPf "$backup")
     has 'the backup holds the CA key' 'pki/private/ca.key' "$listing"
-    has 'the backup holds the profiles' "clients/$(cn_of first).ovpn" "$listing"
+    has 'the backup holds the profiles' "clients/$first_id.ovpn" "$listing"
 }
 
 test_remove_everything_keeps_the_link_certificate() {

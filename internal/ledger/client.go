@@ -29,6 +29,7 @@ type Client struct {
 	SessionStart    string // session_start: seconds since 1970
 	CAID            string // ca_id: the CA that issued the certificate (internal/cafile); "" before v1.1: the one CA
 	Name            string // name: what a person calls the client, in any script; "" when it is its ID
+	Offered         string // offered: the name its profile is offered under, fixed when it was made (Offered)
 	other           []field
 }
 
@@ -37,6 +38,7 @@ var (
 	addressText = regexp.MustCompile(`^[0-9A-Fa-f.:]{1,45}$`)
 	countText   = regexp.MustCompile(`^[0-9]{1,20}$`)
 	caIDText    = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	offeredText = regexp.MustCompile(`^[A-Za-z0-9_-]{1,40}$`)
 	// NameText is a client's name: 1 to 64 characters, none a control character, not starting or ending with a space.
 	NameText = regexp.MustCompile(`^[^\p{C}\s](?:[^\p{C}]{0,62}[^\p{C}\s])?$`)
 )
@@ -58,6 +60,7 @@ var clientKeys = []struct {
 	{"session_start", countText, func(c *Client) *string { return &c.SessionStart }},
 	{"ca_id", caIDText, func(c *Client) *string { return &c.CAID }},
 	{"name", NameText, func(c *Client) *string { return &c.Name }},
+	{"offered", offeredText, func(c *Client) *string { return &c.Offered }},
 }
 
 // ClientPath is the path of the record of id in dir.

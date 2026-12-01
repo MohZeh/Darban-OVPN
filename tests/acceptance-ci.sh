@@ -261,8 +261,9 @@ EOF
 in_terminal share 60 darban
 if [[ -n ${SUDO_USER:-} && $SUDO_USER != root ]]; then
     home=$(getent passwd "$SUDO_USER" | cut -d: -f6)
-    [[ $(stat -c '%U %a' "$home/accept1.ovpn") == "$SUDO_USER 600" ]]
-    rm -f -- "$home/accept1.ovpn"
+    # On the server, the copy is named by the client's ID too (H1); the command saves it under its name.
+    [[ $(stat -c '%U %a' "$home/$(cn_of accept1).ovpn") == "$SUDO_USER 600" ]]
+    rm -f -- "$home/$(cn_of accept1).ovpn"
     echo 'PASS: the SSH user gets a private copy of the profile.'
 fi
 echo 'PASS: the tool saw the real connection after sharing.'

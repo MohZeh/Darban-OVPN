@@ -113,12 +113,16 @@ client_valid() { [[ $(client_index_status "$1") == V && -z $(export_block_reason
 # v1.1 has its name as its ID. A new one gets a random ID (darban-core ledger client new-id), and its name, in any
 # language, lives only in its record, so it can change without a new certificate. Everything that asks for a client
 # takes either: its ID, or its name.
-# A name of digits only would be read as a number of a list.
-valid_client_name() { [[ ! $1 =~ ^[0-9]+$ ]] && "$DARBAN_CORE" ledger client name-ok --name "$1" >/dev/null 2>&1; }
-new_client_id() { "$DARBAN_CORE" ledger client new-id --dir "$LEDGER_DIR" --pki "$DARBAN_PKI" 2>/dev/null; }
+# A name of digits only would be read as a number of a list. This first check needs no darban-core: no control
+# character, no space at either end, not over 256 bytes. darban-core checks it whole, 64 characters at most in any
+# locale (client name-check, client new).
+valid_client_name() {
+    [[ -n $1 && ! $1 =~ ^[0-9]+$ && ! $1 =~ [[:cntrl:]] && $1 != [[:space:]]* && $1 != *[[:space:]] && ${#1} -le 256 ]]
+}
 client_label() {
     # client_label <ID>: how a person calls the client: the name in its record, or its ID.
     local name
+    if [[ -n $MADE_ID && $1 == "$MADE_ID" ]]; then printf '%s\n' "$MADE_NAME"; return 0; fi
     if name=$(ledger_value "$1" name); then printf '%s\n' "$name"; else printf '%s\n' "$1"; fi
 }
 client_labels_load() {
@@ -130,44 +134,17 @@ client_labels_load() {
         if [[ $kind == name && -n $id ]]; then CLIENT_LABELS[$id]=$name; fi
     done <<<"$out"
 }
-client_ids_named() {
-    # client_ids_named <name>: the clients called <name>, one ID a line: those whose record carries it, and the one
-    # whose ID it is, a client made before v1.1.
-    local kind id
-    while IFS=$'\t' read -r kind id; do
-        if [[ $kind == id ]]; then printf '%s\n' "$id"; fi
-    done < <("$DARBAN_CORE" ledger client find --dir "$LEDGER_DIR" --name "$1" 2>/dev/null)
-    if valid_existing_name "$1" && [[ $(client_index_count "$1") != 0 ]]; then printf '%s\n' "$1"; fi
-    return 0
-}
-name_taken() {
-    # name_taken <name>: a client was ever called <name>, under its ID or by its record.
-    [[ -n $(client_ids_named "$1") ]] || { valid_existing_name "$1" && [[ -e $DARBAN_PKI/issued/$1.crt || -e $DARBAN_PKI/private/$1.key || -e $OUT_DIR/$1.ovpn ]]; }
-}
-name_in_use() {
-    # name_in_use <name>: a client with a valid certificate is called <name>.
-    local id state
-    while IFS= read -r id; do
-        state=$(client_index_status "$id")
-        if [[ $state == V || $state == AMBIGUOUS ]]; then return 0; fi
-    done < <(client_ids_named "$1")
-    return 1
-}
-similar_names() {
-    # Clients with a valid certificate whose name differs only in letter case ("Ali" vs "ali"), comma-separated.
-    local cn status label
-    local -A CLIENT_LABELS=()
-    client_labels_load || true
-    while IFS=$'\t' read -r cn status _; do
-        [[ $status == V ]] || continue
-        label=${CLIENT_LABELS[$cn]-$cn}
-        if [[ ${label,,} == "${1,,}" && $label != "$1" ]]; then printf '%s\n' "$label"; fi
-    done < <(client_index_rows) | join_lines
+client_name_check() {
+    # client_name_check <name>: what a new client's name meets, in one read of the records and the PKI:
+    # "name valid|invalid in-use|free used|new", then "similar NAME" for each valid client whose name differs only
+    # in letter case (darban-core ledger client name-check).
+    "$DARBAN_CORE" ledger client name-check --dir "$LEDGER_DIR" --pki "$DARBAN_PKI" --out "$OUT_DIR" --name "$1" 2>/dev/null
 }
 client_offered_name() {
     # client_offered_name <ID>: the name, with .ovpn, its profile is offered to its user under: its name in Latin
     # letters, digits, - and _, or its ID for a client made before v1.1 (darban-core ledger client offer).
     local offered
+    if [[ -n $MADE_ID && $1 == "$MADE_ID" ]]; then printf '%s.ovpn\n' "$MADE_OFFERED"; return 0; fi
     offered=$("$DARBAN_CORE" ledger client offer --dir "$LEDGER_DIR" --pki "$DARBAN_PKI" --id "$1" 2>/dev/null) || offered=$1
     printf '%s.ovpn\n' "$offered"
 }
@@ -458,29 +435,33 @@ act_client_table() {
 # certificate; there is one today, so the CRL and revocation have one too.
 ca_id_tool() { "$DARBAN_CORE" ca id --file "$DARBAN_PKI/ca.crt" 2>/dev/null; }
 act_client_create() {
-    # act_client_create <name> <1 when the name was used before, else 0>: issues the certificate of a new client, under
-    # a random ID, records its name and the CA that issued it, and writes its profile, under the CA lock. Sets
-    # CREATED_ID. Record: client <ID> created|created-again. ACT_INVALID: a name valid_client_name refuses;
+    # act_client_create <name> <1 when the name was used before, else 0>: makes the record of a new client under a
+    # random ID, with its name and the CA that issues it, then the certificate and the profile, under the CA lock.
+    # Sets CREATED_ID. Record: client <ID> created|created-again. ACT_INVALID: a name valid_client_name refuses;
     # ACT_CONFLICT: another session gave a valid client this name meanwhile; 1: no certificate was issued;
     # ACT_PARTIAL: it was, but its profile was not written.
-    local name=$1 reused=$2 rc=0 id ca
+    local name=$1 reused=$2 rc=0 id offered row
     CREATED_ID=''
     valid_client_name "$name" || { warn "\"$(safe_text "$name")\" is not a name for a new client."; return "$ACT_INVALID"; }
     ca_lock || return 1
-    # Another administrator may have given the name to a client while this one was being typed.
-    if name_in_use "$name"; then warn "\"$name\" was created by another session just now. Choose another name."; return "$ACT_CONFLICT"; fi
-    id=$(new_client_id) || { fail 'No ID could be made for the new client. Nothing was issued.'; return 1; }
+    # One call: the name checked again under the lock, a free random ID, and the record (darban-core ledger client new).
+    row=$("$DARBAN_CORE" ledger client new --dir "$LEDGER_DIR" --pki "$DARBAN_PKI" --name "$name" --ca "$DARBAN_PKI/ca.crt" 2>/dev/null) || rc=$?
+    if (( rc == 4 )); then warn "\"$name\" was created by another session just now. Choose another name."; return "$ACT_CONFLICT"; fi
+    if (( rc == 5 )); then warn "\"$(safe_text "$name")\" is not a name for a new client."; return "$ACT_INVALID"; fi
+    if (( rc != 0 )) || [[ $row != new$'\t'* ]]; then fail 'No record could be made for the new client. Nothing was issued.'; return 1; fi
+    IFS=$'\t' read -r _ id offered <<<"$row"
+    MADE_ID=$id MADE_NAME=$name MADE_OFFERED=$offered
     info "Issuing a certificate and unencrypted private key for $name${S_ELL}"
     critical_begin
     engine_issue "$id" "$CLIENT_CERT_DAYS" || rc=$?
     critical_end
-    if (( rc != 0 )); then fail 'Certificate issuance failed. Inspect the PKI state before trying again.'; return 1; fi
+    if (( rc != 0 )); then
+        rm -f -- "$LEDGER_DIR/$id"
+        MADE_ID=''
+        fail 'Certificate issuance failed. Inspect the PKI state before trying again.'; return 1
+    fi
     if (( reused )); then audit "client created again with a used name: $name ($id)"; else audit "client created: $name ($id)"; fi
     CREATED_ID=$id
-    # Its record carries its name, and the CA that issued it.
-    if ! ca=$(ca_id_tool) || ! ledger_client_set "$id" --ca-id "$ca" --name "$name" 2>/dev/null; then
-        fail "The certificate was issued, but its record could not keep the name $name: the client is listed as $id."
-    fi
     info "Building the .ovpn profile${S_ELL}"
     if ! write_profile "$id" no; then
         fail 'The certificate was issued but the .ovpn export failed. Use Share (menu 5) instead of creating it again.'; return "$ACT_PARTIAL"

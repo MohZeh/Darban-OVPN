@@ -1,11 +1,19 @@
 package ledger
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestANewIDIsRandomWithoutLookAlikesAndFree(t *testing.T) {
@@ -105,5 +113,67 @@ func TestFindNamesAndOffer(t *testing.T) {
 		if (rc == 0) != ok {
 			t.Errorf("name-ok %q: %d", name, rc)
 		}
+	}
+}
+
+// caFile writes a CA certificate for the tests of client new, and returns its path.
+func caFile(t *testing.T) string {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Test CA"}, NotBefore: time.Now(),
+		NotAfter: time.Now().Add(time.Hour), BasicConstraintsValid: true, IsCA: true, KeyUsage: x509.KeyUsageCertSign}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "ca.crt")
+	writeText(t, path, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})))
+	return path
+}
+
+func TestNameCheckAndNewReadEverythingOnce(t *testing.T) {
+	dir, pki, out := t.TempDir(), t.TempDir(), t.TempDir()
+	ca := caFile(t)
+	writeText(t, filepath.Join(pki, "index.txt"), "V\t351231000000Z\t\t01\tunknown\t/CN=alice\nR\t351231000000Z\t250101000000Z\t02\tunknown\t/CN=bob\n")
+	check := func(name, want string) {
+		t.Helper()
+		if rc, got, errText := call(t, "", "client", "name-check", "--dir", dir, "--pki", pki, "--out", out, "--name", name); rc != 0 || got != want {
+			t.Errorf("name-check %q: %d %q %q, want %q", name, rc, got, errText, want)
+		}
+	}
+	check("alice", "name\tvalid\tin-use\tused\n")
+	check("bob", "name\tvalid\tfree\tused\n")
+	check("Alice", "name\tvalid\tfree\tnew\nsimilar\talice\n")
+	check("علی", "name\tvalid\tfree\tnew\n")
+	check(" x", "name\tinvalid\tfree\tnew\n")
+
+	rc, got, errText := call(t, "", "client", "new", "--dir", dir, "--pki", pki, "--name", "علی", "--ca", ca)
+	fields := strings.Split(strings.TrimSuffix(got, "\n"), "\t")
+	if rc != 0 || len(fields) != 3 || fields[0] != "new" || len(fields[1]) != 16 || fields[2] != "darban-"+fields[1][:6] {
+		t.Fatalf("new: %d %q %q", rc, got, errText)
+	}
+	c, _, err := ReadClient(dir, fields[1])
+	if err != nil || c.Name != "علی" || len(c.CAID) != 64 || c.Offered != fields[2] {
+		t.Fatalf("record: %+v %v", c, err)
+	}
+	if rc, out, _ := call(t, "", "client", "offer", "--dir", dir, "--pki", pki, "--id", fields[1]); rc != 0 || out != fields[2]+"\n" {
+		t.Fatalf("offer: %d %q", rc, out)
+	}
+	// Its record carries the name, so the name is used now, though no certificate has it yet.
+	check("علی", "name\tvalid\tfree\tused\n")
+	if rc, out, _ := call(t, "", "client", "new", "--dir", dir, "--pki", pki, "--name", "alice", "--ca", ca); rc != 4 || out != "" {
+		t.Fatalf("a name in use: %d %q", rc, out)
+	}
+	if rc, _, _ := call(t, "", "client", "new", "--dir", dir, "--pki", pki, "--name", " x", "--ca", ca); rc != 5 {
+		t.Fatalf("a name no client can have: %d", rc)
+	}
+	if rc, _, _ := call(t, "", "client", "new", "--dir", dir, "--pki", pki, "--name", "Bob phone", "--ca", ca); rc != 0 {
+		t.Fatalf("a Latin name: %d", rc)
+	}
+	if ids := Names(dir); len(ids) != 2 {
+		t.Fatalf("records: %v", ids)
 	}
 }

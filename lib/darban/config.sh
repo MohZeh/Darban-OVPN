@@ -84,6 +84,8 @@ ACME_UNIT=darban-acme
 SR_ID='' SR_SERIAL='' SR_CREATED='' SR_BOOT='' SR_CS='' SR_US='' SR_EXPIRES='' SR_REMOTE='' SR_PROTOCOL='' SR_FILE='' SR_HOME='' SR_HOME_FILE=''
 SR_DAMAGED=0 SR_LISTED=0
 CREATED_ID='' PROFILE_FRIENDLY=''
+# The client made last in this run: its ID, name and offered name, so they are not read again from its record.
+MADE_ID='' MADE_NAME='' MADE_OFFERED=''
 # lib/darban/sessions.sh
 # Seconds the management interface may take to answer; the five-minute check waits 3 at most.
 MGMT_TIMEOUT=10

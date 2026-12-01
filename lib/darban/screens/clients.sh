@@ -68,7 +68,7 @@ scr_list_menu() {
 }
 scr_create_client() {
     # scr_create_client [suggested name]: with a suggestion, Enter takes it; without one, Enter cancels.
-    local suggested=${1:-} name similar reused=0 id
+    local suggested=${1:-} name similar reused=0 id rows valid in_use used
     local hint='Use 1-64 characters, in any language, not only digits, not starting or ending with a space.'
     profile_preconditions || return 1
     info 'A name for this person or device, such as ali-phone, in any language.'
@@ -84,18 +84,23 @@ scr_create_client() {
         fi
         name=$REPLY
         reused=0
+        # One read of the records and the PKI says all this name meets (client_name_check).
+        rows=$(client_name_check "$name") || rows=''
+        read -r _ valid in_use used _ <<<"${rows%%$'\n'*}"
+        if [[ -z ${used:-} ]]; then fail 'The names of the clients could not be read. Nothing was created.'; return 1; fi
+        if [[ $valid != valid ]]; then warn "$hint"; continue; fi
         # A new client gets an ID of its own, so only a client with a valid certificate keeps a name from another.
-        if name_in_use "$name"; then
+        if [[ $in_use == in-use ]]; then
             warn "\"$name\" cannot be used: it still has a valid certificate."
             continue
         fi
-        if name_taken "$name"; then
+        if [[ $used == used ]]; then
             info "\"$name\" was revoked before. Its old .ovpn files stay blocked; only the new file will connect."
             reused=1
         fi
         break
     done
-    similar=$(similar_names "$name")
+    similar=$(awk -F '\t' '$1 == "similar" {print $2}' <<<"$rows" | join_lines)
     if [[ -n $similar ]]; then
         warn "Existing name(s) differing only in letter case: $similar"
         confirm_choice "Create \"$name\" anyway?" 'No, do not create it' "Create $name" caution || { cancelled; return 0; }
