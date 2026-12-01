@@ -5254,7 +5254,8 @@ test_ci_skips_only_what_its_pull_request_tested() {
 case $2 in
     */commits/*/pulls) printf '%s\n' ${PRS-7} ;;
     */pulls/*) echo "$HEAD_SHA" ;;
-    */runs\?*) echo "${RUNS:-1}" ;;
+    # Only the check named "CI result" counts: a draft or partial run is another name, so it answers 0.
+    */check-runs\?*) [[ $2 == *check_name=CI%20result* ]] && echo "${RUNS:-1}" || echo 0 ;;
 esac
 STUB
     chmod +x "$dir/stub/gh"

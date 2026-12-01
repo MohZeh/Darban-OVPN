@@ -8,8 +8,23 @@ PEBBLE=v2.10.1
 LOG=$1
 pebble_dir=$LOG/pebble
 mkdir -p "$pebble_dir/bin"
-curl -fsSL --retry 2 --max-time 120 -o "$pebble_dir/bin.tar.gz" "https://github.com/letsencrypt/pebble/releases/download/$PEBBLE/pebble-linux-$(dpkg --print-architecture).tar.gz"
-curl -fsSL --retry 2 --max-time 120 -o "$pebble_dir/src.tar.gz" "https://github.com/letsencrypt/pebble/archive/refs/tags/$PEBBLE.tar.gz"
+# GitHub answers with HTTP 618 or a 5xx now and then; --retry alone does not retry a 4xx, so retry every error.
+fetch() {
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --max-time 120 -o "$1" "$2"
+}
+arch=$(dpkg --print-architecture)
+# SHA-256 of the v2.10.1 binary tarballs, so a retry can never install something else.
+case $arch in
+    amd64) want=4f2fcb5bca8c85c9cf73ad140fccfc0d2be40bd81ab99879c79b7b8a0b4f70ed ;;
+    arm64) want=b53fd072a69eb7692451de4e8b0667e0bdf5cccd7e36fc51b8eaf2fcc135ed9f ;;
+    *) echo "pebble-start.sh: no pinned checksum for $arch" >&2; exit 1 ;;
+esac
+fetch "$pebble_dir/bin.tar.gz" "https://github.com/letsencrypt/pebble/releases/download/$PEBBLE/pebble-linux-$arch.tar.gz"
+fetch "$pebble_dir/src.tar.gz" "https://github.com/letsencrypt/pebble/archive/refs/tags/$PEBBLE.tar.gz"
+if [[ $(sha256sum "$pebble_dir/bin.tar.gz" | cut -d' ' -f1) != "$want" ]]; then
+    echo "pebble-start.sh: the Pebble $PEBBLE download for $arch does not match its pinned SHA-256" >&2
+    exit 1
+fi
 tar -xzf "$pebble_dir/bin.tar.gz" -C "$pebble_dir/bin"
 tar -xzf "$pebble_dir/src.tar.gz" -C "$pebble_dir"
 pebble_bin=$(find "$pebble_dir/bin" -type f -name pebble | head -n 1)
