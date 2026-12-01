@@ -1523,16 +1523,17 @@ built_server() {
     INSTALLED_PKGS=nftables setup_run --port 21194 --yes >/dev/null
     install_removal_scripts
     menu '1\nfirst\n0\n' >/dev/null
-    # Its ID, read while its record is there: the removal takes the records too.
-    local first_id
-    first_id=$(cn_of first)
 }
 
 test_remove_everything_removes_only_what_setup_added() {
-    local out rc log
+    local out rc log first_id
     built_server
-    # Connection events: their script, their units and the record of when each client was seen go too.
-    mkdir -p "$E/varlib/clients"; echo 'first_seen=1' > "$E/varlib/clients/first"; : > "$E/fake-units/darban-events.path"
+    # Read the ID before removal takes the client record too.
+    first_id=$(cn_of first)
+    ok_if 'the first client has a profile before removal' test -s "$E/clients/$first_id.ovpn"
+    ok_if 'the first client has a record before removal' test -s "$E/varlib/clients/$first_id"
+    # Connection events: their script, their units and the client records go too.
+    : > "$E/fake-units/darban-events.path"
     : > "$STUB_LOG"
     echo 'other tool data' > "$E/unrelated"
 
@@ -1658,6 +1659,7 @@ test_remove_everything_never_takes_other_packages() {
     has 'it reports what was kept' 'would also remove: some-other-tool' "$out"
     ok_if 'the server files are still removed' test ! -e "$E/server"
 
+    fresh
     built_server
     : > "$STUB_LOG"
     out=$(AUTOREMOVE='liblzo2-2 foreign-orphan' bash "$E/lib/remove-server.sh" --yes 2>&1 </dev/null)

@@ -1085,12 +1085,13 @@ echo 'PASS: a kept file goes by the real timer within seconds of its time, and a
 # access times.
 if [[ -n ${SUDO_USER:-} && $SUDO_USER != root ]]; then
     home=$(getent passwd "$SUDO_USER" | cut -d: -f6)
+    kept2_copy=$home/$(cn_of kept2).ovpn
     printf '5\nkept2\n2\n0\n' | darban >/dev/null
-    [[ -s $home/kept2.ovpn ]]
+    [[ -s $kept2_copy ]] || { echo 'FAIL: no download copy for kept2 in the SSH user home.'; exit 1; }
     printf '6\n\n0\n' | darban >"$LOG/kept-unread.log"
     grep -E 'kept2 .*left .*not read yet' "$LOG/kept-unread.log" >/dev/null
     sleep 1.2
-    runuser -u "$SUDO_USER" -- cat "$home/kept2.ovpn" >/dev/null
+    runuser -u "$SUDO_USER" -- cat "$kept2_copy" >/dev/null
     printf '6\n\n0\n' | darban >"$LOG/kept-read.log"
     grep -E 'kept2 .*left .*file read' "$LOG/kept-read.log" >/dev/null
     grep 'Darban cannot tell by whom' "$LOG/kept-read.log" >/dev/null
