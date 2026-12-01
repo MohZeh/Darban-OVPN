@@ -48,7 +48,7 @@ func Table(w *records.Writer, idx *Index, o Options, t TableOptions) {
 	s := func(key string) string { return t.Style[key] }
 	nameW := 6
 	for _, r := range l.rows {
-		if n := t.length(r.cn); n > nameW {
+		if n := t.length(r.shown()); n > nameW {
 			nameW = n
 		}
 	}
@@ -64,7 +64,7 @@ func Table(w *records.Writer, idx *Index, o Options, t TableOptions) {
 	valid, revoked, expired, soon := 0, l.hidden, 0, 0
 	lines := make([]string, len(l.rows))
 	for i, r := range l.rows {
-		shown := t.printable(r.cn)
+		shown := t.printable(r.shown())
 		if t.length(shown) > nameW {
 			shown = t.prefix(shown, nameW-1) + s("S_ELL")
 		}

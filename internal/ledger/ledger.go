@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/MohZeh/Darban-OVPN/internal/cafile"
 	"github.com/MohZeh/Darban-OVPN/internal/records"
 )
 
@@ -34,6 +35,25 @@ darban-core ledger COMMAND [options]: the records of the clients and of the file
            has not, or "none" for a client without a record
   client set --dir DIR --id ID [--ca-id ID] [--name NAME]
            sets the CA and the name of a client, in its record, made when it has none
+  client name-ok --name NAME
+           exits 0 when NAME can name a client: 1 to 64 characters of any script, none a control character, not
+           starting or ending with a space
+  client name-check --dir DIR --pki DIR --out DIR --name NAME
+           prints "name valid|invalid in-use|free used|new" for a new client's name, in one read of the records
+           and the PKI, then "similar NAME" for each valid client whose name differs only in letter case
+  client new --dir DIR --pki DIR --name NAME --ca FILE
+           makes the record of a new client: a random ID, its name, the CA of FILE and the name its profile is
+           offered under; prints "new ID OFFERED". Exit status 4 when a valid client has the name already, 5 for a
+           name no client can have. The caller holds the CA lock
+  client find --dir DIR --name NAME
+           prints "id ID" for each client whose record carries NAME
+  client names --dir DIR
+           prints "name ID NAME" for each client whose record carries a name
+  client new-id --dir DIR --pki DIR
+           prints a random ID for a new client: 16 of 23456789abcdefghjkmnpqrstuvwxyz, none a record or a common
+           name of the PKI already has
+  client offer --dir DIR --pki DIR --id ID
+           prints the name, without .ovpn, the client's profile is offered to its user under
   client check --dir DIR
            prints "damaged ID" for each record in DIR that cannot be read
   events --dir DIR
@@ -68,6 +88,12 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if errors.Is(err, ErrDamaged) {
 			return 3
 		}
+		if errors.Is(err, ErrInUse) {
+			return 4
+		}
+		if errors.Is(err, ErrName) {
+			return 5
+		}
 		return 1
 	}
 	return 0
@@ -85,7 +111,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) error {
 	flags := flag.NewFlagSet("ledger", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	opt := map[string]*string{}
-	for _, name := range []string{"dir", "id", "profile", "name", "created", "expires", "serial", "remote", "protocol", "boot", "cs", "us", "ca-id"} {
+	for _, name := range []string{"dir", "id", "profile", "name", "created", "expires", "serial", "remote", "protocol", "boot", "cs", "us", "ca-id", "pki", "out", "ca"} {
 		opt[name] = flags.String(name, "", "")
 	}
 	if err := flags.Parse(args[1:]); err != nil {
@@ -132,6 +158,86 @@ func run(args []string, stdin io.Reader, stdout io.Writer) error {
 			return errUsage
 		}
 		return SetClient(*opt["dir"], *opt["id"], *opt["ca-id"], *opt["name"])
+	case "client name-ok":
+		if !only("name") || flags.NArg() != 0 {
+			return errUsage
+		}
+		if !NameText.MatchString(*opt["name"]) {
+			return fmt.Errorf("not a name for a client: %q", *opt["name"])
+		}
+	case "client name-check":
+		if !only("dir", "pki", "out", "name") || flags.NArg() != 0 {
+			return errUsage
+		}
+		valid, inUse, used := "valid", "free", "new"
+		if !NameText.MatchString(*opt["name"]) {
+			valid = "invalid"
+		}
+		f := CheckName(*opt["dir"], *opt["pki"], *opt["out"], *opt["name"])
+		if f.InUse {
+			inUse = "in-use"
+		}
+		if f.Used {
+			used = "used"
+		}
+		w.Write("name", valid, inUse, used)
+		for _, similar := range f.Similar {
+			w.Write("similar", similar)
+		}
+	case "client new":
+		if !only("dir", "pki", "name", "ca") || flags.NArg() != 0 {
+			return errUsage
+		}
+		ca, err := cafile.One(*opt["ca"])
+		if err != nil {
+			return err
+		}
+		id, offered, err := NewClient(*opt["dir"], *opt["pki"], *opt["name"], cafile.ID(ca))
+		if err != nil {
+			return err
+		}
+		w.Write("new", id, offered)
+	case "client find":
+		if !only("dir", "name") || flags.NArg() != 0 {
+			return errUsage
+		}
+		for _, n := range Names(*opt["dir"]) {
+			if n.Name == *opt["name"] {
+				w.Write("id", n.ID)
+			}
+		}
+	case "client names":
+		if !only("dir") || flags.NArg() != 0 {
+			return errUsage
+		}
+		for _, n := range Names(*opt["dir"]) {
+			w.Write("name", n.ID, n.Name)
+		}
+	case "client new-id":
+		if !only("dir", "pki") || flags.NArg() != 0 {
+			return errUsage
+		}
+		taken := map[string]bool{}
+		for _, id := range pkiIDs(*opt["pki"]) {
+			taken[strings.ToLower(id)] = true
+		}
+		id, err := NewID(func(id string) bool {
+			_, err := os.Lstat(filepath.Join(*opt["dir"], id))
+			return taken[id] || err == nil
+		})
+		if err != nil {
+			return err
+		}
+		w.Write(id)
+	case "client offer":
+		if !only("dir", "pki", "id") || flags.NArg() != 0 {
+			return errUsage
+		}
+		offered, err := offeredIn(*opt["dir"], *opt["pki"], *opt["id"])
+		if err != nil {
+			return err
+		}
+		w.Write(offered)
 	case "client check":
 		if !only("dir") || flags.NArg() != 0 {
 			return errUsage

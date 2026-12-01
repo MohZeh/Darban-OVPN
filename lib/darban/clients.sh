@@ -109,12 +109,44 @@ export_block_reason() {
     if [[ -z $key_hash || $key_hash != "$cert_hash" ]]; then printf 'its private key does not match the certificate\n'; fi
 }
 client_valid() { [[ $(client_index_status "$1") == V && -z $(export_block_reason "$1") ]]; }
-name_taken() {
-    [[ $(client_index_count "$1") != 0 || -e $DARBAN_PKI/issued/$1.crt || -e $DARBAN_PKI/private/$1.key || -e $OUT_DIR/$1.ovpn ]]
+# A client's ID is the common name of its certificate, and names its files and its record. A client made before
+# v1.1 has its name as its ID. A new one gets a random ID (darban-core ledger client new-id), and its name, in any
+# language, lives only in its record, so it can change without a new certificate. Everything that asks for a client
+# takes either: its ID, or its name.
+# A name of digits only would be read as a number of a list. This first check needs no darban-core: no control
+# character, no space at either end, not over 256 bytes. darban-core checks it whole, 64 characters at most in any
+# locale (client name-check, client new).
+valid_client_name() {
+    [[ -n $1 && ! $1 =~ ^[0-9]+$ && ! $1 =~ [[:cntrl:]] && $1 != [[:space:]]* && $1 != *[[:space:]] && ${#1} -le 256 ]]
 }
-similar_names() {
-    # Clients with a valid certificate whose name differs only in letter case ("Ali" vs "ali"), comma-separated.
-    client_index_rows | awk -F '\t' -v t="$1" '$2=="V" && tolower($1)==tolower(t) && $1!=t {print $1}' | join_lines
+client_label() {
+    # client_label <ID>: how a person calls the client: the name in its record, or its ID.
+    local name
+    if [[ -n $MADE_ID && $1 == "$MADE_ID" ]]; then printf '%s\n' "$MADE_NAME"; return 0; fi
+    if name=$(ledger_value "$1" name); then printf '%s\n' "$name"; else printf '%s\n' "$1"; fi
+}
+client_labels_load() {
+    # client_labels_load: the name of every client with one in its record, into the caller's CLIENT_LABELS, by ID,
+    # in one call: local -A CLIENT_LABELS=().
+    local out kind id name
+    out=$("$DARBAN_CORE" ledger client names --dir "$LEDGER_DIR" 2>/dev/null) || return 1
+    while IFS=$'\t' read -r kind id name; do
+        if [[ $kind == name && -n $id ]]; then CLIENT_LABELS[$id]=$name; fi
+    done <<<"$out"
+}
+client_name_check() {
+    # client_name_check <name>: what a new client's name meets, in one read of the records and the PKI:
+    # "name valid|invalid in-use|free used|new", then "similar NAME" for each valid client whose name differs only
+    # in letter case (darban-core ledger client name-check).
+    "$DARBAN_CORE" ledger client name-check --dir "$LEDGER_DIR" --pki "$DARBAN_PKI" --out "$OUT_DIR" --name "$1" 2>/dev/null
+}
+client_offered_name() {
+    # client_offered_name <ID>: the name, with .ovpn, its profile is offered to its user under: its name in Latin
+    # letters, digits, - and _, or its ID for a client made before v1.1 (darban-core ledger client offer).
+    local offered
+    if [[ -n $MADE_ID && $1 == "$MADE_ID" ]]; then printf '%s.ovpn\n' "$MADE_OFFERED"; return 0; fi
+    offered=$("$DARBAN_CORE" ledger client offer --dir "$LEDGER_DIR" --pki "$DARBAN_PKI" --id "$1" 2>/dev/null) || offered=$1
+    printf '%s.ovpn\n' "$offered"
 }
 revocation_pending_names() {
     # Revoked, unexpired clients the active CRL does not list: revoked in the CA, not yet blocked by OpenVPN. Only a
@@ -154,24 +186,26 @@ show_blocked() {
 }
 can_revoke() { [[ $(client_index_status "$1") == V && -z $(revoke_block_reason "$1") ]]; }
 pick_client() {
-    # pick_client <question> <predicate> [reason-function]: numbered list of matching clients;
-    # sets PICKED to a name. Returns 1 when cancelled or when nothing matches.
+    # pick_client <question> <predicate> [reason-function]: numbered list of matching clients, by name; sets PICKED
+    # to the ID of the one chosen by its number, its name or its ID. Returns 1 when cancelled or when nothing matches.
     # Clients the reason function explains are listed apart, so a valid certificate never just vanishes.
     local question=$1 predicate=$2 explain=${3:-} cn status expiry serial e i extra reason
-    local -a names=() notes=() blocked=()
+    local -a names=() labels=() notes=() blocked=()
+    local -A CLIENT_LABELS=()
+    client_labels_load || true
     while IFS=$'\t' read -r cn status expiry serial; do
         if is_server_serial "$serial"; then continue; fi
         if ! "$predicate" "$cn"; then
             reason=''
             if [[ -n $explain ]]; then reason=$("$explain" "$cn") || reason=''; fi
-            if [[ -n $reason ]]; then blocked+=("$(safe_text "$cn"): $reason"); fi
+            if [[ -n $reason ]]; then blocked+=("$(safe_text "${CLIENT_LABELS[$cn]-$cn}"): $reason"); fi
             continue
         fi
         e=$(darban_index_expiry_epoch "$expiry" 2>/dev/null || echo 0)
         extra=''
         if (( e > 0 )); then extra="expires $(describe_expiry "$e")"; fi
         if profile_path "$cn" >/dev/null; then extra+=" $S_SEP profile on server"; fi
-        names+=("$cn"); notes+=("$extra")
+        names+=("$cn"); labels+=("${CLIENT_LABELS[$cn]-$cn}"); notes+=("$extra")
     done < <(client_effective_rows)
     if (( ${#names[@]} == 0 )); then
         info 'No clients are available for this action.'
@@ -180,15 +214,15 @@ pick_client() {
     fi
     say "$question"
     for i in "${!names[@]}"; do
-        printf '  %s%3d%s  %-24s %s%s%s\n' "$C_KEY" $((i + 1)) "$C_RESET" "${names[i]}" "$C_HINT" "${notes[i]}" "$C_RESET"
+        printf '  %s%3d%s  %-24s %s%s%s\n' "$C_KEY" $((i + 1)) "$C_RESET" "${labels[i]}" "$C_HINT" "${notes[i]}" "$C_RESET"
     done
     show_blocked "${blocked[@]}"
     say
     while :; do
         if ! ask 'Number or name (Enter = cancel): ' || [[ -z $REPLY ]]; then cancelled; return 1; fi
-        # The exact name first: an older client may be called just "2".
-        for cn in "${names[@]}"; do
-            if [[ $cn == "$REPLY" ]]; then PICKED=$cn; return 0; fi
+        # The exact name or ID first: an older client may be called just "2".
+        for i in "${!names[@]}"; do
+            if [[ ${labels[i]} == "$REPLY" || ${names[i]} == "$REPLY" ]]; then PICKED=${names[i]}; return 0; fi
         done
         if [[ $REPLY =~ ^[0-9]+$ ]] && (( 10#$REPLY >= 1 && 10#$REPLY <= ${#names[@]} )); then
             PICKED=${names[10#$REPLY - 1]}; return 0
@@ -284,9 +318,14 @@ write_profile() {
     engine_profile_check "$name" "$endpoints" "$ciphers" "$uv" || return 1
     tmp=$(mktemp "$OUT_DIR/.profile.XXXXXXXX") || return 1
     darban_tmp_register "$tmp"
+    # The name the OpenVPN app shows for it is the one the file is offered under (client_offered_name).
+    PROFILE_FRIENDLY=$(client_offered_name "$name")
+    PROFILE_FRIENDLY=${PROFILE_FRIENDLY%.ovpn}
     if ! engine_profile_write "$tmp" "$name" "$endpoints" "$ciphers" "$uv"; then
+        PROFILE_FRIENDLY=''
         rm -f -- "$tmp"; warn 'Could not assemble profile.'; return 1
     fi
+    PROFILE_FRIENDLY=''
     chmod 600 "$tmp" || return 1
     if share_record_read "$outfile"; then old=$SR_ID; fi
     if (( SR_DAMAGED )); then
@@ -354,60 +393,17 @@ download_panel() {
 }
 download_command() {
     # download_command <windows|unix|sftp> <file>: the plain text of one way to fetch the file, for the panel
-    # and for the clipboard alike.
-    local fetch=${DOWNLOAD_FILE:-$2} target=$DOWNLOAD_SSH_USER@$DOWNLOAD_SSH_HOST
+    # and for the clipboard alike. The file on the server is named by the client's ID; the copy on the computer gets
+    # the name it is offered under (client_offered_name).
+    local fetch=${DOWNLOAD_FILE:-$2} target=$DOWNLOAD_SSH_USER@$DOWNLOAD_SSH_HOST id offered
+    id=${2##*/}; id=${id%.ovpn}
+    offered=$(client_offered_name "$id")
     case $1 in
-        windows) printf 'scp -P %s %s:%s "$env:USERPROFILE\\Downloads\\%s"' "$DOWNLOAD_SSH_PORT" "$target" "$fetch" "${2##*/}" ;;
-        unix) printf 'scp -P %s %s:%s ~/Downloads/' "$DOWNLOAD_SSH_PORT" "$target" "$fetch" ;;
+        windows) printf 'scp -P %s %s:%s "$env:USERPROFILE\\Downloads\\%s"' "$DOWNLOAD_SSH_PORT" "$target" "$fetch" "$offered" ;;
+        unix) printf 'scp -P %s %s:%s ~/Downloads/%s' "$DOWNLOAD_SSH_PORT" "$target" "$fetch" "$offered" ;;
         sftp) printf 'sftp://%s:%s%s' "$target" "$DOWNLOAD_SSH_PORT" "$fetch" ;;
     esac
 }
-name_reuse_block_reason() {
-    # Why a name already in the CA history cannot get a new certificate; empty when it safely can.
-    # OpenVPN rejects the old certificate by serial, so the old one must be proven blocked first.
-    local name=$1 state serial file rows
-    state=$(client_index_status "$name")
-    case $state in
-        V|AMBIGUOUS) printf 'it still has a valid certificate.\n'; return 0 ;;
-    esac
-    serial=$(client_index_serial "$name")
-    if [[ -n $serial ]] && is_server_serial "$serial"; then printf 'it belongs to the server certificate.\n'; return 0; fi
-    if ! darban_verify_crl "$DARBAN_CRL" >/dev/null 2>&1; then printf 'the published CRL has a problem; fix it first: Maintenance %s 2.\n' "$S_CRUMB"; return 0; fi
-    # A link or file of an earlier certificate would leave two of them in use under one name.
-    rows=$(share_rows 2>/dev/null) || rows=''
-    if share_names revoked "$rows" | grep -Fx -- "$name" >/dev/null; then printf 'its revocation is unfinished; finish it first: Maintenance %s 2.\n' "$S_CRUMB"; return 0; fi
-    if share_names unknown "$rows" | grep -Fx -- "$name" >/dev/null; then printf 'a link or file of it holds a certificate this tool cannot identify; check it, then delete it in Links and files (menu 6).\n'; return 0; fi
-    # Each of these would make Easy-RSA refuse, or would pair the new certificate with an old file.
-    for file in "issued/$name.crt" "private/$name.key" "reqs/$name.req"; do
-        if [[ -e $DARBAN_PKI/$file ]]; then printf 'pki/%s is still there.\n' "$file"; return 0; fi
-    done
-    if [[ -e $OUT_DIR/$name.ovpn ]]; then printf '%s is still there.\n' "$OUT_DIR/$name.ovpn"; fi
-}
-client_settings_file() {
-    # The per-client server settings OpenVPN would apply to this name (fixed IP, routes), if any.
-    local dir
-    dir=$(darban_conf_single client-config-dir 2>/dev/null) || return 1
-    dir=$(darban_conf_path "$dir")
-    [[ -f $dir/$1 ]] || return 1
-    printf '%s\n' "$dir/$1"
-}
-confirm_name_reuse() {
-    # The old certificate is already proven blocked, so reusing the name is routine. The one thing
-    # that silently carries over is the per-client server configuration, and only that is asked about.
-    local name=$1 file
-    if ! file=$(client_settings_file "$name"); then
-        info "\"$name\" was revoked before. Its old .ovpn files stay blocked; only the new file will connect."
-        return 0
-    fi
-    say
-    warn "Server settings for this name exist in $file and will apply to the new certificate."
-    confirm_choice "Issue a new certificate for $name with those settings?" 'No, choose another name' 'Yes, issue it' caution "$name"
-}
-
-# ---------- actions ----------
-# An act_ function asks nothing and never reads the terminal: it takes arguments, writes its results as records on
-# fd 3 (record) and returns 0, 1 or an ACT_ code of lib/darban/paths.sh. The screens in lib/darban/screens ask, then
-# call it. docs/design/actions-and-screens.md.
 act_client_table() {
     # act_client_table: the table of darban list, laid out by darban-core in one call (index --view table) from
     # the index, the certificates, the records of when each client was seen and the profiles kept on the server,
@@ -439,33 +435,39 @@ act_client_table() {
 # certificate; there is one today, so the CRL and revocation have one too.
 ca_id_tool() { "$DARBAN_CORE" ca id --file "$DARBAN_PKI/ca.crt" 2>/dev/null; }
 act_client_create() {
-    # act_client_create <name> <1 when the name was used before, else 0>: issues the certificate of a new client and
-    # writes its profile, under the CA lock. Record: client <name> created|created-again. ACT_INVALID: a name
-    # valid_name refuses; ACT_CONFLICT: another session took it meanwhile; 1: no certificate was issued;
+    # act_client_create <name> <1 when the name was used before, else 0>: makes the record of a new client under a
+    # random ID, with its name and the CA that issues it, then the certificate and the profile, under the CA lock.
+    # Sets CREATED_ID. Record: client <ID> created|created-again. ACT_INVALID: a name valid_client_name refuses;
+    # ACT_CONFLICT: another session gave a valid client this name meanwhile; 1: no certificate was issued;
     # ACT_PARTIAL: it was, but its profile was not written.
-    local name=$1 reused=$2 rc=0 id
-    valid_name "$name" || { warn "\"$(safe_text "$name")\" is not a name for a new client."; return "$ACT_INVALID"; }
+    local name=$1 reused=$2 rc=0 id offered row
+    CREATED_ID=''
+    valid_client_name "$name" || { warn "\"$(safe_text "$name")\" is not a name for a new client."; return "$ACT_INVALID"; }
     ca_lock || return 1
-    # Another administrator may have taken the name while this one was being typed.
-    if (( ! reused )) && name_taken "$name"; then warn "\"$name\" was created by another session just now. Choose another name."; return "$ACT_CONFLICT"; fi
+    # One call: the name checked again under the lock, a free random ID, and the record (darban-core ledger client new).
+    row=$("$DARBAN_CORE" ledger client new --dir "$LEDGER_DIR" --pki "$DARBAN_PKI" --name "$name" --ca "$DARBAN_PKI/ca.crt" 2>/dev/null) || rc=$?
+    if (( rc == 4 )); then warn "\"$name\" was created by another session just now. Choose another name."; return "$ACT_CONFLICT"; fi
+    if (( rc == 5 )); then warn "\"$(safe_text "$name")\" is not a name for a new client."; return "$ACT_INVALID"; fi
+    if (( rc != 0 )) || [[ $row != new$'\t'* ]]; then fail 'No record could be made for the new client. Nothing was issued.'; return 1; fi
+    IFS=$'\t' read -r _ id offered <<<"$row"
+    MADE_ID=$id MADE_NAME=$name MADE_OFFERED=$offered
     info "Issuing a certificate and unencrypted private key for $name${S_ELL}"
     critical_begin
-    engine_issue "$name" "$CLIENT_CERT_DAYS" || rc=$?
+    engine_issue "$id" "$CLIENT_CERT_DAYS" || rc=$?
     critical_end
-    if (( rc != 0 )); then fail 'Certificate issuance failed. Inspect the PKI state before trying again.'; return 1; fi
-    if (( reused )); then audit "client created again with a used name: $name"; else audit "client created: $name"; fi
-    # When the name was last seen belonged to the certificate it had before: the new one has not been seen yet. The
-    # new record says which CA issued it.
-    rm -f -- "$LEDGER_DIR/$name"
-    if ! id=$(ca_id_tool) || ! ledger_client_set "$name" --ca-id "$id" --name "$name" 2>/dev/null; then
-        warn "The record of $name could not say which CA issued it; it counts as this tool's CA, the only one."
+    if (( rc != 0 )); then
+        rm -f -- "$LEDGER_DIR/$id"
+        MADE_ID=''
+        fail 'Certificate issuance failed. Inspect the PKI state before trying again.'; return 1
     fi
+    if (( reused )); then audit "client created again with a used name: $name ($id)"; else audit "client created: $name ($id)"; fi
+    CREATED_ID=$id
     info "Building the .ovpn profile${S_ELL}"
-    if ! write_profile "$name" no; then
+    if ! write_profile "$id" no; then
         fail 'The certificate was issued but the .ovpn export failed. Use Share (menu 5) instead of creating it again.'; return "$ACT_PARTIAL"
     fi
-    if (( reused )); then record client "$name" created-again; else record client "$name" created; fi
-    backup_auto "client created: $name"
+    if (( reused )); then record client "$id" created-again; else record client "$id" created; fi
+    backup_auto "client created: $name ($id)"
     ca_unlock
     backup_hooks_start
 }

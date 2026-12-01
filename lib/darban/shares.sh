@@ -8,7 +8,7 @@ share_client() {
     # link is offered with the link itself, and the download commands come with keeping the file on the server. The
     # protocol is the one the profile was written for, which a rewrite with a password keeps.
     local name=$1 only=${2:-auto} method
-    choose_one "How will $name get this profile?" \
+    choose_one "How will $(client_label "$name") get this profile?" \
         'Temporary link: send it to the user' \
         'Keep it on the server: download it with scp or sftp' || {
         info "Kept on the server: $OUT_DIR/$name.ovpn. $(kept_until "$name") Share it from menu 5, or delete it from menu 6."
@@ -330,7 +330,7 @@ share_by_download() {
         }
         only=${kinds[CHOSEN - 1]}
     fi
-    download_panel "$file" "Profile for \"$name\" rebuilt" "$only"
+    download_panel "$file" "Profile for \"$(client_label "$name")\" rebuilt" "$only"
     info "Kept on the server: $file. $(kept_until "$name")"
     [[ -n $DOWNLOAD_SSH_HOST && $only != all ]] || return 0
     offer_copy 'the command' '' 'Copy the command' "$(download_command "$only" "$file")"
@@ -436,9 +436,9 @@ time_left() {
 kept_until() {
     # kept_until <name>: one sentence on when the kept file of <name> goes.
     if share_record_read "$OUT_DIR/$1.ovpn"; then
-        printf 'It is deleted in %s, or when %s connects.' "$(time_left "$SR_EXPIRES" "$(date -u +%s)")" "$1"
+        printf 'It is deleted in %s, or when %s connects.' "$(time_left "$SR_EXPIRES" "$(date -u +%s)")" "$(client_label "$1")"
     else
-        printf 'It is deleted in %s, or when %s connects.' "$(hours_label "$(link_hours)")" "$1"
+        printf 'It is deleted in %s, or when %s connects.' "$(hours_label "$(link_hours)")" "$(client_label "$1")"
     fi
 }
 kept_read_label() {
@@ -647,7 +647,7 @@ prepare_link() {
     ensure_link_cert "$host"
 }
 share_by_link() {
-    local name=$1 host hours minutes label token key now expires url temp note='' boot cs us share='' public
+    local name=$1 host hours minutes label token key now expires url temp note='' boot cs us share='' public shown
     host=$(domain)
     if ! link_sees_connections; then
         warn "This server has no local management interface, so the link cannot see a connection: it works for $(hours_label "$(link_hours)")."
@@ -694,6 +694,8 @@ share_by_link() {
     # The identity the profile carries, when it carries one: a connection that names another share leaves this one.
     if share_record_read "$OUT_DIR/$name.ovpn"; then share=$SR_ID; fi
     if [[ -n $share ]]; then printf 'share_id=%s\n' "$share" >>"$temp" || return 1; fi
+    # The name the profile is offered under, which the link page shows and the download keeps.
+    printf 'file=%s\n' "$(offered=$(client_offered_name "$name"); printf '%s' "${offered%.ovpn}")" >>"$temp" || return 1
     mv -f -- "$temp" "$LINK_DIR/$key.meta" || return 1
     if ! start_link_service "$host"; then
         rm -f -- "$LINK_DIR/$key.meta" "$LINK_DIR/$key.ovpn" "$LINK_DIR/$key.url"
@@ -709,7 +711,8 @@ share_by_link() {
     audit "temporary link created: $name, valid for $label"
     note=$(link_note)
     LINK_MORE_LABEL=$label LINK_MORE_NOTE=$note
-    if link_sees_connections; then ok "Link for \"$name\": works $label, or until $name connects"; else ok "Link for \"$name\": works $label"; fi
+    shown=$(client_label "$name")
+    if link_sees_connections; then ok "Link for \"$shown\": works $label, or until $shown connects"; else ok "Link for \"$shown\": works $label"; fi
     # The firewall is said once for each port: after that it is either open, or the first link already failed.
     if ! port_share_on && [[ $(cat "$LINK_PORT_TOLD" 2>/dev/null) != "$LINK_PORT" ]]; then
         warn "TCP $LINK_PORT must be open in your provider firewall."

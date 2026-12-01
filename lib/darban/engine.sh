@@ -249,7 +249,7 @@ auth-nocache
 persist-tun
 verb 3
 # The name OpenVPN Connect shows for this profile, instead of the server address. Other clients ignore it.
-setenv FRIENDLY_NAME "$name"
+setenv FRIENDLY_NAME "${PROFILE_FRIENDLY:-$name}"
 EOF
     # Which share this copy is, sent to the server at each connection: a connection of another copy of the same
     # client then leaves this one. Only with SHARE_ID_IN_PROFILE=yes.

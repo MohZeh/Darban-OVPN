@@ -92,7 +92,10 @@ else
     echo "PASS: kernel $before already has the ovpn module, so nothing was added and no reboot is asked for."
 fi
 in_vm "printf '1\nvmclient\n0\n' | sudo darban" >/dev/null
-in_vm 'sudo cat /root/openvpn-clients/vmclient.ovpn' | sed "s/^remote .*/remote 127.0.0.1 $UDP_PORT/" > "$WORK/client.ovpn"
+# A new client's files and record are named by its random ID; its record carries the name (#110).
+VMID=$(in_vm 'sudo /usr/local/lib/darban/darban-core ledger client find --dir /var/lib/darban/clients --name vmclient' | awk -F '\t' '$1 == "id" {print $2}')
+[[ $VMID =~ ^[a-z0-9]{16}$ ]] || { echo "FAIL: vmclient has no ID: $VMID"; exit 1; }
+in_vm "sudo cat /root/openvpn-clients/$VMID.ovpn" | sed "s/^remote .*/remote 127.0.0.1 $UDP_PORT/" > "$WORK/client.ovpn"
 
 in_vm 'sudo reboot' || true
 sleep 15
@@ -168,16 +171,16 @@ done
 grep -q 'Initialization Sequence Completed' "$WORK/client.log"
 in_vm 'sudo darban connected' | grep vmclient >/dev/null
 for attempt in $(seq 1 10); do
-    if in_vm 'sudo grep -q ^last_connect= /var/lib/darban/clients/vmclient'; then break; fi
+    if in_vm "sudo grep -q ^last_connect= /var/lib/darban/clients/$VMID"; then break; fi
     sleep 1
 done
-in_vm 'sudo grep -q ^last_connect= /var/lib/darban/clients/vmclient'
+in_vm "sudo grep -q ^last_connect= /var/lib/darban/clients/$VMID"
 # The file kept on the server was made in the boot before, so this first connection deletes it.
 for attempt in $(seq 1 10); do
-    if ! in_vm 'sudo test -e /root/openvpn-clients/vmclient.ovpn'; then break; fi
+    if ! in_vm "sudo test -e /root/openvpn-clients/$VMID.ovpn"; then break; fi
     sleep 1
 done
-if in_vm 'sudo test -e /root/openvpn-clients/vmclient.ovpn'; then echo 'FAIL: the first connection after the reboot left the kept file.'; exit 1; fi
+if in_vm "sudo test -e /root/openvpn-clients/$VMID.ovpn"; then echo 'FAIL: the first connection after the reboot left the kept file.'; exit 1; fi
 ping -c 3 -W 5 -I tun9 10.8.0.1 >/dev/null
 echo 'PASS: a profile made before the reboot connects from outside, and data flows through the tunnel.'
 # A profile with explicit-exit-notify tells the server it leaves first, about a second: wait until the client has

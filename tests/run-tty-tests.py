@@ -308,7 +308,21 @@ def list_offers_revoked_history(m):
     check('back at the menu', m.wait_for('Choose [0-9]'), m.seen)
 
 
-def name_reuse_asks_when_server_settings_exist(m):
+def cn_of(m, name):
+    """The ID of the client called name, as tests/lib-ids.sh finds it: a client made before v1.1 has its name as
+    its ID; a new one has a random ID, and its name in its record (#110)."""
+    found = subprocess.run([m.env_dir + '/lib/darban-core', 'ledger', 'client', 'find', '--dir', m.env_dir + '/varlib/clients',
+                            '--name', name], capture_output=True, text=True).stdout
+    ids = [line.split('\t')[1] for line in found.splitlines() if line.startswith('id\t')]
+    issued = [i for i in ids if os.path.exists(m.env_dir + '/pki/issued/' + i + '.crt')]
+    if not ids:
+        return name
+    return ids[0] if len(ids) == 1 else issued[0]
+
+
+def name_reuse_never_carries_old_settings(m):
+    # #110: a client made again under a used name gets an ID of its own, so the server settings of the old name do
+    # not reach it, and nothing is asked.
     revoke_alice(m)
     os.makedirs(m.env_dir + '/server/ccd')
     with open(m.env_dir + '/server/ccd/alice', 'w') as handle:
@@ -318,17 +332,11 @@ def name_reuse_asks_when_server_settings_exist(m):
     m.press('1', ENTER)
     assert m.wait_for('New client name')
     m.press('alice', ENTER)
-    assert m.wait_for('Esc: Cancel')
-    m.drain()
-    m.press(ENTER)
-    check('Enter alone goes back to the name', m.wait_for('New client name'), m.seen)
-    check('nothing was issued', m.index_state('alice') == 'R')
-    m.press('alice', ENTER)
-    assert m.wait_for('Esc: Cancel')
-    m.drain()
-    m.press(DOWN, ENTER)
-    check('Down then Enter issues the new certificate', m.wait_for('created and verified'), m.seen)
-    check('old record revoked, new one valid', m.index_state('alice') == 'RV')
+    check('no question is asked: the client is made', m.wait_for('created and verified'), m.seen)
+    check('nothing is said of the old settings', 'will apply to the new certificate' not in plain(m.seen), m.seen)
+    new_id = cn_of(m, 'alice')
+    check('under an ID of its own', new_id != 'alice' and m.index_state(new_id) == 'V', new_id)
+    check('the old certificate stays revoked', m.index_state('alice') == 'R')
 
 
 def diagnostics_start_with_a_summary(m):
@@ -473,7 +481,7 @@ for function, options in [
     (up_returns_to_no, {}), (application_mode_arrows, {}), (esc_cancels, {}), (ctrl_c_cancels_and_restores, {}),
     (unknown_keys_ignored, {}), (typed_ahead_keys_do_not_answer, {}), (colors_follow_the_risk, {'colors': True}),
     (hint_says_what_enter_does, {}), (rows_redraw_in_place, {}), (restart_needs_two_key_presses, {'colors': True}), (list_offers_revoked_history, {}),
-    (name_reuse_asks_when_server_settings_exist, {}),
+    (name_reuse_never_carries_old_settings, {}),
     (diagnostics_start_with_a_summary, {}),
     (share_chooser_moves_with_keys, {}), (share_asks_the_protocol_with_both, {}), (share_esc_means_later, {}), (settings_and_menu_six_name_the_share_time, {}),
     (backup_now_asks_for_a_key_and_shows_the_fingerprint, {}),

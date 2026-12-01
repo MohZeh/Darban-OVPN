@@ -339,5 +339,5 @@ func (s *server) answer(req *request, address string) []byte {
 	if r == nil {
 		return gone()
 	}
-	return s.send(req, 200, linkPage(lang, req.header("User-Agent"), r.name, token), htmlType)
+	return s.send(req, 200, linkPage(lang, req.header("User-Agent"), r.offered(), token), htmlType)
 }

@@ -76,19 +76,20 @@ human_bytes() {
 wait_for_connection() {
     # The only proof of the whole path, including the provider's firewall, which nothing here can see.
     # Returns 1 when it cannot help, so the caller pauses instead.
-    local name=$1 attempt rows row address key ports
+    local name=$1 attempt rows row address key ports label
     (( UI_TTY )) && mgmt_available || return 1
+    label=$(client_label "$name")
     # Each listener with its own protocol: "UDP 1194 is", or "UDP 1194 and TCP 443 are".
     ports=$(server_listeners 2>/dev/null | awk '{printf "%s%s %s", (NR > 1 ? " and " : ""), toupper($1), $2} END {print (NR > 1 ? " are" : (NR ? " is" : ""))}') || ports=''
     [[ -n $ports ]] || ports='the OpenVPN port is'
     say
-    info "Waiting for $name to connect. Press Enter to stop waiting."
+    info "Waiting for $label to connect. Press Enter to stop waiting."
     for (( attempt = 0; attempt < 200; attempt++ )); do
         rows=$(connected_rows 2>/dev/null) || rows=''
         row=$(awk -F '\t' -v n="$name" '$1==n {print; exit}' <<<"$rows")
         if [[ -n $row ]]; then
             IFS=$'\t' read -r _ address _ <<<"$row"
-            ok "$name is connected from $(safe_text "$address"). The server and your provider's firewall let the VPN through."
+            ok "$label is connected from $(safe_text "$address"). The server and your provider's firewall let the VPN through."
             # The server sees the connection, not the device's internet or DNS: only the device can show those.
             info 'To check the internet too, open a website on that device.'
             pause
@@ -99,7 +100,7 @@ wait_for_connection() {
             return 0
         fi
     done
-    warn "$name did not connect in 10 minutes. Check that $ports open in your server provider's firewall."
+    warn "$label did not connect in 10 minutes. Check that $ports open in your server provider's firewall."
     pause
 }
 mgmt_kill_client() {

@@ -10,6 +10,8 @@
 # Limits: Easy-RSA, systemd, ss and flock are stand-ins, there is no real terminal and no real
 # OpenVPN client. Passing here does not replace the acceptance test on a disposable Linux VM.
 set -uo pipefail
+# shellcheck source=tests/lib-ids.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib-ids.sh"
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO=$(cd "$HERE/.." && pwd)
 FILTER=${1:-}
@@ -45,6 +47,8 @@ fresh() {
     bash "$HERE/fake-server.sh" "$(native "$REPO")" "$E" >/dev/null || { echo 'fake server build FAILED'; exit 2; }
     PATH="$(posix "$E/bin"):$BASE_PATH"
     SERVER_CONF=$E/server/server.conf; STUB_LOG=$E/stub.log; CRL=$E/server/crl.pem; PKI=$E/pki
+    # A client made in a test has a random ID: cn_of (tests/lib-ids.sh) finds it by its name.
+    CN_OF_CORE=$E/lib/darban-core CN_OF_LEDGER=$E/varlib/clients CN_OF_PKI=$PKI
     EASYRSA_PKI=$PKI EASYRSA_BATCH=1
     export PATH SERVER_CONF STUB_LOG E EASYRSA_PKI EASYRSA_BATCH
     unset FAIL_GENCRL
@@ -105,14 +109,14 @@ test_create_and_revoke_baseline() {
     out=$(menu '1\nbob\n0\n')
     has 'create prints the download panel' 'created and verified' "$out"
     has 'create prints a scp command' 'scp -P 2222' "$out"
-    ok_if 'profile written' test -s "$E/clients/bob.ovpn"
+    ok_if 'profile written' test -s "$E/clients/$(cn_of bob).ovpn"
     has 'list shows the new client' 'bob' "$(mgr list)"
     lacks 'list hides the server certificate' 'server_abc123' "$(mgr list)"
-    serial=$(serial_of "$PKI/issued/bob.crt")
+    serial=$(serial_of "$PKI/issued/$(cn_of bob).crt")
     out=$(revoke_menu bob)
     has 'revoke reports success' 'bob is revoked.' "$out"
     ok_if 'CRL lists the revoked serial' crl_lists "$CRL" "$serial"
-    ok_if 'server copy deleted' test ! -e "$E/clients/bob.ovpn"
+    ok_if 'server copy deleted' test ! -e "$E/clients/$(cn_of bob).ovpn"
     out=$(mgr status); rc=$?
     has 'status reports a healthy CRL' 'Published CRL valid and complete' "$out"
     lacks 'status has no unfinished revocation' 'NOT blocked' "$out"
@@ -316,8 +320,8 @@ test_dotted_name_is_fully_managed() {
     out=$(revoke_menu john.doe)
     has 'revoke works' 'john.doe is revoked.' "$out"
     ok_if 'CRL lists it' crl_lists "$CRL" "$serial"
-    out=$(menu '1\nnew.dotted\n\n0\n')
-    has 'new names stay strict' 'Use 1-64 letters' "$out"
+    out=$(menu "1\n$(printf 'x%.0s' $(seq 1 65))\n\n0\n")
+    has 'a new name has its limits' 'Use 1-64 characters' "$out"
 }
 
 test_reissued_name_revokes_the_valid_certificate() {
@@ -471,65 +475,87 @@ test_restart_from_settings() {
 }
 
 test_revoked_name_can_be_issued_again() {
-    local out old new
+    local out old new id
     old=$(serial_of "$PKI/issued/alice.crt")
     revoke_menu alice >/dev/null
 
     out=$(menu '1\nalice\n0\n')
     has 'no question is asked: one line explains it' 'old .ovpn files stay blocked' "$out"
-    lacks 'nothing to confirm without per-client settings' 'Choose [1-2' "$out"
+    lacks 'nothing to confirm' 'Choose [1-2' "$out"
     has 'the new certificate is issued' 'Client "alice" created and verified' "$out"
-    ok_if 'a new profile is written' test -s "$E/clients/alice.ovpn"
-    new=$(serial_of "$PKI/issued/alice.crt")
+    id=$(cn_of alice)
+    [[ $id =~ ^[23456789abcdefghjkmnpqrstuvwxyz]{16}$ ]]; rc_is 'under a random ID of its own (#110)' 0 "$?"
+    ok_if 'a new profile is written' test -s "$E/clients/$id.ovpn"
+    new=$(serial_of "$PKI/issued/$id.crt")
     [[ $new != "$old" ]]; rc_is 'the new certificate has its own serial' 0 "$?"
-    rc_is 'old record stays revoked, new one valid' RV "$(state_row alice)"
+    rc_is 'the old certificate stays revoked' R "$(state_row alice)"
+    rc_is 'the new one is valid' V "$(state_row "$id")"
     ok_if 'the CRL still lists the old serial' crl_lists "$CRL" "$old"
     if crl_lists "$CRL" "$new"; then result 0 'the CRL does not list the new serial'; else result 1 'the CRL does not list the new serial'; fi
     out=$(maintain --check); rc_is 'the CRL stays healthy' 0 "$?"
-    grep -q 'client created again with a used name: alice' "$STUB_LOG"; rc_is 'reuse is audited' 0 "$?"
+    grep -q "client created again with a used name: alice ($id)" "$STUB_LOG"; rc_is 'reuse is audited' 0 "$?"
 
     out=$(menu '1\nalice\n\n0\n')
     has 'a name with a valid certificate is refused' 'it still has a valid certificate' "$out"
 
     out=$(revoke_menu alice)
-    has 'the new certificate can be revoked too' 'alice is revoked.' "$out"
-    rc_is 'both records are revoked' RR "$(state_row alice)"
+    has 'the new certificate can be revoked too, by its name' 'alice is revoked.' "$out"
+    rc_is 'it is revoked' R "$(state_row "$id")"
     ok_if 'the CRL lists both serials' crl_lists "$CRL" "$new"
 }
 
-test_name_reuse_requires_a_finished_revocation() {
-    local out
-    menu '5\nalice\n2\n0\n' >/dev/null
-    printf '4\nalice\nalice\n0\n' | FAIL_GENCRL=1 bash "$E/manager.sh" >/dev/null 2>&1
-    out=$(menu '1\nalice\n\n0\n')
-    has 'refused while the old certificate is not blocked' 'the published CRL has a problem' "$out"
-    ok_if 'nothing issued' test ! -e "$PKI/issued/alice.crt"
+test_a_new_client_has_a_random_id_and_a_name_in_any_language() {
+    # #110: a new client's ID, the common name of its certificate, is random, and names its files and record; its
+    # name, in any language, is in its record only. The menus show the name and take the name or the ID. Its profile
+    # is offered under its name in Latin letters, or darban- and the start of its ID when nothing is left.
+    local out id latin
+    out=$(menu '1\nعلی\n0\n')
+    has 'a name in Persian is taken' 'Client "علی" created and verified' "$out"
+    id=$(cn_of 'علی')
+    [[ $id =~ ^[23456789abcdefghjkmnpqrstuvwxyz]{16}$ ]]; rc_is 'its ID is random, without look-alike letters' 0 "$?"
+    rc_is 'it is the common name of the certificate' V "$(state_row "$id")"
+    ok_if 'its files are named by the ID' test -s "$E/clients/$id.ovpn"
+    has 'its record keeps the name' 'name=علی' "$(cat "$E/varlib/clients/$id")"
+    has 'the list shows the name' 'علی' "$(mgr list)"
+    has 'the download command saves it under darban- and the start of its ID' "Downloads/darban-${id:0:6}.ovpn" "$out"
+    has 'and the OpenVPN app shows that name' "setenv FRIENDLY_NAME \"darban-${id:0:6}\"" "$(cat "$E/clients/$id.ovpn")"
+    out=$(menu "5\n$id\n2\n0\n")
+    has 'it can be picked by its ID' 'Kept on the server' "$out"
+    out=$(menu '5\nعلی\n2\n0\n')
+    has 'and by its name' 'Kept on the server' "$out"
 
-    maintain --auto >/dev/null
-    out=$(menu '1\nalice\n\n0\n')
-    has 'refused while the revocation is unfinished' 'its revocation is unfinished' "$out"
-    mgr repair-crl >/dev/null
-
-    mkdir -p "$PKI/reqs"; : > "$PKI/reqs/alice.req"
-    out=$(menu '1\nalice\n\n0\n')
-    has 'refused while an old request file exists' 'pki/reqs/alice.req is still there' "$out"
-    rm "$PKI/reqs/alice.req"
-
-    out=$(menu '1\nalice\n0\n')
-    has 'allowed once everything is finished' 'Client "alice" created and verified' "$out"
+    out=$(menu "1\nAli's phone\n0\n")
+    latin=$(cn_of "Ali's phone")
+    has 'a Latin name is offered with its letters' 'Downloads/Ali-s-phone.ovpn' "$out"
+    has 'and the app shows it' 'setenv FRIENDLY_NAME "Ali-s-phone"' "$(cat "$E/clients/$latin.ovpn")"
+    has 'a name in use is refused' 'it still has a valid certificate' "$(menu "1\nAli's phone\n\n0\n")"
 }
 
-test_name_reuse_asks_only_when_server_settings_exist() {
+test_a_new_client_never_takes_the_files_of_an_old_one() {
+    # #110: a new client gets an ID of its own, so what an earlier certificate of its name left never stands in its
+    # way, nor goes with it.
+    local out id
+    revoke_menu alice >/dev/null
+    mkdir -p "$PKI/reqs"; : > "$PKI/reqs/alice.req"
+    out=$(menu '1\nalice\n0\n')
+    has 'the name is given again' 'Client "alice" created and verified' "$out"
+    id=$(cn_of alice)
+    [[ $id != alice ]]; rc_is 'under another ID' 0 "$?"
+    ok_if 'the old request file stays as it was' test -e "$PKI/reqs/alice.req"
+    rc_is 'the old certificate stays revoked' R "$(state_row alice)"
+    rc_is 'the new one is valid' V "$(state_row "$id")"
+}
+
+test_settings_of_an_old_name_never_reach_a_new_client() {
+    # #110: per-client server settings are kept by ID; a client made again under a used name has a new one.
     local out
     revoke_menu alice >/dev/null
     mkdir -p "$E/server/ccd"; echo 'ifconfig-push 10.8.0.50 255.255.255.0' > "$E/server/ccd/alice"
     echo 'client-config-dir ccd' >> "$SERVER_CONF"
-    out=$(menu '1\nalice\n1\n\n0\n')
-    has 'the settings file is named' 'ccd/alice and will apply to the new certificate' "$out"
-    ok_if 'answering No issues nothing' test ! -e "$PKI/issued/alice.crt"
-    rc_is 'answering No leaves the index alone' R "$(state_row alice)"
-    out=$(menu '1\nalice\n2\n0\n')
-    has 'answering Yes issues it' 'Client "alice" created and verified' "$out"
+    out=$(menu '1\nalice\n0\n')
+    lacks 'no question about the settings of the old name' 'will apply to the new certificate' "$out"
+    has 'the client is created' 'Client "alice" created and verified' "$out"
+    ok_if 'and its ID has no settings' test ! -e "$E/server/ccd/$(cn_of alice)"
 }
 
 test_case_warning_only_for_valid_clients() {
@@ -685,10 +711,10 @@ test_links_and_files() {
     has 'the link is shown again' $'Link:\n'"$url" "$out"
     out=$(menu '6\n2\n1\n0\n')
     has 'a file shows its download commands again' 'USERPROFILE' "$out"
-    ok_if 'and stays' test -s "$E/clients/bob.ovpn"
+    ok_if 'and stays' test -s "$E/clients/$(cn_of bob).ovpn"
     out=$(menu '6\n2\n2\n2\n0\n')
-    has 'a file is deleted after asking' "Deleted: $E/clients/bob.ovpn" "$out"
-    ok_if 'it is gone' test ! -e "$E/clients/bob.ovpn"
+    has 'a file is deleted after asking' "Deleted: $E/clients/$(cn_of bob).ovpn" "$out"
+    ok_if 'it is gone' test ! -e "$E/clients/$(cn_of bob).ovpn"
     has 'a link is cancelled' 'Link for "alice" cancelled.' "$(menu '6\n1\n2\n0\n')"
     ok_if 'with its saved address' test -z "$(find "$E/links" -name '*.url')"
     has 'then the list is empty' 'No open links and no files on the server' "$(menu '6\n0\n')"
@@ -991,7 +1017,7 @@ test_server_setup_builds_a_server_the_manager_accepts() {
     out=$(menu '1\nfirst\n0\n')
     has 'the manager creates a client on it' 'Client "first" created and verified' "$out"
     lacks 'the server certificate is not listed' 'darban-server' "$(mgr list)"
-    has 'the profile uses the chosen address and port' 'remote vpn.example.com 21194' "$(cat "$E/clients/first.ovpn")"
+    has 'the profile uses the chosen address and port' 'remote vpn.example.com 21194' "$(cat "$E/clients/$(cn_of first).ovpn")"
     grep -q '^server 10.9.0.0 255.255.255.0' "$SERVER_CONF"; rc_is 'the chosen network is used' 0 "$?"
     grep -q 'dhcp-option DNS 9.9.9.9' "$SERVER_CONF"; rc_is 'the first DNS server is pushed' 0 "$?"
     grep -q 'dhcp-option DNS 149.112.112.112' "$SERVER_CONF"; rc_is 'the second DNS server is pushed' 0 "$?"
@@ -1219,7 +1245,7 @@ test_t2_setup_writes_each_protocol() {
     if grep -q '^explicit-exit-notify' "$SERVER_CONF"; then result 0 'TCP only has no explicit-exit-notify'; else result 1 'TCP only has no explicit-exit-notify'; fi
     [[ $(in_manager listeners_label) == 'TCP 443' ]]; rc_is 'the manager reads it as TCP 443' 0 "$?"
     menu '1\ntcpclient\n0\n' >/dev/null
-    grep -qx 'proto tcp4' "$E/clients/tcpclient.ovpn" && grep -qx 'remote vpn.example.com 443' "$E/clients/tcpclient.ovpn"
+    grep -qx 'proto tcp4' "$E/clients/$(cn_of tcpclient).ovpn" && grep -qx 'remote vpn.example.com 443' "$E/clients/$(cn_of tcpclient).ovpn"
     rc_is 'a profile of it has the TCP remote only' 0 "$?"
 
     fresh
@@ -1233,7 +1259,7 @@ test_t2_setup_writes_each_protocol() {
     grep -qx 'explicit-exit-notify 1' "$SERVER_CONF"; rc_is 'and explicit-exit-notify stays with the UDP listener' 0 "$?"
     [[ $(in_manager server_mode) == both ]]; rc_is 'the manager reads it as both' 0 "$?"
     menu '1\nbothclient\n0\n' >/dev/null
-    grep -qx 'remote vpn.example.com 21194 udp4' "$E/clients/bothclient.ovpn" && grep -qx 'remote vpn.example.com 21443 tcp4' "$E/clients/bothclient.ovpn"
+    grep -qx 'remote vpn.example.com 21194 udp4' "$E/clients/$(cn_of bothclient).ovpn" && grep -qx 'remote vpn.example.com 21443 tcp4' "$E/clients/$(cn_of bothclient).ovpn"
     rc_is 'a profile of it has both remotes' 0 "$?"
 
     fresh
@@ -1500,10 +1526,14 @@ built_server() {
 }
 
 test_remove_everything_removes_only_what_setup_added() {
-    local out rc log
+    local out rc log first_id
     built_server
-    # Connection events: their script, their units and the record of when each client was seen go too.
-    mkdir -p "$E/varlib/clients"; echo 'first_seen=1' > "$E/varlib/clients/first"; : > "$E/fake-units/darban-events.path"
+    # Read the ID before removal takes the client record too.
+    first_id=$(cn_of first)
+    ok_if 'the first client has a profile before removal' test -s "$E/clients/$first_id.ovpn"
+    ok_if 'the first client has a record before removal' test -s "$E/varlib/clients/$first_id"
+    # Connection events: their script, their units and the client records go too.
+    : > "$E/fake-units/darban-events.path"
     : > "$STUB_LOG"
     echo 'other tool data' > "$E/unrelated"
 
@@ -1532,7 +1562,7 @@ test_remove_everything_removes_only_what_setup_added() {
     # Read the whole list first: grep -q stops early, and with pipefail that can fail tar with SIGPIPE.
     listing=$(tar -tzPf "$backup")
     has 'the backup holds the CA key' 'pki/private/ca.key' "$listing"
-    has 'the backup holds the profiles' 'clients/first.ovpn' "$listing"
+    has 'the backup holds the profiles' "clients/$first_id.ovpn" "$listing"
 }
 
 test_remove_everything_keeps_the_link_certificate() {
@@ -1629,6 +1659,7 @@ test_remove_everything_never_takes_other_packages() {
     has 'it reports what was kept' 'would also remove: some-other-tool' "$out"
     ok_if 'the server files are still removed' test ! -e "$E/server"
 
+    fresh
     built_server
     : > "$STUB_LOG"
     out=$(AUTOREMOVE='liblzo2-2 foreign-orphan' bash "$E/lib/remove-server.sh" --yes 2>&1 </dev/null)
@@ -2383,7 +2414,7 @@ test_advanced_download_access_and_client_lifetime() {
     has 'the lifetime is saved' 'Saved: new clients last 100 days. It applies to clients created from now on.' "$out"
     out=$(menu '1\nshortlived\n0\n')
     has 'a client is created' 'Client "shortlived" created' "$out"
-    end=$(openssl x509 -in "$PKI/issued/shortlived.crt" -noout -enddate | sed 's/notAfter=//')
+    end=$(openssl x509 -in "$PKI/issued/$(cn_of shortlived).crt" -noout -enddate | sed 's/notAfter=//')
     days=$(( ($(date -u -d "$end" +%s) - $(date -u +%s)) / 86400 ))
     (( days >= 98 && days <= 100 )); rc_is "the new client lasts 100 days (got $days)" 0 "$?"
     out=$(menu '7\n6\n7\n0\n0\n0\n0\n')
@@ -4107,11 +4138,23 @@ test_next_steps_after_a_new_setup() {
 }
 
 mgmt_stub() {
-    # A management interface that answers with the file $E/mgmt-reply.
+    # A management interface that answers with the file $E/mgmt-reply. In it, @id:NAME@ is the ID of the client
+    # called NAME, found when it answers: a client made in the test has a random ID (#110).
     python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])' "$E/mgmt.sock"
     sed -i '/^management /d' "$SERVER_CONF"
     printf 'management %s unix\n' "$E/mgmt.sock" >> "$SERVER_CONF"
-    printf '#!/usr/bin/env bash\ncat >/dev/null\ncat "$E/mgmt-reply"\n' > "$E/bin/socat"; chmod +x "$E/bin/socat"
+    cat > "$E/bin/socat" <<'STUB'
+#!/usr/bin/env bash
+cat >/dev/null
+reply=$(cat "$E/mgmt-reply")
+while [[ $reply =~ @id:([^@]+)@ ]]; do
+    name=${BASH_REMATCH[1]}
+    id=$("$E/lib/darban-core" ledger client find --dir "$E/varlib/clients" --name "$name" 2>/dev/null | awk -F '\t' '$1 == "id" {print $2; exit}')
+    reply=${reply//"@id:$name@"/${id:-$name}}
+done
+printf '%s\n' "$reply"
+STUB
+    chmod +x "$E/bin/socat"
     printf 'TITLE\tOpenVPN\nEND\n' > "$E/mgmt-reply"
 }
 
@@ -4194,7 +4237,7 @@ test_first_client_in_a_real_terminal() {
     start_links_stub
     mgmt_stub
     # The form of OpenVPN 2.7: the wait shows the address without the protocol in front.
-    printf 'TITLE\tOpenVPN\nCLIENT_LIST\tclient1\tudp4:198.51.100.7:1\t10.8.0.2\t\t1\t1\t2026-11-07 10:00:00\nEND\n' > "$E/mgmt-reply"
+    printf 'TITLE\tOpenVPN\nCLIENT_LIST\t@id:client1@\tudp4:198.51.100.7:1\t10.8.0.2\t\t1\t1\t2026-11-07 10:00:00\nEND\n' > "$E/mgmt-reply"
     cat > "$script" <<'EOF'
 Enter: Create a client => \r
 Client name [client1] => \r
@@ -4211,9 +4254,9 @@ EOF
     has 'Enter copies the link and the note' 'Copied to your clipboard, if your terminal allows it.' "$out"
     has 'which says what a password would do' 'A password on the key protects the profile' "$out"
     lacks 'Enter makes no password' 'shown only now' "$out"
-    if grep -q 'ENCRYPTED PRIVATE KEY' "$E/clients/client1.ovpn"; then result 0 'the key stays open without a password'; else result 1 'the key stays open without a password'; fi
+    if grep -q 'ENCRYPTED PRIVATE KEY' "$E/clients/$(cn_of client1).ovpn"; then result 0 'the key stays open without a password'; else result 1 'the key stays open without a password'; fi
     if (( rc != 0 )); then printf '%s\n' "$out" | scrub | tail -n 25 | cut -c1-150 | sed 's/^/    | /'; fi
-    ok_if 'the client exists' test -s "$PKI/issued/client1.crt"
+    ok_if 'the client exists' test -s "$PKI/issued/$(cn_of client1).crt"
     has 'it says what the connection shows' "your provider's firewall let the VPN through" "$out"
     has 'and how to check the internet' 'open a website on that device' "$out"
     lacks 'without claiming the internet works' 'The VPN works' "$out"
@@ -4227,7 +4270,7 @@ test_first_client_on_a_public_ip_in_a_real_terminal() {
     echo 203.0.113.9 > "$E/cfg/domain"
     printf '#!/usr/bin/env bash\nif [[ $1 == --version ]]; then echo "certbot 5.9.0"; exit 0; fi\necho "certbot $*" >> "$STUB_LOG"; exit 0\n' > "$E/bin/certbot"
     chmod +x "$E/bin/certbot"
-    printf 'TITLE\tOpenVPN\nCLIENT_LIST\tclient1\t198.51.100.7:1\t10.8.0.2\t\t1\t1\t2026-11-07 10:00:00\nEND\n' > "$E/mgmt-reply"
+    printf 'TITLE\tOpenVPN\nCLIENT_LIST\t@id:client1@\t198.51.100.7:1\t10.8.0.2\t\t1\t1\t2026-11-07 10:00:00\nEND\n' > "$E/mgmt-reply"
     cat > "$script" <<'EOF'
 Enter: Create a client => \r
 Client name [client1] => \r
@@ -4290,7 +4333,7 @@ EOF
     has 'it asks which computer downloads it' 'Which computer will download it?' "$out"
     lacks 'and shows only that command' 'USERPROFILE' "$out"
     copied=$(grep -o $'\e]52;c;[A-Za-z0-9+/=]*' <<<"$out" | tail -n 1 | sed 's/^.*;//' | base64 -d 2>/dev/null)
-    [[ $copied == 'scp -P '*' ~/Downloads/' ]]; rc_is 'macOS or Linux gets its command, and Enter copies it' 0 "$?"
+    [[ $copied == 'scp -P '*' ~/Downloads/alice.ovpn' ]]; rc_is 'macOS or Linux gets its command, and Enter copies it' 0 "$?"
     has 'it says what to select if copying is not allowed' 'Select the command with the mouse instead.' "$out"
     if (( rc != 0 )); then printf '%s\n' "$out" | scrub | tail -n 25 | cut -c1-150 | sed 's/^/    | /'; fi
 }
@@ -4301,7 +4344,7 @@ test_link_block_and_copy_in_a_real_terminal() {
     local script=$E/script out rc copied link password
     start_links_stub
     mgmt_stub
-    printf 'TITLE\tOpenVPN\nCLIENT_LIST\tclient1\t198.51.100.7:1\t10.8.0.2\t\t1\t1\t2026-11-07 10:00:00\nEND\n' > "$E/mgmt-reply"
+    printf 'TITLE\tOpenVPN\nCLIENT_LIST\t@id:client1@\t198.51.100.7:1\t10.8.0.2\t\t1\t1\t2026-11-07 10:00:00\nEND\n' > "$E/mgmt-reply"
     cat > "$script" <<'EOF'
 Enter: Create a client => \r
 Client name [client1] => \r
@@ -4368,9 +4411,9 @@ test_download_uses_a_copy_the_user_can_read() {
     grep -q 'not a profile' "$home/alice.ovpn"; rc_is 'a file that is not the profile stays' 0 "$?"
     menu '1\nbob\n0\n' >/dev/null
     printf '5\nbob\n2\n\n0\n' | bash "$E/manager.sh" >/dev/null 2>&1
-    ok_if 'bob has a user copy' test -s "$home/bob.ovpn"
+    ok_if 'bob has a user copy' test -s "$home/$(cn_of bob).ovpn"
     revoke_menu bob >/dev/null
-    ok_if 'revoking deletes the user copy' test ! -e "$home/bob.ovpn"
+    ok_if 'revoking deletes the user copy' test ! -e "$home/$(cn_of bob).ovpn"
 }
 
 test_link_page_guides_the_person_receiving_it() {
@@ -4399,7 +4442,7 @@ test_first_client_suggests_a_name() {
     local out
     out=$(printf 'bad name!\n\n' | bash "$E/manager.sh" welcome 2>&1)
     has 'without a terminal it only shows the next steps' 'sudo darban' "$out"
-    ok_if 'and creates nothing' test ! -e "$PKI/issued/client1.crt"
+    ok_if 'and creates nothing' test ! -e "$PKI/issued/$(cn_of client1).crt"
 }
 
 test_link_certificate_for_a_public_ip() {
@@ -5176,7 +5219,7 @@ STUB
     ok_if 'other files in the profile folder stay' test -s "$E/clients/notes.txt"
     ok_if 'and so does one put there after the setup' test -s "$E/clients/later.txt"
     has 'the removal says what it kept' "$E/clients" "$out"
-    ok_if 'its own profiles go' test ! -e "$E/clients/first.ovpn"
+    ok_if 'its own profiles go' test ! -e "$E/clients/$(cn_of first).ovpn"
     grep -q 'example.invalid/old' "$SETUP_ROOT/sources/openvpn.list"; rc_is 'the repository file that was there comes back' 0 "$?"
     grep -q '^flock -w 60 9' "$STUB_LOG"; rc_is 'the removal takes the CA lock' 0 "$?"
 }
@@ -5376,9 +5419,6 @@ test_revocation_finishes_even_when_the_link_service_holds_the_links() {
     out=$(mgr status)
     has 'the diagnostics name it' 'Revocation unfinished, link or profile still on server: alice' "$out"
     has 'the menu header names it' 'link or profile still on server: alice' "$(menu '0\n')"
-    out=$(menu '1\nalice\n\n0\n')
-    has 'a new certificate for the name is refused' 'its revocation is unfinished' "$out"
-    ok_if 'nothing is issued' test ! -e "$PKI/issued/alice.crt"
 
     : > "$STUB_LOG"
     out=$(mgr repair-crl); rc=$?
@@ -5392,14 +5432,14 @@ test_revocation_finishes_even_when_the_link_service_holds_the_links() {
     # The name again: a link of the new certificate stays, a link of the old one goes.
     out=$(menu '1\nalice\n0\n')
     has 'the name can be used again' 'Client "alice" created and verified' "$out"
-    key2=$(plant_link alice "$E/clients/alice.ovpn")
+    key2=$(plant_link "$(cn_of alice)" "$E/clients/$(cn_of alice).ovpn")
     key=$(plant_link alice "$E/alice-1.ovpn")
     out=$(mgr repair-crl); rc=$?
     rc_is 'the repair finishes again' 0 "$rc"
     ok_if 'the link of the revoked certificate goes' test ! -e "$E/links/$key.meta"
     ok_if 'the link of the new certificate stays' test -e "$E/links/$key2.ovpn"
-    ok_if 'the file of the new certificate stays' test -s "$E/clients/alice.ovpn"
-    lacks 'the session of the new certificate is not ended' 'Disconnecting any active session of alice' "$out"
+    ok_if 'the file of the new certificate stays' test -s "$E/clients/$(cn_of alice).ovpn"
+    lacks 'the session of the new certificate is not ended' "Disconnecting any active session of $(cn_of alice)" "$out"
     has 'and a second repair has nothing to do' 'Nothing to repair' "$(mgr repair-crl)"
     ok_if 'the new link is still there' test -e "$E/links/$key2.ovpn"
 }
@@ -5420,7 +5460,7 @@ test_a_share_whose_certificate_is_unknown_is_kept() {
     with_cert "$E/alice-1.ovpn" "$dir/alice.crt" > "$dir/other-ca.ovpn"
     kdamaged=$(plant_link alice "$dir/damaged.ovpn")
     kother=$(plant_link alice "$dir/other-ca.ovpn")
-    kbob=$(plant_link alice "$E/clients/bob.ovpn")
+    kbob=$(plant_link alice "$E/clients/$(cn_of bob).ovpn")
     korphan=$(plant_link alice)
     echo 'https://example.invalid/l/x' > "$E/links/$korphan.url"
     krevoked=$(plant_link alice "$E/alice-1.ovpn")
@@ -5451,8 +5491,6 @@ CNF
     out=$(mgr status)
     has 'the diagnostics name the revoked one' 'link or profile still on server: alice' "$out"
     has 'and the unknown ones' 'Link or file with a certificate this tool cannot identify: alice' "$out"
-    out=$(menu '1\nalice\n\n0\n')
-    has 'the name stays blocked' 'its revocation is unfinished' "$out"
 
     out=$(mgr repair-crl); rc=$?
     rc_is 'the repair finishes' 0 "$rc"
@@ -5463,11 +5501,8 @@ CNF
     ok_if 'one from another CA stays' test -e "$E/links/$kother.ovpn"
     ok_if 'one for another name stays' test -e "$E/links/$kbob.ovpn"
     has 'the repair names what it kept' 'holds a certificate this tool cannot identify, so it was kept' "$out"
-    ok_if 'the valid client keeps its file' test -s "$E/clients/bob.ovpn"
+    ok_if 'the valid client keeps its file' test -s "$E/clients/$(cn_of bob).ovpn"
 
-    out=$(menu '1\nalice\n\n0\n')
-    has 'the name stays blocked while one is unknown' 'cannot identify; check it, then delete it in Links and files' "$out"
-    ok_if 'nothing is issued' test ! -e "$PKI/issued/alice.crt"
     # Cancelled by hand from menu 6, one at a time: the first row is always a link while one is left.
     menu '6\n1\n1\n0\n' >/dev/null; menu '6\n1\n1\n0\n' >/dev/null; menu '6\n1\n1\n0\n' >/dev/null
     ok_if 'menu 6 removes them' test -z "$(find "$E/links" -name '*.meta')"
@@ -5967,12 +6002,12 @@ test_the_ca_file_of_server_conf_may_hold_several_cas() {
 
     menu '1\ndave\n0\n' >/dev/null
     id=$("$E/lib/darban-core" ca id --file "$PKI/ca.crt")
-    has "a new client's record names the CA that issued it" "ca_id=$id" "$(cat "$E/varlib/clients/dave")"
-    has 'and its name' 'name=dave' "$(cat "$E/varlib/clients/dave")"
-    sed -i "s/^ca_id=.*/ca_id=$(printf 'f%.0s' $(seq 1 64))/" "$E/varlib/clients/dave"
+    has "a new client's record names the CA that issued it" "ca_id=$id" "$(cat "$E/varlib/clients/$(cn_of dave)")"
+    has 'and its name' 'name=dave' "$(cat "$E/varlib/clients/$(cn_of dave)")"
+    sed -i "s/^ca_id=.*/ca_id=$(printf 'f%.0s' $(seq 1 64))/" "$E/varlib/clients/$(cn_of dave)"
     out=$(revoke_menu dave)
     has 'a client another CA issued is not revoked by this one' 'was issued by another CA' "$out"
-    state=$(awk -F '\t' '$6 ~ /\/CN=dave$/ {s = $1} END {print s}' "$PKI/index.txt")
+    state=$(state_row "$(cn_of dave)")
     [[ $state == V ]]; rc_is 'and it stays valid' 0 "$?"
 }
 
@@ -5993,13 +6028,13 @@ test_a_record_that_cannot_be_read_is_left_as_it_was() {
     ok_if 'its event waits for a later run' test -n "$(queue_left)"
     has 'the event of a client with a random ID is recorded' 'last_connect=' "$(cat "$E/varlib/clients/K7m2Qx9TpR4vW8nZ")"
     menu '1\nbob\n0\n' >/dev/null
-    printf 'share_id=0123\n' > "$E/clients/bob.share"
+    printf 'share_id=0123\n' > "$E/clients/$(cn_of bob).share"
     mgr sweep >/dev/null
-    [[ $(cat "$E/clients/bob.share") == 'share_id=0123' ]]; rc_is 'the check leaves a kept file record that cannot be read' 0 "$?"
-    ok_if 'and the file it would describe' test -s "$E/clients/bob.ovpn"
+    [[ $(cat "$E/clients/$(cn_of bob).share") == 'share_id=0123' ]]; rc_is 'the check leaves a kept file record that cannot be read' 0 "$?"
+    ok_if 'and the file it would describe' test -s "$E/clients/$(cn_of bob).ovpn"
     out=$(mgr status)
     has 'Diagnostics name the client record' 'so their connections are not recorded: alice' "$out"
-    has 'and the record of the kept file' 'so they are not deleted on time: bob' "$out"
+    has 'and the record of the kept file' "so they are not deleted on time: $(cn_of bob)" "$out"
 }
 
 test_a_connection_event_ends_only_links_made_before_it() {
@@ -6172,7 +6207,13 @@ test_the_five_minute_check() {
     printf 'name=alice\nexpires=1000\ncreated=1\ndownloads=0\n' > "$E/links/expired.meta"; : > "$E/links/expired.ovpn"
     : > "$E/links/left.ovpn"; touch -d '-2 minutes' "$E/links/left.ovpn"
     : > "$E/links/fresh.ovpn"
-    link_record() { printf 'name=%s\nexpires=%s\ncreated=%s\ndownloads=0\ncreated_boot=%s\ncreated_cs=%s\ncreated_us=%s\n' "$2" "$(( $(date -u +%s) + 3600 ))" "$(( us / 1000000 ))" "$boot" "$cs" "$3" > "$E/links/$1.meta"; cp "$E/clients/$2.ovpn" "$E/links/$1.ovpn"; }
+    # By the client's ID, as the tool writes a link (#110).
+    link_record() {
+        local id
+        id=$(cn_of "$2")
+        printf 'name=%s\nexpires=%s\ncreated=%s\ndownloads=0\ncreated_boot=%s\ncreated_cs=%s\ncreated_us=%s\n' "$id" "$(( $(date -u +%s) + 3600 ))" "$(( us / 1000000 ))" "$boot" "$cs" "$3" > "$E/links/$1.meta"
+        cp "$E/clients/$id.ovpn" "$E/links/$1.ovpn"
+    }
     link_record seen bob "$us"
     link_record jumped carol $(( us + 10000000 ))
     link_record later dave "$us"
@@ -6180,8 +6221,8 @@ test_the_five_minute_check() {
     link_record unknown bob "$us"; echo 'not a profile' > "$E/links/unknown.ovpn"
     mgmt_stub
     since=$(( us / 1000000 + 5 ))
-    printf 'TITLE\tOpenVPN\nCLIENT_LIST\tbob\t198.51.100.7:1\t10.8.0.2\t\t1\t1\tnow\t%s\tUNDEF\t0\t0\tAES-256-GCM\nCLIENT_LIST\tcarol\t198.51.100.8:1\t10.8.0.3\t\t1\t1\tnow\t%s\tUNDEF\t0\t0\tAES-256-GCM\nCLIENT_LIST\tdave\t198.51.100.9:1\t10.8.0.4\t\t1\t1\tnow\t%s\tUNDEF\t0\t0\tAES-256-GCM\nEND\n' \
-        "$since" "$(( since + 20 ))" "$(( us / 1000000 - 100 ))" > "$E/mgmt-reply"
+    printf 'TITLE\tOpenVPN\nCLIENT_LIST\t%s\t198.51.100.7:1\t10.8.0.2\t\t1\t1\tnow\t%s\tUNDEF\t0\t0\tAES-256-GCM\nCLIENT_LIST\t%s\t198.51.100.8:1\t10.8.0.3\t\t1\t1\tnow\t%s\tUNDEF\t0\t0\tAES-256-GCM\nCLIENT_LIST\t%s\t198.51.100.9:1\t10.8.0.4\t\t1\t1\tnow\t%s\tUNDEF\t0\t0\tAES-256-GCM\nEND\n' \
+        "$(cn_of bob)" "$since" "$(cn_of carol)" "$(( since + 20 ))" "$(cn_of dave)" "$(( us / 1000000 - 100 ))" > "$E/mgmt-reply"
     : > "$E/events/tmp/half"; touch -d '-11 minutes' "$E/events/tmp/half"
     : > "$E/events/bad/old"; touch -d '-8 days' "$E/events/bad/old"
     for i in $(seq 1 105); do : > "$E/events/bad/b$i"; done
@@ -6491,7 +6532,7 @@ test_a_name_issued_again_starts_unseen() {
     # P09: LAST SEEN is of the certificate the name has now, so a name issued again has not been seen yet.
     events_here
     menu '1\nbob\n0\n' >/dev/null
-    event connect bob
+    event connect "$(cn_of bob)"
     mgr events >/dev/null
     has 'a connection is seen' '1 min ago' "$(mgr list | grep -E '^  bob ')"
     revoke_menu bob >/dev/null
@@ -6533,13 +6574,13 @@ test_a_forged_event_reaches_no_further_than_its_client() {
     a=$(new_link alice)
     b=$(new_link bob)
     # A new client's record says which CA issued it; the event must leave it as it is.
-    bob_record=$(cat "$E/varlib/clients/bob")
+    bob_record=$(cat "$E/varlib/clients/$(cn_of bob)")
     raw_event forged connect alice 999999999
     printf 'darban-event 1 connect ../../outside %s 5 %s 198.51.100.7 - - - - -\n' "$(this_boot)" "${EPOCHREALTIME//[!0-9]/}" > "$E/events/new/path"
     mgr events >/dev/null
     [[ $(link_code "$a") == 410 ]]; rc_is "the forged line ends that client's link" 0 "$?"
     [[ $(link_code "$b") == 200 ]]; rc_is "and no other client's" 0 "$?"
-    [[ $(cat "$E/varlib/clients/bob") == "$bob_record" ]]; rc_is 'it changes only that record' 0 "$?"
+    [[ $(cat "$E/varlib/clients/$(cn_of bob)") == "$bob_record" ]]; rc_is 'it changes only that record' 0 "$?"
     has "a new client's record names the CA that issued it" "ca_id=$("$E/lib/darban-core" ca id --file "$PKI/ca.crt")" "$bob_record"
     ok_if 'a name that is a path is set aside' test -n "$(grep -l 'not an event line' "$E"/events/bad/*.why)"
     ok_if 'and writes nothing outside the record folder' test ! -e "$E/outside"
@@ -6561,19 +6602,19 @@ test_a_kept_file_has_a_record_and_a_time() {
     local out now expires
     expire_unit
     menu '1\nbob\n0\n' >/dev/null
-    ok_if 'the file has a record beside it' test -s "$E/clients/bob.share"
+    ok_if 'the file has a record beside it' test -s "$E/clients/$(cn_of bob).share"
     # Without a terminal, creating a client stops at its download panel; sharing it again says when it goes.
     has 'keeping it says when it goes' 'It is deleted in 24 h, or when bob connects.' "$(menu '5\nbob\n2\n0\n')"
-    now=$(date -u +%s); expires=$(record_of bob expires)
+    now=$(date -u +%s); expires=$(record_of "$(cn_of bob)" expires)
     (( expires > now + 86400 - 120 && expires <= now + 86400 )); rc_is 'which expires after the hours of Settings' 0 "$?"
-    [[ $(record_of bob serial) == "$(serial_of "$PKI/issued/bob.crt" | sed 's/^0*//')" ]]; rc_is 'it names the certificate in the file' 0 "$?"
-    has 'and where the file points' 'remote=remote vpn.example.com 1194' "$(cat "$E/clients/bob.share")"
-    [[ $(record_of bob share_id) =~ ^[0-9a-f]{16}$ ]]; rc_is 'and has an identity of its own' 0 "$?"
+    [[ $(record_of "$(cn_of bob)" serial) == "$(serial_of "$PKI/issued/$(cn_of bob).crt" | sed 's/^0*//')" ]]; rc_is 'it names the certificate in the file' 0 "$?"
+    has 'and where the file points' 'remote=remote vpn.example.com 1194' "$(cat "$E/clients/$(cn_of bob).share")"
+    [[ $(record_of "$(cn_of bob)" share_id) =~ ^[0-9a-f]{16}$ ]]; rc_is 'and has an identity of its own' 0 "$?"
     grep -q -- "systemd-run --quiet --unit=darban-expire --on-calendar=@$expires --timer-property=AccuracySec=1s" "$STUB_LOG"
     rc_is 'one timer is set for its time' 0 "$?"
-    lacks 'no profile names its share while the flag is off' 'UV_DARBAN_SHARE' "$(cat "$E/clients/bob.ovpn")"
+    lacks 'no profile names its share while the flag is off' 'UV_DARBAN_SHARE' "$(cat "$E/clients/$(cn_of bob).ovpn")"
     # A read of the file would move its access time: menu 6, its commands, Diagnostics and a name check leave it.
-    touch -a -d '@1000000000' "$E/clients/bob.ovpn"
+    touch -a -d '@1000000000' "$E/clients/$(cn_of bob).ovpn"
     out=$(menu '6\n\n0\n')
     has 'menu 6 shows the time a file has left' '24 h left' "$(grep -A2 'FILES ON THE SERVER' <<<"$out")"
     has 'and that it was not read yet' 'not read yet' "$out"
@@ -6583,8 +6624,8 @@ test_a_kept_file_has_a_record_and_a_time() {
     has 'with the address from the record' 'vpn.example.com:1194/UDP' "$out"
     mgr status >/dev/null
     menu '1\nbob\n0\n' >/dev/null
-    [[ $(stat -c %X "$E/clients/bob.ovpn") == 1000000000 ]]; rc_is 'and none of them read the file' 0 "$?"
-    touch -a -d "@$(( $(date -u +%s) + 5 ))" "$E/clients/bob.ovpn"
+    [[ $(stat -c %X "$E/clients/$(cn_of bob).ovpn") == 1000000000 ]]; rc_is 'and none of them read the file' 0 "$?"
+    touch -a -d "@$(( $(date -u +%s) + 5 ))" "$E/clients/$(cn_of bob).ovpn"
     out=$(menu '6\n\n0\n')
     has 'a file read after it was made says so' 'file read' "$out"
     has 'with what that means' 'file read: the file was read after it was made; Darban cannot tell by whom.' "$out"
@@ -6602,27 +6643,27 @@ test_a_connection_deletes_the_kept_file_made_before_it() {
     events_here; expire_unit
     menu '1\nbob\n0\n' >/dev/null
     menu '1\ncarol\n0\n' >/dev/null
-    cs=$(record_of bob created_cs)
-    raw_event same connect bob "$cs"
-    raw_event before connect bob $(( cs - 1 ))
-    raw_event serial connect bob $(( cs + 1 )) 0BADC0DE
+    cs=$(record_of "$(cn_of bob)" created_cs)
+    raw_event same connect "$(cn_of bob)" "$cs"
+    raw_event before connect "$(cn_of bob)" $(( cs - 1 ))
+    raw_event serial connect "$(cn_of bob)" $(( cs + 1 )) 0BADC0DE
     raw_event other connect dave $(( cs + 1 ))
     mgr events >/dev/null
-    ok_if 'a connection at the same hundredth, before it, or with another certificate leaves it' test -s "$E/clients/bob.ovpn"
+    ok_if 'a connection at the same hundredth, before it, or with another certificate leaves it' test -s "$E/clients/$(cn_of bob).ovpn"
     : > "$STUB_LOG"
-    raw_event after connect bob $(( cs + 1 )) "$(serial_of "$PKI/issued/bob.crt")"
+    raw_event after connect "$(cn_of bob)" $(( cs + 1 )) "$(serial_of "$PKI/issued/$(cn_of bob).crt")"
     mgr events >/dev/null
-    ok_if 'a connection after it deletes the file' test ! -e "$E/clients/bob.ovpn"
-    ok_if 'with its record' test ! -e "$E/clients/bob.share"
-    ok_if "another client's file stays" test -s "$E/clients/carol.ovpn"
-    grep -q 'profile deleted from server: .*/bob.ovpn, bob connected' "$STUB_LOG"; rc_is 'the journal says why' 0 "$?"
-    grep -q "systemd-run .*--on-calendar=@$(record_of carol expires) " "$STUB_LOG"; rc_is 'the timer now waits for the next file' 0 "$?"
-    has 'and the client record has the connection' 'last_connect=' "$(cat "$E/varlib/clients/bob")"
+    ok_if 'a connection after it deletes the file' test ! -e "$E/clients/$(cn_of bob).ovpn"
+    ok_if 'with its record' test ! -e "$E/clients/$(cn_of bob).share"
+    ok_if "another client's file stays" test -s "$E/clients/$(cn_of carol).ovpn"
+    grep -q "profile deleted from server: .*/$(cn_of bob).ovpn, $(cn_of bob) connected" "$STUB_LOG"; rc_is 'the journal says why' 0 "$?"
+    grep -q "systemd-run .*--on-calendar=@$(record_of "$(cn_of carol)" expires) " "$STUB_LOG"; rc_is 'the timer now waits for the next file' 0 "$?"
+    has 'and the client record has the connection' 'last_connect=' "$(cat "$E/varlib/clients/$(cn_of bob)")"
     # A file of an earlier boot is older than any event in the queue.
-    sed -i 's/^created_boot=.*/created_boot=00000000-0000-0000-0000-000000000000/' "$E/clients/carol.share"
-    raw_event boot connect carol 5
+    sed -i 's/^created_boot=.*/created_boot=00000000-0000-0000-0000-000000000000/' "$E/clients/$(cn_of carol).share"
+    raw_event boot connect "$(cn_of carol)" 5
     mgr events >/dev/null
-    ok_if 'a file of an earlier boot goes at any connection' test ! -e "$E/clients/carol.ovpn"
+    ok_if 'a file of an earlier boot goes at any connection' test ! -e "$E/clients/$(cn_of carol).ovpn"
 }
 
 test_the_share_a_profile_names_only_narrows() {
@@ -6632,13 +6673,13 @@ test_the_share_a_profile_names_only_narrows() {
     local id cs url meta
     events_here
     menu '1\nbob\n0\n' >/dev/null
-    id=$(record_of bob share_id); cs=$(kept_cs bob)
-    share_event other bob "$cs" 0123456789abcdef
+    id=$(record_of "$(cn_of bob)" share_id); cs=$(kept_cs "$(cn_of bob)")
+    share_event other "$(cn_of bob)" "$cs" 0123456789abcdef
     mgr events >/dev/null
-    ok_if 'a connection naming another share leaves the file' test -s "$E/clients/bob.ovpn"
-    share_event this bob "$cs" "$id"
+    ok_if 'a connection naming another share leaves the file' test -s "$E/clients/$(cn_of bob).ovpn"
+    share_event this "$(cn_of bob)" "$cs" "$id"
     mgr events >/dev/null
-    ok_if 'one naming its own share deletes it' test ! -e "$E/clients/bob.ovpn"
+    ok_if 'one naming its own share deletes it' test ! -e "$E/clients/$(cn_of bob).ovpn"
     rm -f "$E/events/new/"*
     event connect alice UV_DARBAN_SHARE=0123456789abcdef
     [[ $(cat "$E/events/new/"*) == *' - - - - 0123456789abcdef' ]]; rc_is 'the script writes the share a connection names' 0 "$?"
@@ -6652,18 +6693,18 @@ test_the_share_a_profile_names_only_narrows() {
     # With the flag, a profile names its share, and a link made from it keeps the name.
     echo 'SHARE_ID_IN_PROFILE=yes' >> "$E/cfg/config"
     menu '1\ncarol\n0\n' >/dev/null
-    id=$(record_of carol share_id)
-    has 'with the flag a profile names its share' $'setenv UV_DARBAN_SHARE '"$id"$'\npush-peer-info' "$(cat "$E/clients/carol.ovpn")"
+    id=$(record_of "$(cn_of carol)" share_id)
+    has 'with the flag a profile names its share' $'setenv UV_DARBAN_SHARE '"$id"$'\npush-peer-info' "$(cat "$E/clients/$(cn_of carol).ovpn")"
     start_links_stub
     url=$(new_link carol)
     meta=$(ls "$E"/links/*.meta)
     id=$(sed -n 's/^share_id=//p' "$meta")
     has 'the link holds the same name as its profile' "setenv UV_DARBAN_SHARE $id" "$(cat "${meta%.meta}.ovpn")"
-    share_event other carol "$(link_cs "$meta")" 0123456789abcdef
+    share_event other "$(cn_of carol)" "$(link_cs "$meta")" 0123456789abcdef
     share_event alien alice "$(link_cs "$meta")" "$id"
     mgr events >/dev/null
     [[ $(link_code "$url") == 200 ]]; rc_is "another share, or carol's share named by another client, leaves the link" 0 "$?"
-    share_event this carol "$(link_cs "$meta")" "$id"
+    share_event this "$(cn_of carol)" "$(link_cs "$meta")" "$id"
     mgr events >/dev/null
     [[ $(link_code "$url") == 410 ]]; rc_is 'its own share ends it' 0 "$?"
     stop_links_stub
@@ -6676,20 +6717,20 @@ test_the_timer_for_kept_files() {
     local out
     expire_unit
     menu '1\nbob\n0\n' >/dev/null
-    sed -i "s/^expires=.*/expires=$(( $(date -u +%s) - 1 ))/" "$E/clients/bob.share"
+    sed -i "s/^expires=.*/expires=$(( $(date -u +%s) - 1 ))/" "$E/clients/$(cn_of bob).share"
     : > "$STUB_LOG"
     mgr sweep >/dev/null; rc_is 'the check succeeds' 0 "$?"
-    ok_if 'a file whose time is up goes' test ! -e "$E/clients/bob.ovpn"
-    ok_if 'with its record' test ! -e "$E/clients/bob.share"
-    grep -q 'profile deleted from server: .*/bob.ovpn, its time was up' "$STUB_LOG"; rc_is 'the journal says why' 0 "$?"
+    ok_if 'a file whose time is up goes' test ! -e "$E/clients/$(cn_of bob).ovpn"
+    ok_if 'with its record' test ! -e "$E/clients/$(cn_of bob).share"
+    grep -q "profile deleted from server: .*/$(cn_of bob).ovpn, its time was up" "$STUB_LOG"; rc_is 'the journal says why' 0 "$?"
     menu '5\nbob\n2\n0\n' >/dev/null
-    ok_if 'shared again, the file is back' test -s "$E/clients/bob.ovpn"
+    ok_if 'shared again, the file is back' test -s "$E/clients/$(cn_of bob).ovpn"
     mgr sweep >/dev/null
-    ok_if 'and the check of the old timer leaves it' test -s "$E/clients/bob.ovpn"
+    ok_if 'and the check of the old timer leaves it' test -s "$E/clients/$(cn_of bob).ovpn"
     grep -q 'systemctl stop darban-expire.timer' "$STUB_LOG"; rc_is 'the old timer is stopped before a new one is set' 0 "$?"
     out=$(FAIL_SYSTEMD_RUN=1 menu '1\ncarol\n0\n')
     has 'a timer that cannot be set is said' 'the five-minute check deletes it once its time is up' "$out"
-    ok_if 'and the file is still made' test -s "$E/clients/carol.share"
+    ok_if 'and the file is still made' test -s "$E/clients/$(cn_of carol).share"
     out=$(FAKE_FAILED=darban-expire.timer mgr status)
     has 'Diagnostics then warn' 'The timer that deletes a kept file at its time is not set' "$out"
     lacks 'only then' 'The timer that deletes a kept file at its time is not set' "$(mgr status)"
@@ -6701,16 +6742,16 @@ test_a_file_from_before_gets_its_whole_time() {
     # not know, a symbolic link and any other file stay untouched, and a record without its file goes.
     local now expires
     menu '1\nbob\n0\n' >/dev/null
-    rm -f "$E/clients/bob.share"
+    rm -f "$E/clients/$(cn_of bob).share"
     echo keep > "$E/clients/stranger.ovpn"
     echo mine > "$E/outside"; ln -s "$E/outside" "$E/clients/carol.ovpn"
     echo orphan > "$E/clients/ghost.share"
     : > "$STUB_LOG"
     mgr sweep >/dev/null
-    ok_if 'a file from before gets a record' test -s "$E/clients/bob.share"
-    now=$(date -u +%s); expires=$(record_of bob expires)
+    ok_if 'a file from before gets a record' test -s "$E/clients/$(cn_of bob).share"
+    now=$(date -u +%s); expires=$(record_of "$(cn_of bob)" expires)
     (( expires > now + 86400 - 120 && expires <= now + 86400 )); rc_is 'with the whole time from now' 0 "$?"
-    [[ -n $(record_of bob serial) ]]; rc_is 'and the certificate it holds' 0 "$?"
+    [[ -n $(record_of "$(cn_of bob)" serial) ]]; rc_is 'and the certificate it holds' 0 "$?"
     [[ $(grep -c 'profile kept on the server from before' "$STUB_LOG") == 1 ]]; rc_is 'said once in the journal' 0 "$?"
     mgr sweep >/dev/null
     [[ $(grep -c 'profile kept on the server from before' "$STUB_LOG") == 1 ]]; rc_is 'and not again' 0 "$?"
@@ -6719,11 +6760,11 @@ test_a_file_from_before_gets_its_whole_time() {
     ok_if 'a symbolic link gets none' test ! -e "$E/clients/carol.share"
     [[ $(cat "$E/outside") == mine ]]; rc_is 'and its target is untouched' 0 "$?"
     ok_if 'a record without its file goes' test ! -e "$E/clients/ghost.share"
-    sed -i 's/^expires=.*/expires=1/' "$E/clients/bob.share"
-    echo '# changed elsewhere' >> "$E/clients/bob.ovpn"
+    sed -i 's/^expires=.*/expires=1/' "$E/clients/$(cn_of bob).share"
+    echo '# changed elsewhere' >> "$E/clients/$(cn_of bob).ovpn"
     mgr sweep >/dev/null
-    ok_if 'a file rewritten by something else is not deleted by a record of the old one' test -s "$E/clients/bob.ovpn"
-    (( $(record_of bob expires) > now )); rc_is 'it gets its whole time again' 0 "$?"
+    ok_if 'a file rewritten by something else is not deleted by a record of the old one' test -s "$E/clients/$(cn_of bob).ovpn"
+    (( $(record_of "$(cn_of bob)" expires) > now )); rc_is 'it gets its whole time again' 0 "$?"
 }
 
 test_a_thousand_kept_files() {
@@ -6925,7 +6966,7 @@ test_backups_follow_changes_of_the_ca() {
     ok_if 'and the latest is one of them' test -e "$(readlink -f "$E/pki-backups/latest.tar.age")"
     out=$(FAIL_AGE=1 menu '1\ndave\n0\n')
     has 'a failed backup is said' 'The automatic backup of the CA failed' "$out"
-    ok_if 'and the client is still made' test -s "$E/clients/dave.ovpn"
+    ok_if 'and the client is still made' test -s "$E/clients/$(cn_of dave).ovpn"
     has 'Diagnostics then warn' 'The last automatic backup failed' "$(mgr status)"
     mkdir -m 700 "$E/cfg/backup-hooks"
     printf '#!/bin/sh\necho "$1 $2" > %s\n' "$E/hook-ran" > "$E/cfg/backup-hooks/deliver"; chmod 700 "$E/cfg/backup-hooks/deliver"
@@ -7090,15 +7131,15 @@ test_restore_puts_the_ca_back() {
     ok_if 'it runs, and is enabled at boot' unit_on
     out=$(bash "$E/manager.sh" restore "$E/backup.tar" 2>&1 </dev/null); rc_is 'without an anchor it refuses' 2 "$?"
     has 'and says what to give' '--ca-fingerprint' "$out"
-    out=$(printf '2\n' | bash "$E/manager.sh" restore "$E/backup.tar" --ca-from "$E/clients/bob.ovpn" 2>&1); rc_is 'a profile from a device is an anchor too' 0 "$?"
+    out=$(printf '2\n' | bash "$E/manager.sh" restore "$E/backup.tar" --ca-from "$E/clients/$(cn_of bob).ovpn" 2>&1); rc_is 'a profile from a device is an anchor too' 0 "$?"
     menu '1\nfrank\n0\n' >/dev/null
-    ok_if 'the restored CA issues a client' test -s "$E/clients/frank.ovpn"
+    ok_if 'the restored CA issues a client' test -s "$E/clients/$(cn_of frank).ovpn"
     maintain --check >/dev/null; rc_is 'and its CRL passes its checks' 0 "$?"
     before=$(cat "$PKI/index.txt" "$SERVER_CONF" "$CRL")
     : > "$STUB_LOG"
     out=$(printf '2\n' | bash "$E/manager.sh" restore "$E/backup.tar" --ca-fingerprint "$fp" 2>&1); rc_is 'a backup older than the CA in use is refused' 1 "$?"
     has 'it says so' 'this backup is older than the CA in use here' "$out"
-    has 'and names the client issued since, with its serial' 'frank (serial ' "$out"
+    has 'and names the client issued since, with its serial' "$(cn_of frank) (serial " "$out"
     has 'and what to do' 'Use a newer backup, or keep the CA in use.' "$out"
     has 'and that nothing changed' 'Nothing on this server was changed.' "$out"
     [[ $(cat "$PKI/index.txt" "$SERVER_CONF" "$CRL") == "$before" && ! -e $E/varlib/restore.journal ]]; rc_is 'and nothing did' 0 "$?"
@@ -7154,16 +7195,16 @@ test_a_restore_never_brings_back_a_revoked_client() {
     snapshot=$(cat "$PKI/index.txt" "$CRL" "$SERVER_CONF")
     out=$(printf '2\n' | bash "$E/manager.sh" restore "$E/backup.tar" --ca-fingerprint "$fp" 2>&1); rc_is 'refused' 1 "$?"
     has 'as a backup older than the CA in use' 'this backup is older than the CA in use here' "$out"
-    has 'it names the client revoked since, with its serial' 'bob (serial ' "$out"
+    has 'it names the client revoked since, with its serial' "$(cn_of bob) (serial " "$out"
     [[ $(cat "$PKI/index.txt" "$CRL" "$SERVER_CONF") == "$snapshot" && ! -e $E/varlib/restore.journal ]]; rc_is 'and nothing changed' 0 "$?"
     cp "$CRL" "$E/crl.saved"
     rm -f "$CRL"
     out=$(printf '2\n' | bash "$E/manager.sh" restore "$E/backup.tar" --ca-fingerprint "$fp" 2>&1); rc_is 'without a CRL the index still tells' 1 "$?"
-    has 'and names it' 'bob (serial ' "$out"
+    has 'and names it' "$(cn_of bob) (serial " "$out"
     cp "$E/crl.saved" "$CRL"
     tail -n 1 "$PKI/index.txt" >> "$PKI/index.txt"
     out=$(printf '2\n' | bash "$E/manager.sh" restore "$E/backup.tar" --ca-fingerprint "$fp" 2>&1); rc_is 'an index with a serial twice: the CRL still tells' 1 "$?"
-    has 'and names it' 'bob (serial ' "$out"
+    has 'and names it' "$(cn_of bob) (serial " "$out"
     lacks 'without asking for the server name' 'cannot be known' "$out"
     printf 'not a record\n' >> "$PKI/index.txt"
     rm -f "$CRL"
@@ -7208,7 +7249,7 @@ test_a_restore_rejects_bad_crl_signatures() {
     before=$(sha256sum "$CRL" "$PKI/index.txt" "$SERVER_CONF")
     out=$(printf '2\n' | bash "$E/manager.sh" restore "$E/backup.tar" --ca-fingerprint "$fp" 2>&1)
     rc_is 'a revocation since is refused, though the live CRL is bad' 1 "$?"
-    has 'and named' 'bob (serial ' "$out"
+    has 'and named' "$(cn_of bob) (serial " "$out"
     [[ $(sha256sum "$CRL" "$PKI/index.txt" "$SERVER_CONF") == "$before" ]]; rc_is 'with nothing changed' 0 "$?"
 }
 
@@ -7315,7 +7356,7 @@ test_a_restore_checks_again_under_the_lock() {
     wait
     rc_is 'a revocation while the question was open refuses it' 1 "$(cat "$E/race.rc")"
     has 'it says what changed' 'this server changed while the question was open' "$(cat "$E/race.out")"
-    has 'and names it' 'bob (serial ' "$(cat "$E/race.out")"
+    has 'and names it' "$(cn_of bob) (serial " "$(cat "$E/race.out")"
     [[ $(cat "$PKI/index.txt" "$SERVER_CONF") == "$snapshot" && ! -e $E/varlib/restore.journal ]]; rc_is 'and nothing changed' 0 "$?"
     # The newest backup knows that revocation. One restore waits at its question while another stops half way.
     (cd "$E" && opened_backup "$E/backup2.tar")
@@ -7523,7 +7564,7 @@ test_a_restore_takes_a_backup_where_only_time_passed() {
     local fp out
     backed_up_server
     fp=$(ca_fp)
-    set_state bob E 200101000000Z
+    set_state "$(cn_of bob)" E 200101000000Z
     out=$(printf '2\n' | bash "$E/manager.sh" restore "$E/backup.tar" --ca-fingerprint "$fp" 2>&1); rc_is 'expired here, valid in the backup: restored' 0 "$?"
     lacks 'and not called older than the CA in use' 'older than the CA in use' "$out"
     has 'it is done' 'Restored the backup of' "$out"
@@ -7536,10 +7577,10 @@ test_a_restore_keeps_a_revocation_only_the_backup_has() {
     fp=$(ca_fp)
     revoke_menu bob >/dev/null
     (cd "$E" && opened_backup "$E/backup.tar")
-    set_state bob V
+    set_state "$(cn_of bob)" V
     out=$(printf '2\n' | bash "$E/manager.sh" restore "$E/backup.tar" --ca-fingerprint "$fp" 2>&1); rc_is 'revoked in the backup, valid here: restored' 0 "$?"
-    has 'and it says the backup has it revoked' 'The backup has these revoked, and they stay revoked: bob (serial ' "$out"
-    [[ $(state_row bob) == R ]]; rc_is 'bob is revoked after the restore' 0 "$?"
+    has 'and it says the backup has it revoked' "The backup has these revoked, and they stay revoked: $(cn_of bob) (serial " "$out"
+    [[ $(state_row "$(cn_of bob)") == R ]]; rc_is 'bob is revoked after the restore' 0 "$?"
 }
 
 test_a_restore_refuses_what_was_issued_after_it_in_any_state() {
@@ -7551,17 +7592,17 @@ test_a_restore_refuses_what_was_issued_after_it_in_any_state() {
     menu '1\ndave\n0\n' >/dev/null
     revoke_menu dave >/dev/null
     menu '1\nerin\n0\n' >/dev/null
-    set_state erin E 200101000000Z
+    set_state "$(cn_of erin)" E 200101000000Z
     easyrsa build-server-full server_new nopass >/dev/null 2>&1
     revoke_menu bob >/dev/null
-    set_state bob R 200101000000Z
+    set_state "$(cn_of bob)" R 200101000000Z
     snapshot=$(cat "$PKI/index.txt" "$SERVER_CONF" "$CRL")
     : > "$STUB_LOG"
     out=$(printf '2\n' | bash "$E/manager.sh" restore "$E/backup.tar" --ca-fingerprint "$fp" 2>&1); rc_is 'refused' 1 "$?"
-    has 'a client issued and revoked since is named' 'dave (serial ' "$out"
-    has 'one issued since that has expired' 'erin (serial ' "$out"
+    has 'a client issued and revoked since is named' "$(cn_of dave) (serial " "$out"
+    has 'one issued since that has expired' "$(cn_of erin) (serial " "$out"
     has 'a server certificate issued since' 'server_new (serial ' "$out"
-    has 'and a revocation whose certificate has expired' 'bob (serial ' "$out"
+    has 'and a revocation whose certificate has expired' "$(cn_of bob) (serial " "$out"
     [[ $(cat "$PKI/index.txt" "$SERVER_CONF" "$CRL") == "$snapshot" && ! -e $E/varlib/restore.journal ]]; rc_is 'and nothing changed' 0 "$?"
     lacks 'OpenVPN was not touched' 'systemctl disable' "$(cat "$STUB_LOG")"
 }
@@ -7620,7 +7661,7 @@ test_a_journal_that_cannot_be_read_stops_everything() {
         has "$kind says to look at it" 'cannot be read. Look at it by hand.' "$out"
     done
     out=$(menu '1\nzed\n0\n')
-    ok_if 'no client is made meanwhile' test ! -e "$E/clients/zed.ovpn"
+    ok_if 'no client is made meanwhile' test ! -e "$E/clients/$(cn_of zed).ovpn"
     has 'a change says why' 'A restore is unfinished' "$out"
     [[ $(cat "$PKI/index.txt" "$SERVER_CONF") == "$snapshot" ]]; rc_is 'and nothing changed' 0 "$?"
     has 'Diagnostics name it' 'A restore is unfinished' "$(mgr status)"
@@ -7910,7 +7951,7 @@ test_a_restore_known_by_the_server_ca_only_still_checks_the_crl() {
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$E/other-ca.key" -out "$PKI/ca.crt" \
         -days 30 -subj /CN=other >/dev/null 2>&1
     out=$(printf '2\n' | bash "$E/manager.sh" restore "$E/backup.tar" --ca-fingerprint "$fp" 2>&1); rc_is 'refused by the CRL of the same CA' 1 "$?"
-    has 'and it names the client' 'bob (serial ' "$out"
+    has 'and it names the client' "$(cn_of bob) (serial " "$out"
     rm -f "$CRL"
     out=$(printf 'wrong\n' | bash "$E/manager.sh" restore "$E/backup.tar" --ca-fingerprint "$fp" 2>&1)
     has 'without the CRL it cannot know' 'Revocations and certificates issued after' "$out"
@@ -8082,10 +8123,10 @@ test_a_revocation_ends_every_copy_of_its_certificate() {
     menu '1\nbob\n0\n' >/dev/null
     ssh_user ali
     keep_file bob >/dev/null
-    ok_if 'ali gets a copy of bob' test -s "$E/home/ali/bob.ovpn"
+    ok_if 'ali gets a copy of bob' test -s "$E/home/ali/$(cn_of bob).ovpn"
     ssh_user bea
     revoke_menu bob >/dev/null
-    ok_if 'a revocation deletes the copy made for ali, with bea as the user now' test ! -e "$E/home/ali/bob.ovpn"
+    ok_if 'a revocation deletes the copy made for ali, with bea as the user now' test ! -e "$E/home/ali/$(cn_of bob).ovpn"
     [[ $(copies) == 0 ]]; rc_is 'and its record' 0 "$?"
 }
 
@@ -8142,7 +8183,7 @@ test_a_copy_never_writes_over_or_deletes_what_is_not_its_own() {
     menu '1\nbob\n0\n' >/dev/null
     keep_file bob >/dev/null
     DARBAN_TEST_HOME_COPY_HOOK='rm -f "$1"; echo foreign > "$1"' revoke_menu bob >/dev/null
-    grep -qx foreign "$E/home/ali/bob.ovpn"; rc_is 'at a revocation too, a file that is not the certificate stays' 0 "$?"
+    grep -qx foreign "$E/home/ali/$(cn_of bob).ovpn"; rc_is 'at a revocation too, a file that is not the certificate stays' 0 "$?"
 }
 
 test_a_changed_copy_stays_known_until_it_is_gone() {
@@ -8168,15 +8209,15 @@ test_a_changed_copy_stays_known_until_it_is_gone() {
     menu '1\nbob\n0\n' >/dev/null
     ssh_user ali
     keep_file bob >/dev/null
-    echo 'not a profile any more' > "$E/home/ali/bob.ovpn"
-    sed -i 's/^expires=.*/expires=1/' "$E/clients/bob.share"
+    echo 'not a profile any more' > "$E/home/ali/$(cn_of bob).ovpn"
+    sed -i 's/^expires=.*/expires=1/' "$E/clients/$(cn_of bob).share"
     mgr sweep >/dev/null
     ssh_user bea
     out=$(revoke_menu bob)
-    grep -qx 'not a profile any more' "$E/home/ali/bob.ovpn"; rc_is 'a file that holds nothing of this CA stays' 0 "$?"
+    grep -qx 'not a profile any more' "$E/home/ali/$(cn_of bob).ovpn"; rc_is 'a file that holds nothing of this CA stays' 0 "$?"
     lacks 'and leaves no revocation unfinished' 'Revocation unfinished' "$(menu '0\n')"
     has 'it is still named' 'changed after it was made, so it was kept' "$(mgr status)"
-    rm -f "$E/home/ali/bob.ovpn"
+    rm -f "$E/home/ali/$(cn_of bob).ovpn"
     mgr sweep >/dev/null
     [[ $(copies) == 0 ]]; rc_is 'once deleted, it is forgotten' 0 "$?"
 }
@@ -8210,10 +8251,11 @@ test_a_kept_mark_cut_short_still_deletes_nothing_foreign() {
 test_a_revocation_reads_no_other_kept_file() {
     # B-gap-2, B-gap-8 and Q-L3: a revocation reads only the files of the client it revokes, so "not read yet" stays
     # true for every other kept file. Where the file system keeps access times, a real read is then said as one.
-    local file=$E/clients/bob.ovpn options
+    local file options
     expire_unit
     menu '1\nbob\n0\n' >/dev/null
     menu '1\ncarol\n0\n' >/dev/null
+    file=$E/clients/$(cn_of bob).ovpn
     touch -a -d '@1000000000' "$file"
     revoke_menu carol >/dev/null
     [[ $(stat -c %X "$file") == 1000000000 ]]; rc_is 'revoking carol does not read the file kept for bob' 0 "$?"
@@ -8228,9 +8270,10 @@ test_a_revocation_reads_no_other_kept_file() {
 }
 
 test_a_revocation_deletes_a_kept_copy_by_the_certificate_it_holds_now() {
-    # R26-B01: a kept copy is judged by the certificate it holds now. One that the SSH user replaced with the profile
-    # of a client issued again under the same name goes when that certificate is revoked, with another user set now,
-    # just as the repair would delete it, and no revocation is left unfinished.
+    # R26-B01: a kept copy is judged by the certificate it holds now, and by the client it was made for. A client
+    # issued again under the same name has an ID of its own (#110), so the copy the SSH user replaced with its profile
+    # is not its kept copy: revoking it leaves that file, which holds a revoked certificate now, and no revocation is
+    # left unfinished.
     local copy
     two_homes
     ssh_user ali
@@ -8244,13 +8287,13 @@ test_a_revocation_deletes_a_kept_copy_by_the_certificate_it_holds_now() {
     grep -qx 'not a profile any more' "$copy"; rc_is 'revoking the certificate it no longer holds leaves it' 0 "$?"
     # alice is issued again under the same name, and ali puts that profile where the kept copy is.
     menu '1\nalice\n0\n' >/dev/null
-    ok_if 'alice is issued again' test -s "$E/clients/alice.ovpn"
-    cp "$E/clients/alice.ovpn" "$copy"
+    ok_if 'alice is issued again' test -s "$E/clients/$(cn_of alice).ovpn"
+    cp "$E/clients/$(cn_of alice).ovpn" "$copy"
     ssh_user bea
     revoke_menu alice >/dev/null
-    ok_if 'revoking the new certificate deletes the kept copy that holds it, with bea as the user now' test ! -e "$copy"
+    ok_if 'revoking the new client leaves a copy made for another one, with bea as the user now' test -e "$copy"
     lacks 'and leaves no revocation unfinished' 'Revocation unfinished' "$(menu '0\n')"
-    [[ $(copies) == 0 ]]; rc_is 'and no record is left' 0 "$?"
+    [[ $(copies) == 1 ]]; rc_is 'the record of that copy stays while its file does' 0 "$?"
 }
 
 test_a_copy_that_could_not_be_written_leaves_nothing() {
@@ -8366,27 +8409,27 @@ test_t1_profiles_of_each_mode() {
     local profile
     with_listeners 'port 1194' 'proto udp4'
     menu '1\nudpone\n0\n' >/dev/null
-    profile=$(cat "$E/clients/udpone.ovpn")
+    profile=$(cat "$E/clients/$(cn_of udpone).ovpn")
     has 'UDP only: proto udp4 and one remote' $'proto udp4\nremote vpn.example.com 1194\n' "$profile"
     has 'a UDP remote has explicit-exit-notify' 'explicit-exit-notify 1' "$profile"
     lacks 'one remote needs no server-poll-timeout' 'server-poll-timeout' "$profile"
-    has 'its record keeps the remote with its protocol' 'remote=remote vpn.example.com 1194 udp' "$(cat "$E/clients/udpone.share")"
+    has 'its record keeps the remote with its protocol' 'remote=remote vpn.example.com 1194 udp' "$(cat "$E/clients/$(cn_of udpone).share")"
 
     with_listeners 'port 443' 'proto tcp4-server'
     menu '1\ntcpone\n0\n' >/dev/null
-    profile=$(cat "$E/clients/tcpone.ovpn")
+    profile=$(cat "$E/clients/$(cn_of tcpone).ovpn")
     has 'TCP only: proto tcp4 and one remote' $'proto tcp4\nremote vpn.example.com 443\n' "$profile"
     lacks 'a TCP-only profile has no explicit-exit-notify' 'explicit-exit-notify' "$profile"
     lacks 'nor server-poll-timeout' 'server-poll-timeout' "$profile"
-    has 'its record says TCP' 'remote=remote vpn.example.com 443 tcp' "$(cat "$E/clients/tcpone.share")"
+    has 'its record says TCP' 'remote=remote vpn.example.com 443 tcp' "$(cat "$E/clients/$(cn_of tcpone).share")"
 
     with_listeners 'local * 1543 udp' 'local * 443 tcp'
     menu '1\nbothone\n0\n' >/dev/null
-    profile=$(cat "$E/clients/bothone.ovpn")
+    profile=$(cat "$E/clients/$(cn_of bothone).ovpn")
     has 'both: UDP first, then TCP, 5 seconds each' \
         $'remote vpn.example.com 1543 udp4\nremote vpn.example.com 443 tcp4\nserver-poll-timeout 5\nexplicit-exit-notify 1\n' "$profile"
-    [[ $(grep -c '^proto ' "$E/clients/bothone.ovpn") == 0 ]]; rc_is 'both: no proto line of its own' 0 "$?"
-    has 'the record keeps every remote' 'remote=remote vpn.example.com 1543 udp;remote vpn.example.com 443 tcp' "$(cat "$E/clients/bothone.share")"
+    [[ $(grep -c '^proto ' "$E/clients/$(cn_of bothone).ovpn") == 0 ]]; rc_is 'both: no proto line of its own' 0 "$?"
+    has 'the record keeps every remote' 'remote=remote vpn.example.com 1543 udp;remote vpn.example.com 443 tcp' "$(cat "$E/clients/$(cn_of bothone).share")"
 
     # Nothing but a checked endpoint reaches a profile: no newline, no carriage return, no other protocol.
     in_manager profile_transport $'vpn.example.com\r 1194 udp' >/dev/null; rc_is 'a carriage return is refused' 1 "$?"
@@ -8409,7 +8452,7 @@ test_t1_old_and_new_share_records() {
     out=$(menu '6\n1\n1\n0\n')
     has 'a UDP profile of a server with both now is old: every remote is compared' \
         'This file points to vpn.example.com:1194/UDP but the server is now vpn.example.com:1194/UDP + 443/TCP' "$out"
-    sed -i 's/^remote=.*/remote=remote vpn.example.com 1194/' "$E/clients/bob.share"
+    sed -i 's/^remote=.*/remote=remote vpn.example.com 1194/' "$E/clients/$(cn_of bob).share"
     with_listeners 'port 1194' 'proto udp4'
     lacks 'an old record without a protocol matches a UDP server' 'This file points to' "$(menu '6\n1\n1\n0\n')"
 }
@@ -8796,8 +8839,9 @@ test_install_replaces_the_files_under_the_lock() {
 
 # ---------- G4: one profile writer, the endpoint list and the engine boundary ----------
 golden_profile() {
-    # golden_profile <fixture> <name> [share]: the profile the tool wrote before the engine boundary, for this fake
-    # server, from tests/fixtures: each placeholder line is what it stands for, @NAME@ and @SHARE@ the values given.
+    # golden_profile <fixture> <ID> <name> [share]: the profile the tool wrote before the engine boundary, for this
+    # fake server, from tests/fixtures: each placeholder line is what it stands for, @NAME@ the name the profile is
+    # offered under, here the client's name, and @SHARE@ the share given. The certificate and key are the ID's.
     local line
     while IFS= read -r line; do
         case $line in
@@ -8805,15 +8849,18 @@ golden_profile() {
             @CERT@) openssl x509 -in "$PKI/issued/$2.crt" -outform PEM ;;
             @KEY@) cat -- "$PKI/private/$2.key" ;;
             @TLS@) cat -- "$E/server/tls-crypt.key" ;;
-            *) line=${line//@NAME@/$2}; printf '%s\n' "${line//@SHARE@/${3:-}}" ;;
+            *) line=${line//@NAME@/$3}; printf '%s\n' "${line//@SHARE@/${4:-}}" ;;
         esac
     done <"$HERE/fixtures/$1"
 }
 same_profile() {
-    # same_profile <check> <fixture> <name> [share]: the profile of <name> is the fixture, byte for byte.
-    if cmp -s <(golden_profile "$2" "$3" "${4:-}") "$E/clients/$3.ovpn"; then result 1 "$1"; return; fi
+    # same_profile <check> <fixture> <name> [share]: the profile of the client called <name> is the fixture, byte for
+    # byte. Its file is named by its ID (#110).
+    local id
+    id=$(cn_of "$3")
+    if cmp -s <(golden_profile "$2" "$id" "$3" "${4:-}") "$E/clients/$id.ovpn"; then result 1 "$1"; return; fi
     result 0 "$1"
-    diff <(golden_profile "$2" "$3" "${4:-}" | scrub) <(scrub <"$E/clients/$3.ovpn") | head -20 | sed 's/^/    | /'
+    diff <(golden_profile "$2" "$id" "$3" "${4:-}" | scrub) <(scrub <"$E/clients/$id.ovpn") | head -20 | sed 's/^/    | /'
 }
 test_g4_profiles_are_as_before() {
     with_listeners 'port 1194' 'proto udp4'
@@ -8829,14 +8876,14 @@ test_g4_profiles_are_as_before() {
     echo 'SHARE_ID_IN_PROFILE=yes' >> "$E/cfg/config"
     menu '1\nsharegold\n0\n' >/dev/null
     same_profile 'with the share in the profile: the one of before, byte for byte' profile-share.txt sharegold \
-        "$(sed -n 's/^share_id=//p' "$E/clients/sharegold.share")"
+        "$(sed -n 's/^share_id=//p' "$E/clients/$(cn_of sharegold).share")"
     [[ ! -e $E/cfg/endpoints ]]; rc_is 'this server has no stored endpoint list' 0 "$?"
 }
 test_g4_profile_refuses_control_characters() {
     local value before out rc forged=$E/clients/forged.ovpn good=$'vpn.example.com 1194 udp' ciphers=AES-256-GCM
     with_listeners 'port 1194' 'proto udp4'
     menu '1\ng4user\n0\n' >/dev/null
-    before=$(cksum <"$E/clients/g4user.ovpn")
+    before=$(cksum <"$E/clients/$(cn_of g4user).ovpn")
     # A client or profile name with a line break, a carriage return or another control character: nothing is written.
     for value in $'x\nup /bin/sh' $'x\r\nscript-security 2' $'x\x01up' $'g4user\nup /bin/sh'; do
         out=$(in_manager write_profile "$value" yes); rc=$?
@@ -8845,7 +8892,7 @@ test_g4_profile_refuses_control_characters() {
     done
     [[ -z $(find "$E/clients" -maxdepth 1 \( -name 'x*' -o -name '.profile.*' \) -print) ]]
     rc_is 'no profile and no temporary file was left' 0 "$?"
-    [[ $(cksum <"$E/clients/g4user.ovpn") == "$before" ]]; rc_is "g4user's profile is as it was" 0 "$?"
+    [[ $(cksum <"$E/clients/$(cn_of g4user).ovpn") == "$before" ]]; rc_is "g4user's profile is as it was" 0 "$?"
     out=$(in_manager write_profile 'مریم' yes)
     rc_is 'a Persian name never reaches a directive' 1 "$?"
     has 'it is not a client name' 'is not a client name' "$out"
@@ -8870,15 +8917,15 @@ test_g4_profile_refuses_control_characters() {
     printf '1 direct vpn.example.com 1194 udp\r\n' >"$E/cfg/endpoints"
     in_manager write_profile g4user yes >/dev/null; rc_is 'an endpoint row with a carriage return is refused' 1 "$?"
     rm -f -- "$E/cfg/endpoints"
-    [[ $(cksum <"$E/clients/g4user.ovpn") == "$before" ]]; rc_is "g4user's profile is still as it was" 0 "$?"
+    [[ $(cksum <"$E/clients/$(cn_of g4user).ovpn") == "$before" ]]; rc_is "g4user's profile is still as it was" 0 "$?"
     [[ -z $(find "$E/clients" -maxdepth 1 -name '.profile.*' -print) ]]; rc_is 'no temporary file was left' 0 "$?"
     # The finished file holds allowed directives only.
-    in_manager profile_allowed "$E/clients/g4user.ovpn" >/dev/null; rc_is 'a profile of the tool has allowed lines only' 0 "$?"
-    sed '/^verb 3$/a up /bin/sh' "$E/clients/g4user.ovpn" >"$E/forged.ovpn"
+    in_manager profile_allowed "$E/clients/$(cn_of g4user).ovpn" >/dev/null; rc_is 'a profile of the tool has allowed lines only' 0 "$?"
+    sed '/^verb 3$/a up /bin/sh' "$E/clients/$(cn_of g4user).ovpn" >"$E/forged.ovpn"
     in_manager profile_allowed "$E/forged.ovpn" >/dev/null; rc_is 'an up directive is not allowed' 1 "$?"
-    { cat -- "$E/clients/g4user.ovpn"; printf 'verb 3\r\n'; } >"$E/forged.ovpn"
+    { cat -- "$E/clients/$(cn_of g4user).ovpn"; printf 'verb 3\r\n'; } >"$E/forged.ovpn"
     in_manager profile_allowed "$E/forged.ovpn" >/dev/null; rc_is 'nor a carriage return' 1 "$?"
-    sed '/^<\/ca>$/i script-security 2' "$E/clients/g4user.ovpn" >"$E/forged.ovpn"
+    sed '/^<\/ca>$/i script-security 2' "$E/clients/$(cn_of g4user).ovpn" >"$E/forged.ovpn"
     in_manager profile_allowed "$E/forged.ovpn" >/dev/null; rc_is 'nor a directive inside a block' 1 "$?"
 }
 test_g4_endpoint_list() {
@@ -8893,9 +8940,9 @@ test_g4_endpoint_list() {
     [[ $(in_manager server_endpoints vpn.example.com) == $'relay.example.net 8443 tcp\nvpn.example.com 1543 udp' ]]
     rc_is 'a stored list goes by its order, and a relay keeps a port of its own' 0 "$?"
     menu '1\nrelayed\n0\n' >/dev/null
-    profile=$(cat "$E/clients/relayed.ovpn")
+    profile=$(cat "$E/clients/$(cn_of relayed).ovpn")
     has 'the profile tries the relay first' $'remote relay.example.net 8443 tcp4\nremote vpn.example.com 1543 udp4\n' "$profile"
-    has 'its record keeps both' 'remote=remote relay.example.net 8443 tcp;remote vpn.example.com 1543 udp' "$(cat "$E/clients/relayed.share")"
+    has 'its record keeps both' 'remote=remote relay.example.net 8443 tcp;remote vpn.example.com 1543 udp' "$(cat "$E/clients/$(cn_of relayed).share")"
     printf '1 relay relay.example.net 8443 tcp\n1 direct vpn.example.com 1543 udp\n' >"$E/cfg/endpoints"
     in_manager endpoint_list vpn.example.com >/dev/null; rc_is 'two rows of one order are refused' 1 "$?"
     printf '1 bridge relay.example.net 8443 tcp\n' >"$E/cfg/endpoints"

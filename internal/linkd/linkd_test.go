@@ -664,3 +664,26 @@ func TestRequestReading(t *testing.T) {
 }
 
 func newReader(s string) *bufio.Reader { return bufio.NewReader(strings.NewReader(s)) }
+
+func TestAProfileIsOfferedUnderTheNameDarbanGaveIt(t *testing.T) {
+	dir := t.TempDir()
+	store := newStore(dir, t.Logf)
+	expires := time.Now().Unix() + 3600
+	for i, c := range []struct{ file, want string }{
+		{"file=ali-phone\n", "ali-phone"},
+		{"file=darban-k7m2qx\n", "darban-k7m2qx"},
+		{"file=../../etc/passwd\n", "k7m2qx9tpr4vw8nz"},
+		{"", "k7m2qx9tpr4vw8nz"},
+	} {
+		token := strings.Repeat("c", 63) + string(rune('a'+i))
+		key := tokenHash(token)
+		os.WriteFile(filepath.Join(dir, key+".meta"), []byte(fmt.Sprintf("name=k7m2qx9tpr4vw8nz\nexpires=%d\ncreated=1\ndownloads=0\n%s", expires, c.file)), 0o600)
+		os.WriteFile(filepath.Join(dir, key+".ovpn"), []byte("profile\n"), 0o600)
+		if name, _, ok := store.Take(token); !ok || name != c.want {
+			t.Errorf("%q: %q %v", c.file, name, ok)
+		}
+		if r := store.Find(token); r == nil || r.offered() != c.want {
+			t.Errorf("%q: the page names another", c.file)
+		}
+	}
+}
