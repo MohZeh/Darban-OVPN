@@ -483,7 +483,7 @@ test_revoked_name_can_be_issued_again() {
     has 'no question is asked: one line explains it' 'old .ovpn files stay blocked' "$out"
     lacks 'nothing to confirm' 'Choose [1-2' "$out"
     has 'the new certificate is issued' 'Client "alice" created and verified' "$out"
-    "id=$(cn_of alice)"
+    id=$(cn_of alice)
     [[ $id =~ ^[23456789abcdefghjkmnpqrstuvwxyz]{16}$ ]]; rc_is 'under a random ID of its own (#110)' 0 "$?"
     ok_if 'a new profile is written' test -s "$E/clients/$id.ovpn"
     new=$(serial_of "$PKI/issued/$id.crt")
@@ -539,7 +539,7 @@ test_a_new_client_never_takes_the_files_of_an_old_one() {
     mkdir -p "$PKI/reqs"; : > "$PKI/reqs/alice.req"
     out=$(menu '1\nalice\n0\n')
     has 'the name is given again' 'Client "alice" created and verified' "$out"
-    "id=$(cn_of alice)"
+    id=$(cn_of alice)
     [[ $id != alice ]]; rc_is 'under another ID' 0 "$?"
     ok_if 'the old request file stays as it was' test -e "$PKI/reqs/alice.req"
     rc_is 'the old certificate stays revoked' R "$(state_row alice)"
@@ -1558,7 +1558,7 @@ test_remove_everything_removes_only_what_setup_added() {
     # Read the whole list first: grep -q stops early, and with pipefail that can fail tar with SIGPIPE.
     listing=$(tar -tzPf "$backup")
     has 'the backup holds the CA key' 'pki/private/ca.key' "$listing"
-    has 'the backup holds the profiles' 'clients/first.ovpn' "$listing"
+    has 'the backup holds the profiles' "clients/$(cn_of first).ovpn" "$listing"
 }
 
 test_remove_everything_keeps_the_link_certificate() {
@@ -4133,11 +4133,23 @@ test_next_steps_after_a_new_setup() {
 }
 
 mgmt_stub() {
-    # A management interface that answers with the file $E/mgmt-reply.
+    # A management interface that answers with the file $E/mgmt-reply. In it, @id:NAME@ is the ID of the client
+    # called NAME, found when it answers: a client made in the test has a random ID (#110).
     python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])' "$E/mgmt.sock"
     sed -i '/^management /d' "$SERVER_CONF"
     printf 'management %s unix\n' "$E/mgmt.sock" >> "$SERVER_CONF"
-    printf '#!/usr/bin/env bash\ncat >/dev/null\ncat "$E/mgmt-reply"\n' > "$E/bin/socat"; chmod +x "$E/bin/socat"
+    cat > "$E/bin/socat" <<'STUB'
+#!/usr/bin/env bash
+cat >/dev/null
+reply=$(cat "$E/mgmt-reply")
+while [[ $reply =~ @id:([^@]+)@ ]]; do
+    name=${BASH_REMATCH[1]}
+    id=$("$E/lib/darban-core" ledger client find --dir "$E/varlib/clients" --name "$name" 2>/dev/null | awk -F '\t' '$1 == "id" {print $2; exit}')
+    reply=${reply//"@id:$name@"/${id:-$name}}
+done
+printf '%s\n' "$reply"
+STUB
+    chmod +x "$E/bin/socat"
     printf 'TITLE\tOpenVPN\nEND\n' > "$E/mgmt-reply"
 }
 
@@ -4220,7 +4232,7 @@ test_first_client_in_a_real_terminal() {
     start_links_stub
     mgmt_stub
     # The form of OpenVPN 2.7: the wait shows the address without the protocol in front.
-    printf 'TITLE\tOpenVPN\nCLIENT_LIST\tclient1\tudp4:198.51.100.7:1\t10.8.0.2\t\t1\t1\t2026-11-07 10:00:00\nEND\n' > "$E/mgmt-reply"
+    printf 'TITLE\tOpenVPN\nCLIENT_LIST\t@id:client1@\tudp4:198.51.100.7:1\t10.8.0.2\t\t1\t1\t2026-11-07 10:00:00\nEND\n' > "$E/mgmt-reply"
     cat > "$script" <<'EOF'
 Enter: Create a client => \r
 Client name [client1] => \r
@@ -4237,9 +4249,9 @@ EOF
     has 'Enter copies the link and the note' 'Copied to your clipboard, if your terminal allows it.' "$out"
     has 'which says what a password would do' 'A password on the key protects the profile' "$out"
     lacks 'Enter makes no password' 'shown only now' "$out"
-    if grep -q 'ENCRYPTED PRIVATE KEY' "$E/clients/client1.ovpn"; then result 0 'the key stays open without a password'; else result 1 'the key stays open without a password'; fi
+    if grep -q 'ENCRYPTED PRIVATE KEY' "$E/clients/$(cn_of client1).ovpn"; then result 0 'the key stays open without a password'; else result 1 'the key stays open without a password'; fi
     if (( rc != 0 )); then printf '%s\n' "$out" | scrub | tail -n 25 | cut -c1-150 | sed 's/^/    | /'; fi
-    ok_if 'the client exists' test -s "$PKI/issued/client1.crt"
+    ok_if 'the client exists' test -s "$PKI/issued/$(cn_of client1).crt"
     has 'it says what the connection shows' "your provider's firewall let the VPN through" "$out"
     has 'and how to check the internet' 'open a website on that device' "$out"
     lacks 'without claiming the internet works' 'The VPN works' "$out"
@@ -4253,7 +4265,7 @@ test_first_client_on_a_public_ip_in_a_real_terminal() {
     echo 203.0.113.9 > "$E/cfg/domain"
     printf '#!/usr/bin/env bash\nif [[ $1 == --version ]]; then echo "certbot 5.9.0"; exit 0; fi\necho "certbot $*" >> "$STUB_LOG"; exit 0\n' > "$E/bin/certbot"
     chmod +x "$E/bin/certbot"
-    printf 'TITLE\tOpenVPN\nCLIENT_LIST\tclient1\t198.51.100.7:1\t10.8.0.2\t\t1\t1\t2026-11-07 10:00:00\nEND\n' > "$E/mgmt-reply"
+    printf 'TITLE\tOpenVPN\nCLIENT_LIST\t@id:client1@\t198.51.100.7:1\t10.8.0.2\t\t1\t1\t2026-11-07 10:00:00\nEND\n' > "$E/mgmt-reply"
     cat > "$script" <<'EOF'
 Enter: Create a client => \r
 Client name [client1] => \r
@@ -4327,7 +4339,7 @@ test_link_block_and_copy_in_a_real_terminal() {
     local script=$E/script out rc copied link password
     start_links_stub
     mgmt_stub
-    printf 'TITLE\tOpenVPN\nCLIENT_LIST\tclient1\t198.51.100.7:1\t10.8.0.2\t\t1\t1\t2026-11-07 10:00:00\nEND\n' > "$E/mgmt-reply"
+    printf 'TITLE\tOpenVPN\nCLIENT_LIST\t@id:client1@\t198.51.100.7:1\t10.8.0.2\t\t1\t1\t2026-11-07 10:00:00\nEND\n' > "$E/mgmt-reply"
     cat > "$script" <<'EOF'
 Enter: Create a client => \r
 Client name [client1] => \r
@@ -4425,7 +4437,7 @@ test_first_client_suggests_a_name() {
     local out
     out=$(printf 'bad name!\n\n' | bash "$E/manager.sh" welcome 2>&1)
     has 'without a terminal it only shows the next steps' 'sudo darban' "$out"
-    ok_if 'and creates nothing' test ! -e "$PKI/issued/client1.crt"
+    ok_if 'and creates nothing' test ! -e "$PKI/issued/$(cn_of client1).crt"
 }
 
 test_link_certificate_for_a_public_ip() {
@@ -5422,7 +5434,7 @@ test_revocation_finishes_even_when_the_link_service_holds_the_links() {
     ok_if 'the link of the revoked certificate goes' test ! -e "$E/links/$key.meta"
     ok_if 'the link of the new certificate stays' test -e "$E/links/$key2.ovpn"
     ok_if 'the file of the new certificate stays' test -s "$E/clients/$(cn_of alice).ovpn"
-    lacks 'the session of the new certificate is not ended' 'Disconnecting any active session of alice' "$out"
+    lacks 'the session of the new certificate is not ended' "Disconnecting any active session of $(cn_of alice)" "$out"
     has 'and a second repair has nothing to do' 'Nothing to repair' "$(mgr repair-crl)"
     ok_if 'the new link is still there' test -e "$E/links/$key2.ovpn"
 }
@@ -5990,7 +6002,7 @@ test_the_ca_file_of_server_conf_may_hold_several_cas() {
     sed -i "s/^ca_id=.*/ca_id=$(printf 'f%.0s' $(seq 1 64))/" "$E/varlib/clients/$(cn_of dave)"
     out=$(revoke_menu dave)
     has 'a client another CA issued is not revoked by this one' 'was issued by another CA' "$out"
-    state=$(awk -F '\t' '$6 ~ /\/CN=dave$/ {s = $1} END {print s}' "$PKI/index.txt")
+    state=$(state_row "$(cn_of dave)")
     [[ $state == V ]]; rc_is 'and it stays valid' 0 "$?"
 }
 
@@ -6193,7 +6205,7 @@ test_the_five_minute_check() {
     # By the client's ID, as the tool writes a link (#110).
     link_record() {
         local id
-        "id=$(cn_of "$2")"
+        id=$(cn_of "$2")
         printf 'name=%s\nexpires=%s\ncreated=%s\ndownloads=0\ncreated_boot=%s\ncreated_cs=%s\ncreated_us=%s\n' "$id" "$(( $(date -u +%s) + 3600 ))" "$(( us / 1000000 ))" "$boot" "$cs" "$3" > "$E/links/$1.meta"
         cp "$E/clients/$id.ovpn" "$E/links/$1.ovpn"
     }
@@ -6657,10 +6669,10 @@ test_the_share_a_profile_names_only_narrows() {
     events_here
     menu '1\nbob\n0\n' >/dev/null
     id=$(record_of "$(cn_of bob)" share_id); cs=$(kept_cs "$(cn_of bob)")
-    share_event other bob "$cs" 0123456789abcdef
+    share_event other "$(cn_of bob)" "$cs" 0123456789abcdef
     mgr events >/dev/null
     ok_if 'a connection naming another share leaves the file' test -s "$E/clients/$(cn_of bob).ovpn"
-    share_event this bob "$cs" "$id"
+    share_event this "$(cn_of bob)" "$cs" "$id"
     mgr events >/dev/null
     ok_if 'one naming its own share deletes it' test ! -e "$E/clients/$(cn_of bob).ovpn"
     rm -f "$E/events/new/"*
@@ -6683,11 +6695,11 @@ test_the_share_a_profile_names_only_narrows() {
     meta=$(ls "$E"/links/*.meta)
     id=$(sed -n 's/^share_id=//p' "$meta")
     has 'the link holds the same name as its profile' "setenv UV_DARBAN_SHARE $id" "$(cat "${meta%.meta}.ovpn")"
-    share_event other carol "$(link_cs "$meta")" 0123456789abcdef
+    share_event other "$(cn_of carol)" "$(link_cs "$meta")" 0123456789abcdef
     share_event alien alice "$(link_cs "$meta")" "$id"
     mgr events >/dev/null
     [[ $(link_code "$url") == 200 ]]; rc_is "another share, or carol's share named by another client, leaves the link" 0 "$?"
-    share_event this carol "$(link_cs "$meta")" "$id"
+    share_event this "$(cn_of carol)" "$(link_cs "$meta")" "$id"
     mgr events >/dev/null
     [[ $(link_code "$url") == 410 ]]; rc_is 'its own share ends it' 0 "$?"
     stop_links_stub
@@ -7547,7 +7559,7 @@ test_a_restore_takes_a_backup_where_only_time_passed() {
     local fp out
     backed_up_server
     fp=$(ca_fp)
-    set_state bob E 200101000000Z
+    set_state "$(cn_of bob)" E 200101000000Z
     out=$(printf '2\n' | bash "$E/manager.sh" restore "$E/backup.tar" --ca-fingerprint "$fp" 2>&1); rc_is 'expired here, valid in the backup: restored' 0 "$?"
     lacks 'and not called older than the CA in use' 'older than the CA in use' "$out"
     has 'it is done' 'Restored the backup of' "$out"
@@ -7560,7 +7572,7 @@ test_a_restore_keeps_a_revocation_only_the_backup_has() {
     fp=$(ca_fp)
     revoke_menu bob >/dev/null
     (cd "$E" && opened_backup "$E/backup.tar")
-    set_state bob V
+    set_state "$(cn_of bob)" V
     out=$(printf '2\n' | bash "$E/manager.sh" restore "$E/backup.tar" --ca-fingerprint "$fp" 2>&1); rc_is 'revoked in the backup, valid here: restored' 0 "$?"
     has 'and it says the backup has it revoked' "The backup has these revoked, and they stay revoked: $(cn_of bob) (serial " "$out"
     [[ $(state_row "$(cn_of bob)") == R ]]; rc_is 'bob is revoked after the restore' 0 "$?"
@@ -7575,10 +7587,10 @@ test_a_restore_refuses_what_was_issued_after_it_in_any_state() {
     menu '1\ndave\n0\n' >/dev/null
     revoke_menu dave >/dev/null
     menu '1\nerin\n0\n' >/dev/null
-    set_state erin E 200101000000Z
+    set_state "$(cn_of erin)" E 200101000000Z
     easyrsa build-server-full server_new nopass >/dev/null 2>&1
     revoke_menu bob >/dev/null
-    set_state bob R 200101000000Z
+    set_state "$(cn_of bob)" R 200101000000Z
     snapshot=$(cat "$PKI/index.txt" "$SERVER_CONF" "$CRL")
     : > "$STUB_LOG"
     out=$(printf '2\n' | bash "$E/manager.sh" restore "$E/backup.tar" --ca-fingerprint "$fp" 2>&1); rc_is 'refused' 1 "$?"
@@ -8234,10 +8246,11 @@ test_a_kept_mark_cut_short_still_deletes_nothing_foreign() {
 test_a_revocation_reads_no_other_kept_file() {
     # B-gap-2, B-gap-8 and Q-L3: a revocation reads only the files of the client it revokes, so "not read yet" stays
     # true for every other kept file. Where the file system keeps access times, a real read is then said as one.
-    local file=$E/clients/bob.ovpn options
+    local file options
     expire_unit
     menu '1\nbob\n0\n' >/dev/null
     menu '1\ncarol\n0\n' >/dev/null
+    file=$E/clients/$(cn_of bob).ovpn
     touch -a -d '@1000000000' "$file"
     revoke_menu carol >/dev/null
     [[ $(stat -c %X "$file") == 1000000000 ]]; rc_is 'revoking carol does not read the file kept for bob' 0 "$?"
@@ -8252,9 +8265,10 @@ test_a_revocation_reads_no_other_kept_file() {
 }
 
 test_a_revocation_deletes_a_kept_copy_by_the_certificate_it_holds_now() {
-    # R26-B01: a kept copy is judged by the certificate it holds now. One that the SSH user replaced with the profile
-    # of a client issued again under the same name goes when that certificate is revoked, with another user set now,
-    # just as the repair would delete it, and no revocation is left unfinished.
+    # R26-B01: a kept copy is judged by the certificate it holds now, and by the client it was made for. A client
+    # issued again under the same name has an ID of its own (#110), so the copy the SSH user replaced with its profile
+    # is not its kept copy: revoking it leaves that file, which holds a revoked certificate now, and no revocation is
+    # left unfinished.
     local copy
     two_homes
     ssh_user ali
@@ -8272,9 +8286,9 @@ test_a_revocation_deletes_a_kept_copy_by_the_certificate_it_holds_now() {
     cp "$E/clients/$(cn_of alice).ovpn" "$copy"
     ssh_user bea
     revoke_menu alice >/dev/null
-    ok_if 'revoking the new certificate deletes the kept copy that holds it, with bea as the user now' test ! -e "$copy"
+    ok_if 'revoking the new client leaves a copy made for another one, with bea as the user now' test -e "$copy"
     lacks 'and leaves no revocation unfinished' 'Revocation unfinished' "$(menu '0\n')"
-    [[ $(copies) == 0 ]]; rc_is 'and no record is left' 0 "$?"
+    [[ $(copies) == 1 ]]; rc_is 'the record of that copy stays while its file does' 0 "$?"
 }
 
 test_a_copy_that_could_not_be_written_leaves_nothing() {
@@ -8820,8 +8834,9 @@ test_install_replaces_the_files_under_the_lock() {
 
 # ---------- G4: one profile writer, the endpoint list and the engine boundary ----------
 golden_profile() {
-    # golden_profile <fixture> <name> [share]: the profile the tool wrote before the engine boundary, for this fake
-    # server, from tests/fixtures: each placeholder line is what it stands for, @NAME@ and @SHARE@ the values given.
+    # golden_profile <fixture> <ID> <name> [share]: the profile the tool wrote before the engine boundary, for this
+    # fake server, from tests/fixtures: each placeholder line is what it stands for, @NAME@ the name the profile is
+    # offered under, here the client's name, and @SHARE@ the share given. The certificate and key are the ID's.
     local line
     while IFS= read -r line; do
         case $line in
@@ -8829,15 +8844,18 @@ golden_profile() {
             @CERT@) openssl x509 -in "$PKI/issued/$2.crt" -outform PEM ;;
             @KEY@) cat -- "$PKI/private/$2.key" ;;
             @TLS@) cat -- "$E/server/tls-crypt.key" ;;
-            *) line=${line//@NAME@/$2}; printf '%s\n' "${line//@SHARE@/${3:-}}" ;;
+            *) line=${line//@NAME@/$3}; printf '%s\n' "${line//@SHARE@/${4:-}}" ;;
         esac
     done <"$HERE/fixtures/$1"
 }
 same_profile() {
-    # same_profile <check> <fixture> <name> [share]: the profile of <name> is the fixture, byte for byte.
-    if cmp -s <(golden_profile "$2" "$3" "${4:-}") "$E/clients/$3.ovpn"; then result 1 "$1"; return; fi
+    # same_profile <check> <fixture> <name> [share]: the profile of the client called <name> is the fixture, byte for
+    # byte. Its file is named by its ID (#110).
+    local id
+    id=$(cn_of "$3")
+    if cmp -s <(golden_profile "$2" "$id" "$3" "${4:-}") "$E/clients/$id.ovpn"; then result 1 "$1"; return; fi
     result 0 "$1"
-    diff <(golden_profile "$2" "$3" "${4:-}" | scrub) <(scrub <"$E/clients/$3.ovpn") | head -20 | sed 's/^/    | /'
+    diff <(golden_profile "$2" "$id" "$3" "${4:-}" | scrub) <(scrub <"$E/clients/$id.ovpn") | head -20 | sed 's/^/    | /'
 }
 test_g4_profiles_are_as_before() {
     with_listeners 'port 1194' 'proto udp4'

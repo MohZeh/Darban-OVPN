@@ -220,12 +220,12 @@ connect "$LOG/old.ovpn" "$LOG/a.log"
 echo 'PASS: a real client connected.'
 # E10' and T19: the connection reaches the client record within seconds, from the hook OpenVPN really ran.
 for attempt in $(seq 1 10); do
-    if grep -q '^last_connect=' "$LEDGER/accept1" 2>/dev/null; then break; fi
+    if grep -q '^last_connect=' "$LEDGER/$(cn_of accept1)" 2>/dev/null; then break; fi
     sleep 1
 done
-grep -q '^last_connect=' "$LEDGER/accept1"
-grep -qx 'last_address=127.0.0.1' "$LEDGER/accept1"
-echo "PASS: the real connection reached the client record in about $attempt s: $(tr '\n' ' ' <"$LEDGER/accept1")"
+grep -q '^last_connect=' "$LEDGER/$(cn_of accept1)"
+grep -qx 'last_address=127.0.0.1' "$LEDGER/$(cn_of accept1)"
+echo "PASS: the real connection reached the client record in about $attempt s: $(tr '\n' ' ' <"$LEDGER/$(cn_of accept1)")"
 # E3 and E10': the same connection deletes the file kept on the server, with its record.
 for attempt in $(seq 1 10); do
     if [[ ! -e "/root/openvpn-clients/$(cn_of accept1).ovpn" ]]; then break; fi
@@ -361,7 +361,7 @@ echo 'PASS: the end of every session was recorded, a killed one within 40 second
 
 # T70, EV1, C.14.2 and C.15.5: 500 events from the product's own script, as nobody, all at once, while real clients
 # connect again and again. The real worker takes them all: none is lost, the queue empties, its watcher stays up.
-before=$(awk -F= '$1=="last_connect" {print $2}' "$LEDGER/accept1")
+before=$(awk -F= '$1=="last_connect" {print $2}' "$LEDGER/$(cn_of accept1)")
 for batch in 0 1 2 3 4; do
     for i in $(seq $(( batch * 100 + 1 )) $(( batch * 100 + 100 ))); do
         runuser -u nobody -- env -i script_type=client-connect common_name="load$i" trusted_ip=192.0.2.1 "$EVENT_SCRIPT" &
@@ -379,7 +379,7 @@ echo "T70: after ${attempt} s: $seen of 500 events applied, $left left in the qu
 [[ $left == 0 && $seen == 500 ]]
 [[ -z $(ls -A "$EVENTS/bad") ]]
 systemctl is-active --quiet darban-events.path
-[[ $(awk -F= '$1=="last_connect" {print $2}' "$LEDGER/accept1") != "$before" ]]
+[[ $(awk -F= '$1=="last_connect" {print $2}' "$LEDGER/$(cn_of accept1)") != "$before" ]]
 rm -f "$LEDGER"/load*
 echo 'PASS: 500 events at once and real connections: none lost, the queue empties, and its watcher stays up.'
 
@@ -1056,18 +1056,18 @@ echo 'PASS: the temporary link works until the first connection, which its event
 KEPT=/root/openvpn-clients
 gone_within() { local i; for i in $(seq 1 "$2"); do if [[ ! -e $1 ]]; then return 0; fi; sleep 1; done; return 1; }
 printf '1\nkept1\n0\n' | darban >"$LOG/kept1.log"
-[[ -s $KEPT/kept1.share ]]
+[[ -s "$KEPT/$(cn_of kept1).share" ]]
 systemctl is-active --quiet darban-expire.timer
-if grep -q UV_DARBAN_SHARE "$KEPT/kept1.ovpn"; then echo 'FAIL: a profile names its share while the flag is off.'; exit 1; fi
+if grep -q UV_DARBAN_SHARE "$KEPT/$(cn_of kept1).ovpn"; then echo 'FAIL: a profile names its share while the flag is off.'; exit 1; fi
 due=$(( $(date +%s) + 8 ))
-sed -i "s/^expires=.*/expires=$due/" "$KEPT/kept1.share"
+sed -i "s/^expires=.*/expires=$due/" "$KEPT/$(cn_of kept1).share"
 systemctl start darban-sweep.service
 systemctl list-timers darban-expire.timer --all --no-pager | tee "$LOG/expire-timer.log"
-gone_within "$KEPT/kept1.ovpn" 30 || { echo 'FAIL: the file was still there 30 seconds after the time it was given.'; exit 1; }
+gone_within "$KEPT/$(cn_of kept1).ovpn" 30 || { echo 'FAIL: the file was still there 30 seconds after the time it was given.'; exit 1; }
 late=$(( $(date +%s) - due ))
 echo "T50: a file kept on the server went ${late} s after its time"
 (( late <= 6 )) || { echo 'FAIL: the file went more than 6 seconds after its time.'; exit 1; }
-[[ ! -e $KEPT/kept1.share ]]
+[[ ! -e "$KEPT/$(cn_of kept1).share" ]]
 journalctl -t darban --no-pager | grep "$(cn_of kept1).ovpn, its time was up" >/dev/null
 printf '1\nkept2\n0\n' | darban >/dev/null
 systemctl stop darban-expire.timer
@@ -1076,7 +1076,7 @@ since=$(date +%s)
 sleep 10
 journalctl -u darban-expire.service --since "@$since" --no-pager | tee "$LOG/expire-stale.log"
 grep -E 'Finished|Deactivated successfully' "$LOG/expire-stale.log" >/dev/null
-[[ -s $KEPT/kept2.ovpn ]] || { echo 'FAIL: a timer left from an older file deleted a newer one.'; exit 1; }
+[[ -s "$KEPT/$(cn_of kept2).ovpn" ]] || { echo 'FAIL: a timer left from an older file deleted a newer one.'; exit 1; }
 systemctl is-active --quiet darban-expire.timer
 echo 'PASS: a kept file goes by the real timer within seconds of its time, and a timer left over deletes nothing newer.'
 
@@ -1121,23 +1121,23 @@ fi
 # it, and the server gets it: a connection naming another share leaves the file, and one naming its own deletes it.
 echo 'SHARE_ID_IN_PROFILE=yes' >>/etc/darban/config
 printf '1\nkept3\n0\n' | darban >/dev/null
-id=$(sed -n 's/^share_id=//p' "$KEPT/kept3.share")
-grep -qx "setenv UV_DARBAN_SHARE $id" "$KEPT/kept3.ovpn"
-grep -qx 'push-peer-info' "$KEPT/kept3.ovpn"
-cp "$KEPT/kept3.ovpn" "$LOG/kept3.ovpn"
-sed -i 's/^share_id=.*/share_id=0123456789abcdef/' "$KEPT/kept3.share"
+id=$(sed -n 's/^share_id=//p' "$KEPT/$(cn_of kept3).share")
+grep -qx "setenv UV_DARBAN_SHARE $id" "$KEPT/$(cn_of kept3).ovpn"
+grep -qx 'push-peer-info' "$KEPT/$(cn_of kept3).ovpn"
+cp "$KEPT/$(cn_of kept3).ovpn" "$LOG/kept3.ovpn"
+sed -i 's/^share_id=.*/share_id=0123456789abcdef/' "$KEPT/$(cn_of kept3).share"
 connect "$LOG/kept3.ovpn" "$LOG/kept3-a.log"
 for attempt in $(seq 1 15); do
-    if grep -q '^last_connect=' "$LEDGER/kept3" 2>/dev/null; then break; fi
+    if grep -q '^last_connect=' "$LEDGER/$(cn_of kept3)" 2>/dev/null; then break; fi
     sleep 1
 done
-grep -q '^last_connect=' "$LEDGER/kept3"
+grep -q '^last_connect=' "$LEDGER/$(cn_of kept3)"
 sleep 2
 disconnect
-[[ -s $KEPT/kept3.ovpn ]] || { echo 'FAIL: a connection naming another share deleted the file, so the server did not get the name.'; exit 1; }
-sed -i "s/^share_id=.*/share_id=$id/" "$KEPT/kept3.share"
+[[ -s "$KEPT/$(cn_of kept3).ovpn" ]] || { echo 'FAIL: a connection naming another share deleted the file, so the server did not get the name.'; exit 1; }
+sed -i "s/^share_id=.*/share_id=$id/" "$KEPT/$(cn_of kept3).share"
 connect "$LOG/kept3.ovpn" "$LOG/kept3-b.log"
-gone_within "$KEPT/kept3.ovpn" 15 || { echo 'FAIL: a connection naming its own share left the file.'; exit 1; }
+gone_within "$KEPT/$(cn_of kept3).ovpn" 15 || { echo 'FAIL: a connection naming its own share left the file.'; exit 1; }
 disconnect
 sed -i '/^SHARE_ID_IN_PROFILE=/d' /etc/darban/config
 echo 'PASS: with the flag, a real OpenVPN 2.6 client sends the share its profile names, and only that share ends.'

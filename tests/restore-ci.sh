@@ -188,7 +188,7 @@ darban restore --acknowledge | grep 'Acknowledged' >/dev/null
 darban status >"$LOG/status2.log" || true
 if grep 'revocations and certificates issued after it cannot be known' "$LOG/status2.log" >/dev/null; then echo 'FAIL: the warning stayed after it was acknowledged.'; exit 1; fi
 printf '1\nd1\n0\n' | darban >/dev/null
-cp "$KEPT/d1.ovpn" "$LOG/d1.ovpn"
+cp "$KEPT/$(cn_of d1).ovpn" "$LOG/d1.ovpn"
 connect "$LOG/d1.ovpn" "$LOG/new-client.log"
 disconnect
 echo 'PASS: Diagnostics warn until the owner acknowledges, and the restored CA issues clients that connect.'

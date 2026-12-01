@@ -330,7 +330,7 @@ share_by_download() {
         }
         only=${kinds[CHOSEN - 1]}
     fi
-    download_panel "$file" "Profile for \"$name\" rebuilt" "$only"
+    download_panel "$file" "Profile for \"$(client_label "$name")\" rebuilt" "$only"
     info "Kept on the server: $file. $(kept_until "$name")"
     [[ -n $DOWNLOAD_SSH_HOST && $only != all ]] || return 0
     offer_copy 'the command' '' 'Copy the command' "$(download_command "$only" "$file")"
@@ -436,9 +436,9 @@ time_left() {
 kept_until() {
     # kept_until <name>: one sentence on when the kept file of <name> goes.
     if share_record_read "$OUT_DIR/$1.ovpn"; then
-        printf 'It is deleted in %s, or when %s connects.' "$(time_left "$SR_EXPIRES" "$(date -u +%s)")" "$1"
+        printf 'It is deleted in %s, or when %s connects.' "$(time_left "$SR_EXPIRES" "$(date -u +%s)")" "$(client_label "$1")"
     else
-        printf 'It is deleted in %s, or when %s connects.' "$(hours_label "$(link_hours)")" "$1"
+        printf 'It is deleted in %s, or when %s connects.' "$(hours_label "$(link_hours)")" "$(client_label "$1")"
     fi
 }
 kept_read_label() {
@@ -647,7 +647,7 @@ prepare_link() {
     ensure_link_cert "$host"
 }
 share_by_link() {
-    local name=$1 host hours minutes label token key now expires url temp note='' boot cs us share='' public
+    local name=$1 host hours minutes label token key now expires url temp note='' boot cs us share='' public shown
     host=$(domain)
     if ! link_sees_connections; then
         warn "This server has no local management interface, so the link cannot see a connection: it works for $(hours_label "$(link_hours)")."
@@ -711,7 +711,8 @@ share_by_link() {
     audit "temporary link created: $name, valid for $label"
     note=$(link_note)
     LINK_MORE_LABEL=$label LINK_MORE_NOTE=$note
-    if link_sees_connections; then ok "Link for \"$name\": works $label, or until $name connects"; else ok "Link for \"$name\": works $label"; fi
+    shown=$(client_label "$name")
+    if link_sees_connections; then ok "Link for \"$shown\": works $label, or until $shown connects"; else ok "Link for \"$shown\": works $label"; fi
     # The firewall is said once for each port: after that it is either open, or the first link already failed.
     if ! port_share_on && [[ $(cat "$LINK_PORT_TOLD" 2>/dev/null) != "$LINK_PORT" ]]; then
         warn "TCP $LINK_PORT must be open in your provider firewall."

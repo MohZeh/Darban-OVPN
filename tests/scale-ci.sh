@@ -506,12 +506,12 @@ if want menu; then
         done < <(/usr/local/lib/darban/darban-core ledger client names --dir /var/lib/darban/clients | awk -F '\t' '$3 ~ /^scale-cmp-/')
     }
     prepare_create() {
-        cmp_files | xargs -r mv -t "$WORK/kept-cmp" --
+        cmp_files | sort -u | xargs -r mv -t "$WORK/kept-cmp" --
     }
     compare create 'create one client, from opening the menu to leaving it' prepare_create \
         "printf '1\nscale-cmp-@RUN@\n0\n' | darban" "printf '1\nscale-cmp-@RUN@\n0\n' | bash $BASE_DIR/darban"
     if (( COMPARE )); then
-        made=$( { cmp_files; find "$WORK/kept-cmp" -maxdepth 1; } | grep -c '\.ovpn$' || true)
+        made=$( { cmp_files; find "$WORK/kept-cmp" -maxdepth 1; } | sort -u | grep -c '\.ovpn$' || true)
         (( made >= 4 )) || { echo "FAIL: the compared runs made $made profiles, not one each."; exit 1; }
     fi
 fi

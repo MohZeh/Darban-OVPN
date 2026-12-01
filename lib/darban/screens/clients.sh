@@ -69,7 +69,7 @@ scr_list_menu() {
 scr_create_client() {
     # scr_create_client [suggested name]: with a suggestion, Enter takes it; without one, Enter cancels.
     local suggested=${1:-} name similar reused=0 id
-    local hint='Use 1-64 characters, in any language, not starting or ending with a space.'
+    local hint='Use 1-64 characters, in any language, not only digits, not starting or ending with a space.'
     profile_preconditions || return 1
     info 'A name for this person or device, such as ali-phone, in any language.'
     if [[ -n $suggested ]]; then info "Press Enter to use $suggested, or type a name and press Enter."; fi

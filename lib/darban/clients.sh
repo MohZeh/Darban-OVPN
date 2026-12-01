@@ -113,7 +113,8 @@ client_valid() { [[ $(client_index_status "$1") == V && -z $(export_block_reason
 # v1.1 has its name as its ID. A new one gets a random ID (darban-core ledger client new-id), and its name, in any
 # language, lives only in its record, so it can change without a new certificate. Everything that asks for a client
 # takes either: its ID, or its name.
-valid_client_name() { "$DARBAN_CORE" ledger client name-ok --name "$1" >/dev/null 2>&1; }
+# A name of digits only would be read as a number of a list.
+valid_client_name() { [[ ! $1 =~ ^[0-9]+$ ]] && "$DARBAN_CORE" ledger client name-ok --name "$1" >/dev/null 2>&1; }
 new_client_id() { "$DARBAN_CORE" ledger client new-id --dir "$LEDGER_DIR" --pki "$DARBAN_PKI" 2>/dev/null; }
 client_label() {
     # client_label <ID>: how a person calls the client: the name in its record, or its ID.
