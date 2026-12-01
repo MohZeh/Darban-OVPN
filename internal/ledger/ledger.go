@@ -30,8 +30,10 @@ const Usage = `
 darban-core ledger COMMAND [options]: the records of the clients and of the files kept on the server
 (lib/darban/events.sh, lib/darban/shares.sh). The caller holds the CA lock around a write.
   client get --dir DIR --id ID
-           prints "client FIRST LAST CONNECT ADDRESS END RECEIVED SENT SECONDS START", - for a value it has not, or
-           "none" for a client never seen
+           prints "client FIRST LAST CONNECT ADDRESS END RECEIVED SENT SECONDS START CA_ID NAME", - for a value it
+           has not, or "none" for a client without a record
+  client set --dir DIR --id ID [--ca-id ID] [--name NAME]
+           sets the CA and the name of a client, in its record, made when it has none
   client check --dir DIR
            prints "damaged ID" for each record in DIR that cannot be read
   events --dir DIR
@@ -83,7 +85,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) error {
 	flags := flag.NewFlagSet("ledger", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	opt := map[string]*string{}
-	for _, name := range []string{"dir", "id", "profile", "name", "created", "expires", "serial", "remote", "protocol", "boot", "cs", "us"} {
+	for _, name := range []string{"dir", "id", "profile", "name", "created", "expires", "serial", "remote", "protocol", "boot", "cs", "us", "ca-id"} {
 		opt[name] = flags.String(name, "", "")
 	}
 	if err := flags.Parse(args[1:]); err != nil {
@@ -117,8 +119,19 @@ func run(args []string, stdin io.Reader, stdout io.Writer) error {
 			w.Write("none")
 		} else {
 			w.Write(dash("client", c.FirstSeen, c.LastSeen, c.LastConnect, c.LastAddress, c.SessionEnd, c.SessionReceived,
-				c.SessionSent, c.SessionSeconds, c.SessionStart)...)
+				c.SessionSent, c.SessionSeconds, c.SessionStart, c.CAID, c.Name)...)
 		}
+	case "client set":
+		names := []string{"dir", "id"}
+		for _, name := range []string{"ca-id", "name"} {
+			if given[name] {
+				names = append(names, name)
+			}
+		}
+		if len(names) == 2 || !only(names...) || flags.NArg() != 0 {
+			return errUsage
+		}
+		return SetClient(*opt["dir"], *opt["id"], *opt["ca-id"], *opt["name"])
 	case "client check":
 		if !only("dir") || flags.NArg() != 0 {
 			return errUsage

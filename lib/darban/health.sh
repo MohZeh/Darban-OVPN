@@ -14,6 +14,31 @@ check() {
     printf '  %s%s%s %s\n' "$color" "$symbol" "$C_RESET" "$(with_action "$2")" || true
 }
 group() { printf '\n %s%s%s\n' "$C_GROUP" "$1" "$C_RESET" || true; }
+server_ca_file() {
+    # The file "ca" of server.conf names, from the server's folder when the path is relative.
+    local file
+    file=$(darban_conf_single ca 2>/dev/null) || return 1
+    [[ $file == /* ]] || file=$DARBAN_SERVER_DIR/$file
+    printf '%s\n' "$file"
+}
+server_ca_health() {
+    # MZX-R-11: the CA file of server.conf may hold several CA certificates, as OpenVPN allows; this tool's CA must be
+    # one of them, or the clients it makes cannot connect. Lists each CA, with its ID (ca_id).
+    local file rows rc=0 id until name kind
+    if ! file=$(server_ca_file); then
+        check bad "server.conf names no CA file (one 'ca' line), so OpenVPN cannot check its clients"
+        return 0
+    fi
+    rows=$("$DARBAN_CORE" ca check --server "$file" --tool "$DARBAN_PKI/ca.crt" 2>&1) || rc=$?
+    while IFS=$'\t' read -r _ id until name kind; do
+        [[ $id =~ ^[0-9a-f]{64}$ ]] || continue
+        if [[ $kind == tool ]]; then kind="this tool's CA"; else kind='another CA'; fi
+        check info "CA in $(safe_text "$file"): $(safe_text "$name"), $kind, ID ${id:0:16}${S_ELL}, until $(date -u -d "@$until" +%F 2>/dev/null || echo '?')"
+    done <<<"$rows"
+    if (( rc != 0 )); then
+        check bad "The CA file of server.conf cannot be used with this tool's CA, so the clients it makes cannot connect: $(safe_text "$(grep -m1 '^ERROR: ' <<<"$rows" | sed 's/^ERROR: //')")"
+    fi
+}
 crl_readable_by_openvpn() {
     # OpenVPN reads the CRL at start as root, and again, after a change, as the user server.conf names. Without
     # a user it stays root, which reads anything.
@@ -187,6 +212,7 @@ act_health() {
 
     group 'Certificates'
     if e=$(cert_end_epoch "$DARBAN_PKI/ca.crt"); then check_expiry 'CA certificate' "$e"; else check bad 'CA certificate unreadable'; fi
+    server_ca_health
     if e=$(darban_server_cert_pem | openssl x509 -noout -enddate 2>/dev/null) && e=$(date -u -d "${e#notAfter=}" +%s); then
         check_expiry 'Server certificate' "$e"
     else

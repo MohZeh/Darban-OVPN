@@ -435,12 +435,15 @@ act_client_table() {
     if (( SERVER_CHECK_LATER )); then options+=(--ca-key "$DARBAN_PKI/private/ca.key" --ca-cert "$DARBAN_PKI/ca.crt"); fi
     core_index table "${options[@]}" <<<"$online" >&3
 }
+# A CA's ID, ca_id, is the SHA-256 of its certificate (darban-core ca). Every client record says which CA issued its
+# certificate; there is one today, so the CRL and revocation have one too.
+ca_id_tool() { "$DARBAN_CORE" ca id --file "$DARBAN_PKI/ca.crt" 2>/dev/null; }
 act_client_create() {
     # act_client_create <name> <1 when the name was used before, else 0>: issues the certificate of a new client and
     # writes its profile, under the CA lock. Record: client <name> created|created-again. ACT_INVALID: a name
     # valid_name refuses; ACT_CONFLICT: another session took it meanwhile; 1: no certificate was issued;
     # ACT_PARTIAL: it was, but its profile was not written.
-    local name=$1 reused=$2 rc=0
+    local name=$1 reused=$2 rc=0 id
     valid_name "$name" || { warn "\"$(safe_text "$name")\" is not a name for a new client."; return "$ACT_INVALID"; }
     ca_lock || return 1
     # Another administrator may have taken the name while this one was being typed.
@@ -451,8 +454,12 @@ act_client_create() {
     critical_end
     if (( rc != 0 )); then fail 'Certificate issuance failed. Inspect the PKI state before trying again.'; return 1; fi
     if (( reused )); then audit "client created again with a used name: $name"; else audit "client created: $name"; fi
-    # When the name was last seen belonged to the certificate it had before: the new one has not been seen yet.
+    # When the name was last seen belonged to the certificate it had before: the new one has not been seen yet. The
+    # new record says which CA issued it.
     rm -f -- "$LEDGER_DIR/$name"
+    if ! id=$(ca_id_tool) || ! ledger_client_set "$name" --ca-id "$id" --name "$name" 2>/dev/null; then
+        warn "The record of $name could not say which CA issued it; it counts as this tool's CA, the only one."
+    fi
     info "Building the .ovpn profile${S_ELL}"
     if ! write_profile "$name" no; then
         fail 'The certificate was issued but the .ovpn export failed. Use Share (menu 5) instead of creating it again.'; return "$ACT_PARTIAL"
@@ -468,12 +475,18 @@ act_client_revoke() {
     # restart of OpenVPN would end its session now. ACT_CONFLICT: the client changed since the serials were read, and
     # nothing was revoked; 1: the revocation failed; ACT_PARTIAL: it is revoked, but some of its links are still
     # open, and the repair of Maintenance removes them.
-    local name=$1 client_serial=$2 db_serial=$3 path rc=0 links_left=0
+    local name=$1 client_serial=$2 db_serial=$3 path rc=0 links_left=0 issuer mine
     ca_lock || return 1
     # Checked again under the lock: another session may have changed this client during the question.
     if [[ $(client_index_status "$name") != V || $(client_index_serial "$name") != "$db_serial" ]]; then
         warn "$name changed while this question was open. Nothing was revoked."
         return "$ACT_CONFLICT"
+    fi
+    # Revocation goes by the CA that issued the certificate: the CRL of this tool's CA can revoke only what it
+    # issued. A record from before v1.1 names no CA: the one this tool has.
+    if issuer=$(ledger_value "$name" ca_id) && mine=$(ca_id_tool) && [[ $issuer != "$mine" ]]; then
+        warn "$name was issued by another CA ($issuer), not by this tool's ($mine), so its CRL cannot revoke it. Nothing was revoked."
+        return 1
     fi
     say
     critical_begin

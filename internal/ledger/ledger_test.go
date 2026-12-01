@@ -102,11 +102,13 @@ func reverse(lines string) string {
 
 func TestAKeyThisVersionDoesNotKnowIsKept(t *testing.T) {
 	dir := t.TempDir()
-	writeText(t, filepath.Join(dir, newID), "first_seen=1700000000000001\nlast_seen=1700000000000001\nname=Ali Rezaei\n")
+	writeText(t, filepath.Join(dir, newID), "first_seen=1700000000000001\nlast_seen=1700000000000001\nrole=owner\nname=علی رضایی\n")
 	if rc, out, _ := call(t, event("connect", newID, "1700000000000005")+"\n", "events", "--dir", dir); rc != 0 || out != "event\t1\tok\n" {
 		t.Fatalf("%d %q", rc, out)
 	}
-	want := "first_seen=1700000000000001\nlast_seen=1700000000000005\nlast_connect=1700000000000005\nlast_address=198.51.100.9\nname=Ali Rezaei\n"
+	// The name, a key this version knows, keeps its value and goes with the others; the unknown key goes last.
+	want := "first_seen=1700000000000001\nlast_seen=1700000000000005\nlast_connect=1700000000000005\nlast_address=198.51.100.9\n" +
+		"name=علی رضایی\nrole=owner\n"
 	if got := readText(t, filepath.Join(dir, newID)); got != want {
 		t.Fatalf("%q", got)
 	}
@@ -181,8 +183,30 @@ func TestClientGet(t *testing.T) {
 	}
 	writeText(t, filepath.Join(dir, newID), "first_seen=1700000000000001\nlast_seen=1700000000000002\n")
 	if rc, out, _ := call(t, "", "client", "get", "--dir", dir, "--id", newID); rc != 0 ||
-		out != "client\t1700000000000001\t1700000000000002\t-\t-\t-\t-\t-\t-\t-\n" {
+		out != "client\t1700000000000001\t1700000000000002\t-\t-\t-\t-\t-\t-\t-\t-\t-\n" {
 		t.Fatalf("get: %d %q", rc, out)
+	}
+	// The CA and the name of a new client: set in its record, which keeps what it held.
+	ca := strings.Repeat("ab", 32)
+	if rc, _, errText := call(t, "", "client", "set", "--dir", dir, "--id", newID, "--ca-id", ca, "--name", "Ali's phone"); rc != 0 {
+		t.Fatalf("set: %d %s", rc, errText)
+	}
+	if rc, out, _ := call(t, "", "client", "get", "--dir", dir, "--id", newID); rc != 0 ||
+		out != "client\t1700000000000001\t1700000000000002\t-\t-\t-\t-\t-\t-\t-\t"+ca+"\tAli's phone\n" {
+		t.Fatalf("get after set: %d %q", rc, out)
+	}
+	if rc, _, _ := call(t, "", "client", "set", "--dir", dir, "--id", oldID, "--ca-id", ca); rc != 0 ||
+		readText(t, filepath.Join(dir, oldID)) != "ca_id="+ca+"\n" {
+		t.Fatalf("set without a record: %d %q", rc, readText(t, filepath.Join(dir, oldID)))
+	}
+	for _, args := range [][]string{{"--ca-id", "ABC"}, {"--name", " padded"}, {"--name", "a\tb"}, {"--name", strings.Repeat("x", 65)}, {}} {
+		if rc, _, _ := call(t, "", append([]string{"client", "set", "--dir", dir, "--id", newID}, args...)...); rc == 0 {
+			t.Errorf("set %q was taken", args)
+		}
+	}
+	writeText(t, filepath.Join(dir, "broken"), "first_seen=")
+	if rc, _, _ := call(t, "", "client", "set", "--dir", dir, "--id", "broken", "--ca-id", ca); rc != 3 || readText(t, filepath.Join(dir, "broken")) != "first_seen=" {
+		t.Fatalf("a damaged record was written: %d", rc)
 	}
 	for _, args := range [][]string{{"client", "get", "--dir", dir}, {"client", "get", "--dir", dir, "--id", newID, "extra"},
 		{"client"}, {"events"}, {"share", "get"}, {"share", "write", "--profile", "x.ovpn"}, {}, {"other"}} {
