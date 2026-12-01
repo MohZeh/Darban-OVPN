@@ -10,6 +10,7 @@
 //	darban-core linkd --dir DIR --cert FILE --key FILE --host HOST --port N [options]
 //	darban-core backup pack|outer|check|conf|value|prune [options]
 //	darban-core ledger client|events|share ... [options]
+//	darban-core ca id|list|check [options]
 package main
 
 import (
@@ -25,6 +26,7 @@ import (
 
 	"github.com/MohZeh/Darban-OVPN/internal/backup"
 	"github.com/MohZeh/Darban-OVPN/internal/buildinfo"
+	"github.com/MohZeh/Darban-OVPN/internal/cafile"
 	"github.com/MohZeh/Darban-OVPN/internal/caindex"
 	"github.com/MohZeh/Darban-OVPN/internal/geo"
 	"github.com/MohZeh/Darban-OVPN/internal/ledger"
@@ -41,6 +43,7 @@ const usage = `Usage:
   darban-core linkd [options]
   darban-core backup COMMAND [options]
   darban-core ledger COMMAND [options]
+  darban-core ca COMMAND [options]
 
 Views of the CA database (index.txt), its certificates and the CRL, as records for the manager:
   list     the rows of "darban list", and why a valid certificate cannot be revoked here
@@ -68,7 +71,7 @@ Options:
 
 json turns the records of an action (lib/darban/core.sh, record) on standard input into a JSON array, one object a
 record. A record of a kind it does not know, or with the wrong number of fields, fails it, and nothing is written.
-` + geo.Usage + linkd.Usage + backup.Usage + ledger.Usage
+` + geo.Usage + linkd.Usage + backup.Usage + ledger.Usage + cafile.Usage
 
 // stdin is where --online -, json and ledger events read.
 var stdin io.Reader = os.Stdin
@@ -110,6 +113,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return backup.Run(args[1:], stdout, stderr)
 	case "ledger":
 		return ledger.Run(args[1:], stdin, stdout, stderr)
+	case "ca":
+		return cafile.Run(args[1:], stdout, stderr)
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usage)
 		return 0

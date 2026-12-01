@@ -104,18 +104,24 @@ event_later() {
 # The record of when each client was seen, $LEDGER_DIR/<ID>, is read and written by darban-core ledger only: a record
 # that cannot be read stops what wanted it, and is left as it was (H6).
 ledger_value() {
-    # ledger_value <ID> <field>: one value from the record of when a client was seen; 1 when it has none, or the
-    # record cannot be read.
+    # ledger_value <ID> <field>: one value from the record of a client, as when it was seen, the CA that issued it
+    # (ca_id) or its name; 1 when it has none, or the record cannot be read.
     local row i
     local -a values=() keys=(first_seen last_seen last_connect last_address session_end session_received session_sent
-        session_seconds session_start)
+        session_seconds session_start ca_id name)
     row=$("$DARBAN_CORE" ledger client get --dir "$LEDGER_DIR" --id "$1" 2>/dev/null) || return 1
-    read -r -a values <<<"$row"
+    # By tabs: a name may hold spaces.
+    IFS=$'\t' read -r -a values <<<"$row"
     [[ ${values[0]:-} == client ]] || return 1
     for i in "${!keys[@]}"; do
         if [[ ${keys[i]} == "$2" && ${values[i + 1]:--} != - ]]; then printf '%s\n' "${values[i + 1]}"; return 0; fi
     done
     return 1
+}
+ledger_client_set() {
+    # ledger_client_set <ID> [--ca-id ID] [--name NAME]: the CA and the name in the record of a client, under the CA
+    # lock. A record that cannot be read is left, and this fails.
+    "$DARBAN_CORE" ledger client set --dir "$LEDGER_DIR" --id "$@"
 }
 ledger_update() {
     # ledger_update <kind> <cn> <boot> <cs> <us> <ip> <serial> <rx> <tx> <seconds> <start> [share]: when the client

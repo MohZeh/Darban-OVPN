@@ -2,6 +2,7 @@ package ledger
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -26,6 +27,8 @@ type Client struct {
 	SessionSent     string // session_sent
 	SessionSeconds  string // session_seconds
 	SessionStart    string // session_start: seconds since 1970
+	CAID            string // ca_id: the CA that issued the certificate (internal/cafile); "" before v1.1: the one CA
+	Name            string // name: what a person calls the client, in any script; "" when it is its ID
 	other           []field
 }
 
@@ -33,6 +36,9 @@ var (
 	microText   = regexp.MustCompile(`^[0-9]{16}$`)
 	addressText = regexp.MustCompile(`^[0-9A-Fa-f.:]{1,45}$`)
 	countText   = regexp.MustCompile(`^[0-9]{1,20}$`)
+	caIDText    = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	// NameText is a client's name: 1 to 64 characters, none a control character, not starting or ending with a space.
+	NameText = regexp.MustCompile(`^[^\p{C}\s](?:[^\p{C}]{0,62}[^\p{C}\s])?$`)
 )
 
 // clientKeys are the keys of a client's record, in the order they are written, each with the form of its value.
@@ -50,6 +56,8 @@ var clientKeys = []struct {
 	{"session_sent", countText, func(c *Client) *string { return &c.SessionSent }},
 	{"session_seconds", countText, func(c *Client) *string { return &c.SessionSeconds }},
 	{"session_start", countText, func(c *Client) *string { return &c.SessionStart }},
+	{"ca_id", caIDText, func(c *Client) *string { return &c.CAID }},
+	{"name", NameText, func(c *Client) *string { return &c.Name }},
 }
 
 // ClientPath is the path of the record of id in dir.
@@ -120,6 +128,31 @@ func WriteClient(dir, id string, c Client) error {
 		return err
 	}
 	return write(path, data)
+}
+
+// SetClient sets the CA and the name of a client, those given, in its record; one is made when it has none. A record
+// that cannot be read is left as it is. The caller holds the CA lock.
+func SetClient(dir, id, caID, name string) error {
+	c, _, err := ReadClient(dir, id)
+	if err != nil {
+		return err
+	}
+	if caID != "" {
+		if !caIDText.MatchString(caID) {
+			return fmt.Errorf("not the ID of a CA: %q", caID)
+		}
+		c.CAID = caID
+	}
+	if name != "" {
+		if !NameText.MatchString(name) {
+			return fmt.Errorf("not a name for a client: %q", name)
+		}
+		c.Name = name
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	return WriteClient(dir, id, c)
 }
 
 // Event is what one connection event tells the ledger, as lib/darban/events.sh reads it from the queue.

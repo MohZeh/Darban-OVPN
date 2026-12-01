@@ -5946,6 +5946,35 @@ test_event_worker_applies_and_sets_aside() {
     ok_if 'and nothing is left' test -z "$(queue_left)"
 }
 
+test_the_ca_file_of_server_conf_may_hold_several_cas() {
+    # #110 and MZX-R-11: the file "ca" of server.conf names may hold several CA certificates. Diagnostics list each,
+    # and pass while this tool's CA is one of them. A new client's record names the CA that issued it (ca_id), and a
+    # revocation goes by it: this tool's CRL does not revoke what another CA issued.
+    local out other=$E/other-ca id state
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$other.key" -out "$other.crt" \
+        -subj /CN=OldCA -days 30 >/dev/null 2>&1
+    cat "$other.crt" "$PKI/ca.crt" > "$E/server/two-cas.crt"
+    sed -i "s#^ca .*#ca $E/server/two-cas.crt#" "$SERVER_CONF"
+    out=$(mgr status)
+    has 'Diagnostics list the CA that is not this tool'"'"'s' 'OldCA, another CA' "$out"
+    has 'and this tool'"'"'s, by its ID' "this tool's CA, ID " "$out"
+    lacks 'a CA file of two certificates passes' 'cannot be used with this tool' "$out"
+    sed -i "s#^ca .*#ca $other.crt#" "$SERVER_CONF"
+    out=$(mgr status)
+    has 'a CA file without this tool'"'"'s CA is a problem' "does not hold this tool's CA" "$out"
+    sed -i "s#^ca .*#ca $PKI/ca.crt#" "$SERVER_CONF"
+
+    menu '1\ndave\n0\n' >/dev/null
+    id=$("$E/lib/darban-core" ca id --file "$PKI/ca.crt")
+    has "a new client's record names the CA that issued it" "ca_id=$id" "$(cat "$E/varlib/clients/dave")"
+    has 'and its name' 'name=dave' "$(cat "$E/varlib/clients/dave")"
+    sed -i "s/^ca_id=.*/ca_id=$(printf 'f%.0s' $(seq 1 64))/" "$E/varlib/clients/dave"
+    out=$(revoke_menu dave)
+    has 'a client another CA issued is not revoked by this one' 'was issued by another CA' "$out"
+    state=$(awk -F '\t' '$6 ~ /\/CN=dave$/ {s = $1} END {print s}' "$PKI/index.txt")
+    [[ $state == V ]]; rc_is 'and it stays valid' 0 "$?"
+}
+
 test_a_record_that_cannot_be_read_is_left_as_it_was() {
     # H6 (#110): a record of when a client was seen, or of a file kept on the server, that cannot be read stops what
     # wanted it, and is left as it was: nothing empty or new is written in its place. Diagnostics name it. A client
@@ -6496,18 +6525,21 @@ test_connection_serials_in_the_form_openvpn_gives_them() {
 test_a_forged_event_reaches_no_further_than_its_client() {
     # P07, as the owner accepted it: a line another program of OpenVPN's user writes can end that client's link and
     # change its record; nothing else. A name that is not one goes nowhere.
-    local a b
+    local a b bob_record
     events_here
     menu '1\nbob\n0\n' >/dev/null
     start_links_stub
     a=$(new_link alice)
     b=$(new_link bob)
+    # A new client's record says which CA issued it; the event must leave it as it is.
+    bob_record=$(cat "$E/varlib/clients/bob")
     raw_event forged connect alice 999999999
     printf 'darban-event 1 connect ../../outside %s 5 %s 198.51.100.7 - - - - -\n' "$(this_boot)" "${EPOCHREALTIME//[!0-9]/}" > "$E/events/new/path"
     mgr events >/dev/null
     [[ $(link_code "$a") == 410 ]]; rc_is "the forged line ends that client's link" 0 "$?"
     [[ $(link_code "$b") == 200 ]]; rc_is "and no other client's" 0 "$?"
-    ok_if 'it changes only that record' test ! -e "$E/varlib/clients/bob"
+    [[ $(cat "$E/varlib/clients/bob") == "$bob_record" ]]; rc_is 'it changes only that record' 0 "$?"
+    has "a new client's record names the CA that issued it" "ca_id=$("$E/lib/darban-core" ca id --file "$PKI/ca.crt")" "$bob_record"
     ok_if 'a name that is a path is set aside' test -n "$(grep -l 'not an event line' "$E"/events/bad/*.why)"
     ok_if 'and writes nothing outside the record folder' test ! -e "$E/outside"
     stop_links_stub
