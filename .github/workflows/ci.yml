@@ -380,7 +380,7 @@ jobs:
   scale:
     name: Scale (Ubuntu ${{ matrix.ubuntu }}, ${{ matrix.clients }} clients)
     needs: lint
-    if: inputs.scale || (needs.lint.outputs.slow == 'true' && (github.event_name == 'schedule' || contains(github.event.pull_request.labels.*.name, 'scale')))
+    if: inputs.scale || github.event_name == 'schedule' || github.ref_type == 'tag' || (needs.lint.outputs.slow == 'true' && contains(github.event.pull_request.labels.*.name, 'scale'))
     strategy:
       fail-fast: false
       matrix:
@@ -569,6 +569,8 @@ jobs:
           VM_ONLY: ${{ inputs.vm_only && 'true' || 'false' }}
           SCALE_ONLY: ${{ inputs.scale && 'true' || 'false' }}
           DRAFT: ${{ github.event.pull_request.draft && 'true' || 'false' }}
+          EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
           TREE: ${{ needs.lint.outputs.tree }}
         run: |
           echo "Lint: $LINT, Test: $TEST, Acceptance: $ACCEPTANCE, terminal, public address and rc.10: $SHORT, restore: $RESTORE, scale: $SCALE, tunnels: $TUNNELS, arm64: $ARM, reboot: $REBOOT, code changed: $CODE, reboot and arm64 only: $VM_ONLY, scale only: $SCALE_ONLY, tunnels only: $TUNNELS_ONLY"
@@ -601,6 +603,13 @@ jobs:
           test "$TUNNELS" = success || test "$TUNNELS" = skipped
           test "$ARM" = success || test "$ARM" = skipped
           test "$REBOOT" = success || test "$REBOOT" = skipped
+          # A weekly run and a tag are the full qualification: a skipped job there is a gap, not a pass.
+          if [ "$EVENT" = schedule ] || [ "$REF_TYPE" = tag ]; then
+            test "$SCALE" = success
+            test "$TUNNELS" = success
+            test "$ARM" = success
+            test "$REBOOT" = success
+          fi
           if [ "$CODE" = true ]; then
             test "$TEST" = success
             test "$ACCEPTANCE" = success

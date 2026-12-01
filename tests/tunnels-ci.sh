@@ -212,6 +212,8 @@ for (( i = 1; i <= COUNT; i++ )); do
     s=0
     r=0
     if [[ $line =~ ^([0-9]+)\ packets\ transmitted,\ ([0-9]+)\ (packets\ )?received ]]; then s=${BASH_REMATCH[1]}; r=${BASH_REMATCH[2]}; fi
+    # A tunnel that sent fewer pings than asked, or whose summary is missing, is a failed tunnel, not a quiet one.
+    if (( s < PINGS )); then bad+="tunnel $i sent $s of $PINGS pings; "; fi
     sent=$(( sent + s ))
     received=$(( received + r ))
     bytes=''

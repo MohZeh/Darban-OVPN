@@ -17,7 +17,9 @@ tested() {
         git fetch -q --no-tags "${REMOTE:-origin}" "refs/pull/$pr/head" 2>/dev/null || continue
         [[ $(git rev-parse FETCH_HEAD) == "$head" ]] || continue
         [[ $(git rev-parse "$head^{tree}") == "$tree" ]] || continue
-        runs=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$head&event=pull_request&status=success&per_page=1" --jq '.total_count') || continue
+        # Only the check named "CI result" counts. A draft run, or a manual run for one part, also succeeds,
+        # but it skipped the slow tests, so it must not stand in for the full run.
+        runs=$(gh api "repos/$REPO/commits/$head/check-runs?check_name=CI%20result&filter=latest&per_page=100" --jq '[.check_runs[] | select(.name == "CI result" and .conclusion == "success")] | length') || continue
         [[ $runs =~ ^[0-9]+$ ]] && (( runs > 0 )) || continue
         printf 'Pull request #%s already tested these exact files, at %s, and passed.\n' "$pr" "$head" >&2
         return 0
