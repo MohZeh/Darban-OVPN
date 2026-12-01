@@ -7832,6 +7832,8 @@ test_a_restore_that_cannot_put_a_client_record_back_is_undone() {
     local fp out before
     backed_up_server
     fp=$(ca_fp)
+    # Only carol's record in the backup: the clients made above have records of their own, which name their CA.
+    rm -f "$E"/varlib/clients/*
     mkdir -p "$E/varlib/clients"; printf 'first_seen=5\n' > "$E/varlib/clients/carol"
     mgr backup-auto test >/dev/null
     (cd "$E" && opened_backup "$E/backup.tar")
