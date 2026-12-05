@@ -91,7 +91,16 @@ and an agent's plans are those G23 gives them.
 file kept on the server, whose record names the profile it was made for. It filters by state, and comes in pages.
 
 A caller that acts before the store records it, as one that issues a certificate before `profiles.add`, asks
-`Allowed` first, and the verb checks again under the lock.
+`Allowed` first, and the verb checks again under the lock. `ProfileName` (`darban-core users profile-name`) also says
+the name the new profile would get, or why it would be refused, so a name that cannot be used issues nothing.
+
+## The menu
+
+Menu 2, **Users and profiles**, lists the users, 20 to a page, and searches them as `users.list` does. A user opens
+with its limits and its profiles, and offers: add a profile (a certificate issued as menu 1 issues one, whose client
+is named for the user and the profile, then shared as a new client is), rename the user, rename a profile, revoke a
+profile (as menu 4 revokes a client), and remove one (revoked first when it is still active). `c` shows the table of
+the certificates, as `darban list` does.
 
 ## The migration
 

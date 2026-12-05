@@ -46,6 +46,9 @@ func TestTheCommands(t *testing.T) {
 		{[]string{"get", "--id", user}, "user\t" + user + "\tactive\t-\t-\t1073741824\t30d\t30\tat\t1700000000\t6\tAli\n" +
 			"profile\t" + id + "\tactive\t" + caID + "\tگوشی\n"},
 		{[]string{"list", "--search", "ali", "--per-page", "10"}, "user\t" + user + "\tactive\t1\t-\tAli\npage\t1\t1\t1\n"},
+		// Asked before a certificate is issued: P1 is free again since the profile was renamed.
+		{[]string{"profile-name", "--id", user}, "name\tP1\n"},
+		{[]string{"profile-name", "--id", user, "--name", " Tablet "}, "name\tTablet\n"},
 	} {
 		if rc, out, errText := call(f, c.args...); !ok || rc != 0 || out != c.want {
 			t.Errorf("%v: %d %q %q", c.args, rc, out, errText)
@@ -73,6 +76,9 @@ func TestTheCommands(t *testing.T) {
 		{[]string{"create", "--name", "x\nup /bin/sh", "--profile", cn(t), "--ledger", f.ledger}, 4, "REFUSED: invalid"},
 		{[]string{"profile-add", "--id", user, "--profile", id, "--ledger", f.ledger}, 4, "REFUSED: in_use"},
 		{[]string{"get", "--id", "ffffffffffffffffffffffffffffffff"}, 4, "REFUSED: not_found"},
+		{[]string{"profile-name", "--id", user, "--name", "گوشی"}, 4, "REFUSED: invalid"},
+		{[]string{"profile-name", "--id", user, "--name", "x\r\nscript-security 2"}, 4, "REFUSED: invalid"},
+		{[]string{"profile-name", "--id", "ffffffffffffffffffffffffffffffff"}, 4, "REFUSED: not_found"},
 		{[]string{"set-start", "--id", user, "--start", "tomorrow"}, 4, "REFUSED: invalid"},
 		{[]string{"profile-add", "--id", user, "--profile", "dave", "--ledger", f.ledger}, 3, "ERROR: damaged"},
 		{[]string{"get"}, 2, "darban-core users COMMAND"},

@@ -81,7 +81,7 @@ Each screen keeps its place in the module of what it changes, beside its actions
 `lib/darban/screens`. An action takes what its screen asked, so it checks it again and says the same words when a
 value is not valid; from the menu that never happens, since the screen checked it first.
 
-`darban-core index --view table` lays out the client table of `darban list` and menu 2 in one call, with the check
+`darban-core index --view table` lays out the client table of `darban list` and of `c` in menu 2 in one call, with the check
 of the CA key that `darban list` needs: whether `private/ca.key` is the key of `ca.crt`. It answers only when it can
 tell for sure; for an encrypted key, or one of a kind it does not read, openssl tells, with the words it always had.
 The rows come with their sort fields, and Bash sorts them in its locale, as before. `tests/run-tests.sh` compares the

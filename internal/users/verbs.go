@@ -346,9 +346,6 @@ func (s *Store) addProfile(ix index, u *User, in NewProfile, now int64) error {
 	if in.CAID != "" && !caIDText.MatchString(in.CAID) {
 		return fmt.Errorf("%w: not the ID of a CA", identity.ErrInvalid)
 	}
-	if len(u.Profiles) >= MaxProfiles {
-		return fmt.Errorf("%w: a user has at most %d profiles", identity.ErrInvalid, MaxProfiles)
-	}
 	if u.profile(in.ID) != nil {
 		return fmt.Errorf("%w: the profile %s is the user's already", ErrInUse, in.ID)
 	}
@@ -359,19 +356,49 @@ func (s *Store) addProfile(ix index, u *User, in NewProfile, now int64) error {
 	if holder != nil && holder.ID != u.ID {
 		return fmt.Errorf("%w: another user holds the profile %s", ErrInUse, in.ID)
 	}
-	name := in.Name
-	if name == "" {
-		name = nextName(u)
-	} else if name, err = cleanName(name); err != nil {
+	name, err := u.newProfileName(in.Name)
+	if err != nil {
 		return err
-	}
-	if u.profileNamed(name) != nil {
-		return fmt.Errorf("%w: another profile of the user has the name", identity.ErrInvalid)
 	}
 	u.Profiles = append(u.Profiles, Profile{ID: in.ID, Name: name, Engine: Engine, CAID: in.CAID, Status: ProfileActive,
 		Created: now})
 	ix[in.ID] = u.ID
 	return nil
+}
+
+// newProfileName is the name one more profile of u gets: name, or the next of P1, P2... for "". It fails when u has
+// as many profiles as a user can, or when the name cannot be used.
+func (u *User) newProfileName(name string) (string, error) {
+	if len(u.Profiles) >= MaxProfiles {
+		return "", fmt.Errorf("%w: a user has at most %d profiles", identity.ErrInvalid, MaxProfiles)
+	}
+	if name == "" {
+		return nextName(u), nil
+	}
+	name, err := cleanName(name)
+	if err != nil {
+		return "", err
+	}
+	if u.profileNamed(name) != nil {
+		return "", fmt.Errorf("%w: another profile of the user has the name", identity.ErrInvalid)
+	}
+	return name, nil
+}
+
+// ProfileName is the name AddProfile would give one more profile of the user now, name or the next of P1, P2..., or
+// why it would refuse it, without writing anything. A caller that issues the certificate first asks this before, so a
+// name that cannot be used issues nothing; AddProfile checks again under the lock.
+func (s *Store) ProfileName(req identity.Request, user, name string) (string, error) {
+	var out string
+	err := s.read(req, "profiles.add", func(d identity.Decision) error {
+		u, err := s.user(d, user)
+		if err != nil {
+			return err
+		}
+		out, err = u.newProfileName(name)
+		return err
+	})
+	return out, err
 }
 
 // nextName is P1, P2...: the first a profile of u does not have.

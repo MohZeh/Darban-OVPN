@@ -33,6 +33,9 @@ this server. DIR is the users' folder, FILE the identity directory. "-" stands f
   set-duration --id USER --days N            0 is no limit
   set-start --id USER --start first|created|EPOCH
   set-reset --id USER --reset never|30d
+  profile-name --id USER [--name NAME]
+           prints "name NAME": the name profile-add would give one more profile now, NAME or the next of P1, P2...,
+           or refuses as it would; asked before the certificate is issued
   profile-add --id USER --profile CN --ledger DIR [--name NAME]
   profile-rename [--id USER] --profile CN --name NAME
   profile-revoke [--id USER] --profile CN    after the engine revoked its certificate
@@ -93,6 +96,7 @@ var commands = map[string][2][]string{
 	"set-duration":   {{"id", "days"}, nil},
 	"set-start":      {{"id", "start"}, nil},
 	"set-reset":      {{"id", "reset"}, nil},
+	"profile-name":   {{"id"}, {"name"}},
 	"profile-add":    {{"id", "profile", "ledger"}, {"name"}},
 	"profile-rename": {{"profile", "name"}, {"id"}},
 	"profile-revoke": {{"profile"}, {"id"}},
@@ -244,6 +248,12 @@ func run(args []string, stdout io.Writer) error {
 		err = changedUser(store.SetStart(root, o("id"), start, at))
 	case "set-reset":
 		err = changedUser(store.SetReset(root, o("id"), o("reset")))
+	case "profile-name":
+		var name string
+		if name, err = store.ProfileName(root, o("id"), o("name")); err != nil {
+			return err
+		}
+		w.Write("name", name)
 	case "profile-add":
 		p, err := newProfile(o("ledger"), o("profile"), o("name"))
 		if err != nil {
