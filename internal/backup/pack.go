@@ -14,15 +14,19 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/MohZeh/Darban-OVPN/internal/identity"
 )
 
 // PackOptions are the folders a backup is made of, and where it goes.
 type PackOptions struct {
 	Out, Inner                  string
 	PKI, Server, Config, Ledger string
-	Host, Version               string
-	ServerIDFile, Backups       string
-	now                         func() time.Time
+	// Identity is the identity directory's file; none when empty.
+	Identity              string
+	Host, Version         string
+	ServerIDFile, Backups string
+	now                   func() time.Time
 }
 
 type source struct {
@@ -106,6 +110,9 @@ func collect(o PackOptions) ([]source, error) {
 	}
 	for _, n := range list(o.Ledger) {
 		try("clients/"+n, filepath.Join(o.Ledger, n))
+	}
+	if o.Identity != "" {
+		try("darban/identity", o.Identity)
 	}
 	if err != nil {
 		return nil, err
@@ -239,6 +246,9 @@ func writeBackup(o PackOptions) (*Inner, []byte, error) {
 		Schema: Schema, Tool: "darban-ovpn", Version: o.Version, Created: now.UTC().Format("2006-01-02T15:04:05Z"),
 		Host: o.Host, CAFingerprint: fingerprint, Clients: Clients{Valid: valid, Revoked: revoked},
 		Content: contentHash(members), Members: members, Sequence: sequence, ServerID: id, Stores: &Stores{},
+	}
+	if _, ok := members["darban/identity"]; ok {
+		inner.Stores.Identity = identity.FormatVersion
 	}
 	data, err := encode(&inner, false)
 	if err != nil {

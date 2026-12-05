@@ -1,0 +1,314 @@
+package identity
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"sort"
+)
+
+// View is a person as the verbs show them: never a password hash, a TOTP secret or a sign-in code.
+type View struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Role        Role   `json:"role"`
+	Disabled    bool   `json:"disabled"`
+	Origin      string `json:"origin"`
+	Version     uint64 `json:"version"`
+	Created     int64  `json:"created"`
+	HasPassword bool   `json:"has_password"`
+	TOTP        bool   `json:"totp"`
+	Telegram    int64  `json:"telegram,omitempty"`
+}
+
+func (p *Person) view() View {
+	return View{ID: p.ID, Name: p.Name, Role: p.Role, Disabled: p.Disabled, Origin: p.Origin, Version: p.Version,
+		Created: p.Created, HasPassword: p.Password != nil, TOTP: p.TOTP != nil && p.TOTP.Active, Telegram: p.Telegram}
+}
+
+// Me is the answer of whoami: the person (none for Sales), the role, and the verbs they may use on this channel, so
+// the panel and the bot build their menus from the core's table.
+type Me struct {
+	Person *View    `json:"person,omitempty"`
+	Role   Role     `json:"role"`
+	Verbs  []string `json:"verbs"`
+}
+
+// Whoami is the verb whoami.
+func (s *Store) Whoami(req Request) (Me, error) {
+	var me Me
+	err := s.read(req, "whoami", func(_ *directory, d Decision) error {
+		me.Role, me.Verbs = d.Role, allowed(d.Role, req.Channel)
+		if d.Person != nil {
+			v := d.Person.view()
+			me.Person = &v
+		}
+		return nil
+	})
+	return me, err
+}
+
+// List is the verb persons.list: every person, in the order of their names, then of their IDs.
+func (s *Store) List(req Request) ([]View, error) {
+	var out []View
+	err := s.read(req, "persons.list", func(dir *directory, _ Decision) error {
+		for i := range dir.Persons {
+			out = append(out, dir.Persons[i].view())
+		}
+		sort.Slice(out, func(i, j int) bool {
+			if out[i].Name != out[j].Name {
+				return out[i].Name < out[j].Name
+			}
+			return out[i].ID < out[j].ID
+		})
+		return nil
+	})
+	return out, err
+}
+
+// Get is the verb persons.get.
+func (s *Store) Get(req Request, id string) (View, error) {
+	var out View
+	err := s.read(req, "persons.get", func(dir *directory, _ Decision) error {
+		p := dir.find(id)
+		if p == nil {
+			return ErrNotFound
+		}
+		out = p.view()
+		return nil
+	})
+	return out, err
+}
+
+// NewPerson is what persons.add is given. A person added from the panel has no password: their first sign-in is by
+// the one-time code SetupLink asks for (H7).
+type NewPerson struct {
+	Name      string
+	Role      Role
+	Telegram  int64
+	SetupLink bool
+}
+
+// SetupCode is a first sign-in code, shown once: only its hash is kept. Expires is in seconds since the epoch.
+type SetupCode struct {
+	Code    string `json:"code"`
+	Expires int64  `json:"expires"`
+}
+
+// Add is the verb persons.add. It returns the person, and the first sign-in code when one was asked for.
+func (s *Store) Add(req Request, in NewPerson) (View, *SetupCode, error) {
+	var out View
+	var code *SetupCode
+	err := s.write(req, "persons.add", func(dir *directory, _ Decision) error {
+		if !IsPersonRole(in.Role) {
+			return fmt.Errorf("%w: %q is not a role of a person", ErrInvalid, in.Role)
+		}
+		p, err := s.newPerson(dir, in.Name, in.Role, in.Telegram)
+		if err != nil {
+			return err
+		}
+		if in.SetupLink {
+			if code, err = s.setup(p); err != nil {
+				return err
+			}
+		}
+		dir.Persons = append(dir.Persons, *p)
+		out = p.view()
+		return nil
+	})
+	return out, code, err
+}
+
+func (s *Store) newPerson(dir *directory, name string, role Role, telegram int64) (*Person, error) {
+	name, err := cleanName(name)
+	if err != nil {
+		return nil, err
+	}
+	if telegram < 0 {
+		return nil, fmt.Errorf("%w: a Telegram ID is a positive number", ErrInvalid)
+	}
+	if telegram != 0 {
+		for _, other := range dir.Persons {
+			if other.Telegram == telegram {
+				return nil, ErrTelegramUsed
+			}
+		}
+	}
+	if s.Origin == nil {
+		return nil, fmt.Errorf("%w: no server ID to record as the origin", ErrInvalid)
+	}
+	origin, err := s.Origin()
+	if err != nil {
+		return nil, err
+	}
+	id, err := dir.newID()
+	if err != nil {
+		return nil, err
+	}
+	return &Person{ID: id, Name: name, Role: role, Origin: origin, Version: 1, Created: s.now().Unix(),
+		Telegram: telegram}, nil
+}
+
+// setup gives p a new first sign-in code, which replaces any earlier one, and returns it.
+func (s *Store) setup(p *Person) (*SetupCode, error) {
+	code, err := randomHex(20)
+	if err != nil {
+		return nil, err
+	}
+	p.Setup = &Setup{Hash: SetupHash(code), Expires: s.now().Add(SetupLife).Unix()}
+	return &SetupCode{Code: code, Expires: p.Setup.Expires}, nil
+}
+
+// SetupHash is how a first sign-in code is kept. G19b compares a code with it, and then removes it.
+func SetupHash(code string) string {
+	sum := sha256.Sum256([]byte(code))
+	return hex.EncodeToString(sum[:])
+}
+
+// SetRole is the verb persons.set_role. Only an owner changes a role, only here, and never their own; the last owner
+// is never demoted.
+func (s *Store) SetRole(req Request, id string, role Role) (View, error) {
+	var out View
+	err := s.write(req, "persons.set_role", func(dir *directory, d Decision) error {
+		p := dir.find(id)
+		switch {
+		case p == nil:
+			return ErrNotFound
+		case d.Person == nil || d.Person.ID == p.ID:
+			return ErrSelfRole
+		case !IsPersonRole(role):
+			return fmt.Errorf("%w: %q is not a role of a person", ErrInvalid, role)
+		case p.Role == role:
+			out = p.view()
+			return nil
+		case p.Role == Owner && !p.Disabled && dir.owners() == 1:
+			return ErrLastOwner
+		}
+		p.Role = role
+		changed(p)
+		out = p.view()
+		return nil
+	})
+	if err == nil {
+		err = s.revoke(id)
+	}
+	return out, err
+}
+
+// Disable is the verb persons.disable: the person stays, and can no longer act. The last owner is never disabled.
+func (s *Store) Disable(req Request, id string) (View, error) {
+	var out View
+	err := s.write(req, "persons.disable", func(dir *directory, _ Decision) error {
+		p := dir.find(id)
+		switch {
+		case p == nil:
+			return ErrNotFound
+		case p.Disabled:
+			out = p.view()
+			return nil
+		case p.Role == Owner && dir.owners() == 1:
+			return ErrLastOwner
+		}
+		p.Disabled = true
+		changed(p)
+		out = p.view()
+		return nil
+	})
+	if err == nil {
+		err = s.revoke(id)
+	}
+	return out, err
+}
+
+// Remove is the verb persons.remove. The last owner is never removed.
+func (s *Store) Remove(req Request, id string) error {
+	err := s.write(req, "persons.remove", func(dir *directory, _ Decision) error {
+		for i, p := range dir.Persons {
+			if p.ID != id {
+				continue
+			}
+			if p.Role == Owner && !p.Disabled && dir.owners() == 1 {
+				return ErrLastOwner
+			}
+			dir.Persons = append(dir.Persons[:i], dir.Persons[i+1:]...)
+			return nil
+		}
+		return ErrNotFound
+	})
+	if err == nil {
+		err = s.revoke(id)
+	}
+	return err
+}
+
+// AddOwner is root's darban persons add-owner: an owner with the password root typed, or, with setupLink, with a
+// first sign-in code instead, which it returns. There is never a default password.
+func (s *Store) AddOwner(req Request, name, password string, setupLink bool) (View, *SetupCode, error) {
+	var out View
+	var code *SetupCode
+	if setupLink == (password != "") {
+		return out, nil, fmt.Errorf("%w: either a password or a first sign-in code", ErrInvalid)
+	}
+	var hash *Password
+	if password != "" {
+		var err error
+		if hash, err = HashPassword(password); err != nil {
+			return out, nil, err
+		}
+	}
+	err := s.write(req, "persons.add_owner", func(dir *directory, _ Decision) error {
+		p, err := s.newPerson(dir, name, Owner, 0)
+		if err != nil {
+			return err
+		}
+		p.Password = hash
+		if setupLink {
+			if code, err = s.setup(p); err != nil {
+				return err
+			}
+		}
+		dir.Persons = append(dir.Persons, *p)
+		out = p.view()
+		return nil
+	})
+	return out, code, err
+}
+
+// ResetPassword is root's darban persons reset-password: a new password, typed by root, and any first sign-in code
+// gone. The person's sessions end.
+func (s *Store) ResetPassword(req Request, id, password string) error {
+	hash, err := HashPassword(password)
+	if err != nil {
+		return err
+	}
+	err = s.write(req, "persons.reset_password", func(dir *directory, _ Decision) error {
+		p := dir.find(id)
+		if p == nil {
+			return ErrNotFound
+		}
+		p.Password, p.Setup = hash, nil
+		changed(p)
+		return nil
+	})
+	if err == nil {
+		err = s.revoke(id)
+	}
+	return err
+}
+
+// Reset2FA is root's darban persons reset-2fa: the person's TOTP is gone, and their sessions end.
+func (s *Store) Reset2FA(req Request, id string) error {
+	err := s.write(req, "persons.reset_2fa", func(dir *directory, _ Decision) error {
+		p := dir.find(id)
+		if p == nil {
+			return ErrNotFound
+		}
+		p.TOTP = nil
+		changed(p)
+		return nil
+	})
+	if err == nil {
+		err = s.revoke(id)
+	}
+	return err
+}

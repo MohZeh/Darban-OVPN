@@ -1,0 +1,335 @@
+// Package identity is the identity directory of a server: the persons who may use the web panel and the Telegram bot,
+// each with one role, and the one layer every permission check goes through. The panel and the bot never decide who
+// may do what; the core does, here, before any handler runs (H3).
+//
+// The directory is one file, root's only (0600, /var/lib/darban/identity.json), read and written only by this
+// package, on the ledger layer of internal/ledger (H6): a file that is there but cannot be read stops the action and
+// is left as it was, and every write goes to a temporary file beside it, synced, renamed over it, and the folder
+// synced. A directory that is not there is an empty one: no person and no default account (H7).
+//
+// docs/design/identity-directory.md has the rules, and how directories of several servers would merge.
+package identity
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/MohZeh/Darban-OVPN/internal/ledger"
+	"github.com/MohZeh/Darban-OVPN/internal/strictjson"
+)
+
+// FormatVersion is the version of the directory's file. A backup records it (backup.Stores.Identity).
+const FormatVersion = 1
+
+// MaxSize is the largest directory this reads: about 8,000 persons.
+const MaxSize = 4 << 20
+
+// SetupLife is how long a first sign-in code lasts.
+const SetupLife = 30 * time.Minute
+
+// Role is what a person may do. Sales is not a person's role: it is the service identity of the bot's payments.
+type Role string
+
+const (
+	Owner    Role = "owner"
+	Operator Role = "operator"
+	Viewer   Role = "viewer"
+	Agent    Role = "agent"
+	Buyer    Role = "buyer"
+	Sales    Role = "sales"
+)
+
+// Roles are the roles a person can have, from the most to the least.
+var Roles = []Role{Owner, Operator, Viewer, Agent, Buyer}
+
+// IsPersonRole reports whether r is a role a person can have.
+func IsPersonRole(r Role) bool {
+	for _, role := range Roles {
+		if r == role {
+			return true
+		}
+	}
+	return false
+}
+
+// Person is one person of the directory. ID is random and global; nothing is ever merged or found by name.
+type Person struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Role Role   `json:"role"`
+	// Disabled keeps the person, who can no longer act.
+	Disabled bool `json:"disabled,omitempty"`
+	// Origin is the ID of the server where the person was added, and Version grows by one at each change of them: what
+	// a main server would need to merge the directories of several servers.
+	Origin   string    `json:"origin"`
+	Version  uint64    `json:"version"`
+	Created  int64     `json:"created"`
+	Password *Password `json:"password,omitempty"`
+	TOTP     *TOTP     `json:"totp,omitempty"`
+	// Telegram is the numeric Telegram ID, never a username; one person at most has it.
+	Telegram int64  `json:"telegram,omitempty"`
+	Setup    *Setup `json:"setup,omitempty"`
+}
+
+// TOTP is the slot of a person's second factor. G19b enrols it; Active is set after the first correct code.
+type TOTP struct {
+	Secret   string `json:"secret"`
+	Active   bool   `json:"active"`
+	LastStep int64  `json:"last_step,omitempty"`
+}
+
+// Setup is a one-time first sign-in code: only its SHA-256 is kept. G19b takes it once and removes it.
+type Setup struct {
+	Hash    string `json:"hash"`
+	Expires int64  `json:"expires"`
+}
+
+// directory is the file.
+type directory struct {
+	Version int      `json:"version"`
+	Persons []Person `json:"persons"`
+}
+
+var (
+	personID  = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	hexSHA256 = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	base32Key = regexp.MustCompile(`^[A-Z2-7]{16,128}$`)
+)
+
+// ValidID reports whether id has the shape of a person's ID.
+func ValidID(id string) bool { return personID.MatchString(id) }
+
+// Validate is called by strictjson on the directory it decoded, so what was checked is what is used.
+func (d *directory) Validate() error {
+	if d.Version != FormatVersion {
+		return fmt.Errorf("the directory has version %d, which this version does not know", d.Version)
+	}
+	if d.Persons == nil {
+		return errors.New("the directory has no list of persons")
+	}
+	ids, telegram := map[string]bool{}, map[int64]bool{}
+	for i := range d.Persons {
+		p := &d.Persons[i]
+		if err := p.valid(); err != nil {
+			return fmt.Errorf("person %d: %w", i+1, err)
+		}
+		if ids[p.ID] {
+			return fmt.Errorf("person %d: the ID %s appears twice", i+1, p.ID)
+		}
+		ids[p.ID] = true
+		if p.Telegram != 0 {
+			if telegram[p.Telegram] {
+				return fmt.Errorf("person %d: another person has the same Telegram ID", i+1)
+			}
+			telegram[p.Telegram] = true
+		}
+	}
+	return nil
+}
+
+func (p *Person) valid() error {
+	switch {
+	case !ValidID(p.ID):
+		return errors.New("the ID is not 32 hexadecimal digits")
+	case !IsPersonRole(p.Role):
+		return fmt.Errorf("%q is not a role of a person", p.Role)
+	case !ValidName(p.Name):
+		return errors.New("the name is not valid")
+	case !personID.MatchString(p.Origin):
+		return errors.New("the origin is not a server ID")
+	case p.Version < 1 || p.Created < 1:
+		return errors.New("no version or no time of creation")
+	case p.Telegram < 0:
+		return errors.New("the Telegram ID is negative")
+	case p.TOTP != nil && !base32Key.MatchString(p.TOTP.Secret):
+		return errors.New("the TOTP secret is not base32")
+	case p.Setup != nil && (!hexSHA256.MatchString(p.Setup.Hash) || p.Setup.Expires < 1):
+		return errors.New("the first sign-in code is not valid")
+	}
+	if p.Password != nil {
+		return p.Password.valid()
+	}
+	return nil
+}
+
+// ValidName reports whether name can name a person: as a client's name, 1 to 64 characters of any script.
+func ValidName(name string) bool { return ledger.NameText.MatchString(name) }
+
+// Parse reads a directory's file, strictly (H2), and checks every person in it. Backup checks a member with it.
+func Parse(data []byte) error {
+	var d directory
+	return strictjson.Decode(data, &d)
+}
+
+// load reads the directory at path. Not there, it is empty. There but not readable or not valid, it is an error that
+// wraps ledger.ErrDamaged, and nothing may be written.
+func load(path string) (*directory, error) {
+	data, exists, err := ledger.ReadFile(path, MaxSize)
+	if err != nil {
+		return nil, err
+	}
+	if !exists {
+		return &directory{Version: FormatVersion, Persons: []Person{}}, nil
+	}
+	var d directory
+	if err := strictjson.Decode(data, &d); err != nil {
+		return nil, ledger.Damaged(path, "%v", err)
+	}
+	return &d, nil
+}
+
+// save writes the directory the one safe way, after checking it as load would.
+func save(path string, d *directory) error {
+	if err := d.Validate(); err != nil {
+		return fmt.Errorf("the directory would not be valid: %w", err)
+	}
+	data, err := json.MarshalIndent(d, "", " ")
+	if err != nil {
+		return err
+	}
+	if len(data) >= MaxSize {
+		return errors.New("the directory would be too large")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	return ledger.Write(path, append(data, '\n'))
+}
+
+func (d *directory) find(id string) *Person {
+	for i := range d.Persons {
+		if d.Persons[i].ID == id {
+			return &d.Persons[i]
+		}
+	}
+	return nil
+}
+
+// owners is the number of owners who are not disabled.
+func (d *directory) owners() int {
+	n := 0
+	for _, p := range d.Persons {
+		if p.Role == Owner && !p.Disabled {
+			n++
+		}
+	}
+	return n
+}
+
+// newID is a random 128-bit ID that no person of d has.
+func (d *directory) newID() (string, error) {
+	for range 8 {
+		id, err := randomHex(16)
+		if err != nil {
+			return "", err
+		}
+		if d.find(id) == nil {
+			return id, nil
+		}
+	}
+	return "", errors.New("no free ID could be made")
+}
+
+func randomHex(n int) (string, error) {
+	raw := make([]byte, n)
+	if _, err := rand.Read(raw); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(raw), nil
+}
+
+// Sessions ends the panel sessions of a person. G19b fills it; until then nothing holds a session, and it does
+// nothing. It is called after a person is disabled or removed, changes role, or has a password or TOTP reset.
+type Sessions interface {
+	Revoke(person string) error
+}
+
+type noSessions struct{}
+
+func (noSessions) Revoke(string) error { return nil }
+
+// Store is the identity directory at Path, and the only way to it.
+type Store struct {
+	Path string
+	// Origin gives this server's ID, recorded in each person added here.
+	Origin   func() (string, error)
+	Sessions Sessions
+	Now      func() time.Time
+}
+
+func (s *Store) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
+
+func (s *Store) revoke(id string) error {
+	sessions := s.Sessions
+	if sessions == nil {
+		sessions = noSessions{}
+	}
+	if err := sessions.Revoke(id); err != nil {
+		return fmt.Errorf("the change is saved, but the sessions of the person could not be ended: %w", err)
+	}
+	return nil
+}
+
+// read runs fn on the directory after the check of verb for req. It writes nothing.
+func (s *Store) read(req Request, verb string, fn func(*directory, Decision) error) error {
+	d, err := load(s.Path)
+	if err != nil {
+		return err
+	}
+	decision, err := check(d, req, verb)
+	if err != nil {
+		return err
+	}
+	return fn(d, decision)
+}
+
+// write is read, under the directory's lock, then the directory saved when fn changed it and returned no error. The
+// check runs on the directory as it is under the lock, so nothing decided before can be stale.
+func (s *Store) write(req Request, verb string, fn func(*directory, Decision) error) error {
+	if err := os.MkdirAll(filepath.Dir(s.Path), 0o700); err != nil {
+		return err
+	}
+	unlock, err := lock(s.Path + ".lock")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	d, err := load(s.Path)
+	if err != nil {
+		return err
+	}
+	decision, err := check(d, req, verb)
+	if err != nil {
+		return err
+	}
+	if err := fn(d, decision); err != nil {
+		return err
+	}
+	return save(s.Path, d)
+}
+
+// changed marks p as changed: its version grows by one.
+func changed(p *Person) { p.Version++ }
+
+// cleanName is a name as it is kept: without spaces around it.
+func cleanName(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if !utf8.ValidString(name) || !ValidName(name) {
+		return "", fmt.Errorf("%w: a name is 1 to 64 characters, none a control character", ErrInvalid)
+	}
+	return name, nil
+}

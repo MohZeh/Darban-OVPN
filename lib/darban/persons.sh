@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# darban persons: root's own commands on the identity directory, over SSH. The directory and its rules are the
+# core's (darban-core persons, internal/identity); this asks root, and hands a password to the core on standard input,
+# never on a command line.
+
+persons_usage() {
+    cat <<'EOF'
+Usage: darban persons COMMAND
+  list                      the persons of the web panel, with their IDs and roles
+  add-owner                 add an owner, with a password you type
+  add-owner --setup-link    add an owner, with a one-time code for the first sign-in instead of a password
+  reset-password ID         give a person a new password; their sessions end
+  reset-2fa ID              remove a person's two-step sign-in (TOTP); their sessions end
+EOF
+}
+persons_core() {
+    # persons_core <command> [options]: darban-core persons on the identity directory, its records on standard
+    # output. What it refuses is said as it says it, and the call fails.
+    local out rc=0
+    out=$("$DARBAN_CORE" persons "$@" --file "$IDENTITY_FILE" 2>&1) || rc=$?
+    case $rc in
+        0) printf '%s\n' "$out" ;;
+        3) fail "The identity directory $IDENTITY_FILE cannot be read, so nothing was changed. Look at it by hand, or restore it from a backup. ${out#ERROR: }" ;;
+        4)
+            out=${out#REFUSED: }
+            case $out in
+                not_found*) fail 'No person has this ID. sudo darban persons list shows them.' ;;
+                weak_password:*) fail "This password is refused: ${out#weak_password: }. Nothing was changed." ;;
+                invalid:*) fail "${out#invalid: }. Nothing was changed." ;;
+                *) fail "$out" ;;
+            esac ;;
+        *) fail "${out#ERROR: }" ;;
+    esac
+    return "$rc"
+}
+persons_read_password() {
+    # persons_read_password <variable>: a password typed twice, never shown.
+    local first second
+    printf 'Password (at least 10 characters, not shown): ' >&2
+    IFS= read -rs first || first=''
+    printf '\nThe same password again: ' >&2
+    IFS= read -rs second || second=''
+    printf '\n' >&2
+    if [[ $first != "$second" ]]; then fail 'The two passwords differ. Nothing was changed.'; return 1; fi
+    printf -v "$1" '%s' "$first"
+}
+persons_id_ok() {
+    if [[ ${1:-} =~ ^[0-9a-f]{32}$ ]]; then return 0; fi
+    fail 'Give the ID of the person, as sudo darban persons list shows it.'
+    return 1
+}
+persons_command() {
+    # persons_command <command> [options]: darban persons.
+    local sub=${1:-} out name password id code expires role state telegram
+    if (( $# )); then shift; fi
+    case $sub:$# in
+        list:0)
+            out=$(persons_core list) || return 1
+            if [[ -z $out ]]; then
+                say 'No person yet. Add the first owner: sudo darban persons add-owner'
+                return 0
+            fi
+            printf '%-32s  %-8s  %-8s  %-12s  %s\n' ID ROLE STATE TELEGRAM NAME
+            while IFS=$'\t' read -r _ id role state telegram name; do
+                printf '%-32s  %-8s  %-8s  %-12s  %s\n' "$id" "$role" "$state" "$telegram" "$name"
+            done <<<"$out" ;;
+        add-owner:0|add-owner:1)
+            if (( $# )) && [[ $1 != --setup-link ]]; then persons_usage >&2; return 1; fi
+            printf 'Name of the owner, shown in the web panel: ' >&2
+            IFS= read -r name || name=''
+            if (( $# )); then
+                out=$(persons_core add-owner --server-id "$SERVER_ID_FILE" --name "$name" --setup-link) || return 1
+                id=$(awk -F '\t' '$1 == "person" {print $2}' <<<"$out")
+                code=$(awk -F '\t' '$1 == "setup" {print $2}' <<<"$out")
+                expires=$(awk -F '\t' '$1 == "setup" {print $3}' <<<"$out")
+                ok "Owner \"$name\" added, with the ID $id, and no password yet."
+                say "One-time code for the first sign-in: $code"
+                say "In the web panel, open /setup#$code and set the password there. The code works once, until $(date -d "@$expires" '+%Y-%m-%d %H:%M %Z')."
+                info 'The code is shown only now: the server keeps its SHA-256, not the code.'
+            else
+                persons_read_password password || return 1
+                out=$(printf '%s\n' "$password" | persons_core add-owner --server-id "$SERVER_ID_FILE" --name "$name" --password-stdin) || return 1
+                id=$(awk -F '\t' '$1 == "person" {print $2}' <<<"$out")
+                ok "Owner \"$name\" added, with the ID $id. They sign in to the web panel with this password."
+            fi ;;
+        reset-password:1)
+            id=$1
+            persons_id_ok "$id" || return 1
+            persons_read_password password || return 1
+            printf '%s\n' "$password" | persons_core reset-password --id "$id" --password-stdin >/dev/null || return 1
+            ok "The password of $id is changed, and their sessions ended." ;;
+        reset-2fa:1)
+            id=$1
+            persons_id_ok "$id" || return 1
+            persons_core reset-2fa --id "$id" >/dev/null || return 1
+            ok "Two-step sign-in (TOTP) of $id is removed, and their sessions ended. They can set it up again in the web panel." ;;
+        *)
+            persons_usage >&2
+            return 1 ;;
+    esac
+}

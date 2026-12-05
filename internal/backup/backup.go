@@ -13,16 +13,19 @@ import (
 	"io"
 	"regexp"
 	"strconv"
+
+	"github.com/MohZeh/Darban-OVPN/internal/identity"
 )
 
 // Usage is the part of darban-core's usage about backups.
 const Usage = `
 darban-core backup COMMAND [options]: the archives of the CA (lib/darban/backup.sh, lib/darban/restore.sh).
   pack --out TAR --inner JSON --pki DIR --server DIR --config DIR --ledger DIR --host NAME --version V
-       --server-id FILE --backups DIR
+       --server-id FILE --backups DIR [--identity FILE]
            writes the archive of the closed list and its inner manifest; prints content=<hash> and the facts the
            outer manifest needs. --server-id is this server's ID, made once when it is not there; --backups is the
-           folder of the backups, whose manifests give the next sequence number.
+           folder of the backups, whose manifests give the next sequence number; --identity is the identity
+           directory, in the backup when it is there.
   outer --inner JSON --archive FILE --encryption recipient|passphrase
            prints the manifest kept beside an encrypted archive
   check --archive TAR --stage DIR
@@ -70,6 +73,8 @@ func maxSize(k kind) int64 {
 		return MaxIndex
 	case kindCRL:
 		return MaxCRL
+	case kindIdentity:
+		return identity.MaxSize
 	}
 	return MaxFile
 }
@@ -124,6 +129,7 @@ const (
 	kindSettings      // /etc/darban/config: KEY=value lines, never sourced
 	kindDomain        // /etc/darban/domain: the server's address
 	kindRecord        // a record of when a client was seen: key=value lines
+	kindIdentity      // the identity directory: JSON, read as internal/identity reads it
 )
 
 type entry struct {
@@ -131,8 +137,8 @@ type entry struct {
 	kind    kind
 }
 
-// closed is the list of what an archive may hold. Anything else refuses the whole archive. G19a (the identity
-// directory) and G23 (the credit ledger) add their files here, with the version they write into Stores.
+// closed is the list of what an archive may hold. Anything else refuses the whole archive. A store adds its file here,
+// with the version it writes into Stores: the identity directory (G19a) has; the credit ledger (G23) will.
 var closed = func() []entry {
 	list := []struct {
 		pattern string
@@ -156,6 +162,7 @@ var closed = func() []entry {
 		{`server/server\.conf`, kindText},
 		{`darban/config`, kindSettings},
 		{`darban/domain`, kindDomain},
+		{`darban/identity`, kindIdentity},
 		{`clients/` + name, kindRecord},
 	}
 	out := make([]entry, len(list))
@@ -232,6 +239,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	switch command {
 	case "pack":
 		str("out", "inner", "pki", "server", "config", "ledger", "host", "version", "server-id", "backups")
+		opt["identity"] = flags.String("identity", "", "")
 	case "outer":
 		str("inner", "archive", "encryption")
 	case "check":
@@ -250,7 +258,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return errUsage
 	}
 	for n, v := range opt {
-		if *v == "" && n != "made" {
+		if *v == "" && n != "made" && n != "identity" {
 			return errUsage
 		}
 	}
@@ -259,7 +267,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	case "pack":
 		return Pack(PackOptions{Out: o("out"), Inner: o("inner"), PKI: o("pki"), Server: o("server"),
 			Config: o("config"), Ledger: o("ledger"), Host: o("host"), Version: o("version"),
-			ServerIDFile: o("server-id"), Backups: o("backups")}, stdout)
+			ServerIDFile: o("server-id"), Backups: o("backups"), Identity: o("identity")}, stdout)
 	case "outer":
 		if o("encryption") != "recipient" && o("encryption") != "passphrase" {
 			return errUsage

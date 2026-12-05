@@ -89,6 +89,18 @@ func format(fields []field) ([]byte, error) {
 // read reads the record at path. A record that is not there gives no fields and no error, so the caller may make a
 // new one. One that is there but cannot be read, for whatever reason, gives an error, and the caller must stop.
 func read(path string) (fields []field, exists bool, err error) {
+	data, exists, err := ReadFile(path, MaxFile)
+	if !exists || err != nil {
+		return nil, exists, err
+	}
+	fields, err = parse(path, data)
+	return fields, true, err
+}
+
+// ReadFile is the read of every store built on this layer, whatever its format. A file that is not there gives no
+// bytes and no error, so the caller may make a new one. One that is there but is not a regular file, is larger than
+// most, or cannot be read gives an error wrapping ErrDamaged, and the caller must stop without writing.
+func ReadFile(path string, most int64) (data []byte, exists bool, err error) {
 	info, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, false, nil
@@ -99,16 +111,24 @@ func read(path string) (fields []field, exists bool, err error) {
 	if !info.Mode().IsRegular() {
 		return nil, true, damaged(path, "not a regular file")
 	}
-	if info.Size() > MaxFile {
-		return nil, true, damaged(path, "larger than %d bytes", MaxFile)
+	if info.Size() > most {
+		return nil, true, damaged(path, "larger than %d bytes", most)
 	}
-	data, err := os.ReadFile(path)
+	data, err = os.ReadFile(path)
 	if err != nil {
 		return nil, true, damaged(path, "%v", err)
 	}
-	fields, err = parse(path, data)
-	return fields, true, err
+	if int64(len(data)) > most {
+		return nil, true, damaged(path, "larger than %d bytes", most)
+	}
+	return data, true, nil
 }
+
+// Damaged is the error of a file of a store at path that cannot be read as one: it wraps ErrDamaged.
+func Damaged(path, why string, args ...any) error { return damaged(path, why, args...) }
+
+// Write is the write of every store built on this layer: see write.
+func Write(path string, data []byte) error { return write(path, data) }
 
 // write puts data at path the one safe way (H6): a temporary file beside it, written and synced, renamed over it,
 // and the folder synced, so after a crash the path holds either the old record or the new one, whole.
