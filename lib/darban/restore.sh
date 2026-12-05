@@ -189,6 +189,30 @@ restore_kept_path() {
     # restore_kept_path <config|domain|identity>: where that file of the backup's darban folder lives on this server.
     case $1 in identity) printf '%s' "$IDENTITY_FILE" ;; *) printf '%s' "$CONFIG_DIR/$1" ;; esac
 }
+restore_identity_locked() {
+    # restore_identity_locked <command...>: runs it holding the identity directory's lock, the one darban-core persons
+    # takes around each write (internal/identity), so a write running meanwhile never puts back the directory a
+    # restore replaced, nor a restore drops one half done.
+    local fd rc=0
+    install -d -m 700 "${IDENTITY_FILE%/*}" || return 1
+    exec {fd}>>"$IDENTITY_FILE.lock" || return 1
+    chmod 600 "$IDENTITY_FILE.lock" 2>/dev/null || true
+    if ! flock "$fd"; then exec {fd}>&-; return 1; fi
+    "$@" || rc=$?
+    exec {fd}>&-
+    return "$rc"
+}
+restore_put_file() {
+    # restore_put_file <file of the stage> <path>: the file in place, whole, by a rename.
+    install -D -m 600 "$1" "${2%/*}/.${2##*/}.restore" && mv -f -- "${2%/*}/.${2##*/}.restore" "$2"
+}
+restore_put_back() {
+    # restore_put_back <config|domain|identity> <path>: the file as it was before the restore, as its journal says.
+    case $(journal_value "saved_$1") in
+        copy) if [[ -e $2.pre-restore ]]; then mv -f -- "$2.pre-restore" "$2" 2>/dev/null || true; fi ;;
+        absent) rm -f -- "$2" 2>/dev/null || true ;;
+    esac
+}
 restore_commit() {
     # From both swaps to OpenVPN running with them, under the CA lock. Each step can run again; none of them runs once
     # the restore is committed. What it changes besides the two folders is in the journal, so a rollback undoes it.
@@ -209,7 +233,11 @@ restore_commit() {
                 journal_write "saved_$file=absent" || return 1
             fi
         fi
-        install -D -m 600 "$stage/files/darban/$file" "${live%/*}/.${live##*/}.restore" && mv -f -- "${live%/*}/.${live##*/}.restore" "$live" || return 1
+        if [[ $file == identity ]]; then
+            restore_identity_locked restore_put_file "$stage/files/darban/$file" "$live" || return 1
+        else
+            restore_put_file "$stage/files/darban/$file" "$live" || return 1
+        fi
     done
     # When each client was seen: a record this server has stays; one only the backup has comes back (C.16.8).
     for file in "$stage"/files/clients/*; do
@@ -420,13 +448,14 @@ act_restore_rollback() {
     done
     for file in config domain identity; do
         live=$(restore_kept_path "$file")
+        if [[ $file == identity ]]; then
+            restore_identity_locked restore_put_back "$file" "$live" || true
+        else
+            restore_put_back "$file" "$live"
+        fi
         case $(journal_value "saved_$file") in
-            copy)
-                if [[ -e $live.pre-restore ]]; then mv -f -- "$live.pre-restore" "$live" 2>/dev/null || true; fi
-                if [[ -e $live.pre-restore || ! -e $live ]]; then failed+="${failed:+, }$live"; fi ;;
-            absent)
-                rm -f -- "$live" 2>/dev/null || true
-                if [[ -e $live ]]; then failed+="${failed:+, }$live"; fi ;;
+            copy) if [[ -e $live.pre-restore || ! -e $live ]]; then failed+="${failed:+, }$live"; fi ;;
+            absent) if [[ -e $live ]]; then failed+="${failed:+, }$live"; fi ;;
         esac
     done
     for name in $(journal_value added_ledger); do
