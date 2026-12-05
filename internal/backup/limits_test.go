@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/MohZeh/Darban-OVPN/internal/identity"
 )
 
 // rawTar is an archive of regular members, as they are given: no manifest is made, so only what readArchive checks
@@ -82,6 +84,7 @@ func TestCheckLimitsAtTheEdge(t *testing.T) {
 		{"pki/issued/alice.crt", MaxFile},
 		{"clients/alice", MaxFile},
 		{"server/server.conf", MaxFile},
+		{"darban/identity", identity.MaxSize},
 	}
 	for _, c := range sizes {
 		t.Run(c.name, func(t *testing.T) {

@@ -17,6 +17,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/MohZeh/Darban-OVPN/internal/identity"
 )
 
 const serverConf = Mark + `
@@ -72,6 +74,10 @@ func certPEM(t *testing.T, template, parent *x509.Certificate, key *ecdsa.Privat
 }
 
 // fakeServer is the folders of a server of this tool: a CA, a client, the server files, settings and a record.
+// identityFile is an identity directory with one owner.
+const identityFile = `{"version": 1, "persons": [{"id": "0123456789abcdef0123456789abcdef", "name": "Owner", ` +
+	`"role": "owner", "origin": "fedcba9876543210fedcba9876543210", "version": 1, "created": 1800000000}]}` + "\n"
+
 func fakeServer(t *testing.T) PackOptions {
 	t.Helper()
 	root := t.TempDir()
@@ -90,7 +96,8 @@ func fakeServer(t *testing.T) PackOptions {
 	aliceCert, aliceKey := issue("alice", 0x1001)
 	o := PackOptions{PKI: filepath.Join(root, "pki"), Server: filepath.Join(root, "server"),
 		Config: filepath.Join(root, "cfg"), Ledger: filepath.Join(root, "clients"), Host: "vpn1", Version: "1.1.0",
-		ServerIDFile: filepath.Join(root, "varlib", "server-id"), Backups: filepath.Join(root, "backups")}
+		ServerIDFile: filepath.Join(root, "varlib", "server-id"), Backups: filepath.Join(root, "backups"),
+		Identity: filepath.Join(root, "varlib", "identity.json")}
 	write(t, filepath.Join(o.PKI, "ca.crt"), ca)
 	write(t, filepath.Join(o.PKI, "private", "ca.key"), keyPEM(t, caKey))
 	write(t, filepath.Join(o.PKI, "index.txt"), "V\t300101000000Z\t\t1000\tunknown\t/CN=server_abc\n"+
@@ -113,6 +120,7 @@ func fakeServer(t *testing.T) PackOptions {
 	write(t, filepath.Join(o.Config, "backup.conf"), "BACKUP_RECIPIENT=age1x\n")
 	write(t, filepath.Join(o.Ledger, "alice"), "first_seen=1\nlast_seen=2\n")
 	write(t, filepath.Join(o.Ledger, ".alice.tmp"), "half\n")
+	write(t, o.Identity, identityFile)
 	if err := os.MkdirAll(o.Backups, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +231,7 @@ func TestPackThenCheck(t *testing.T) {
 		}
 	}
 	for _, want := range []string{"manifest.json", "pki/ca.crt", "pki/private/ca.key", "pki/issued/alice.crt",
-		"server/server.conf", "darban/config", "darban/domain", "clients/alice"} {
+		"server/server.conf", "darban/config", "darban/domain", "darban/identity", "clients/alice"} {
 		if !names[want] {
 			t.Errorf("the archive lacks %s", want)
 		}
@@ -257,7 +265,7 @@ func TestPackThenCheck(t *testing.T) {
 	}
 	sum, _ := sha256File(archive)
 	if m.ArchiveSHA256 != sum || m.Encryption != "recipient" || m.Sequence != 1 || len(m.ServerID) != 32 ||
-		m.Stores == nil || m.Clients.Valid != 2 || len(m.Paths) == 0 {
+		m.Stores == nil || m.Stores.Identity != 1 || m.Clients.Valid != 2 || len(m.Paths) == 0 {
 		t.Errorf("outer manifest: %+v", m)
 	}
 	if strings.Contains(buf.String(), `"members"`) {
@@ -358,7 +366,7 @@ func TestCheckRefusesManifests(t *testing.T) {
 		"key twice":     {func(s string) string { return strings.Replace(s, `"host": "vpn1"`, `"host": "vpn1", "host": "x"`, 1) }, "twice"},
 		"schema":        {func(s string) string { return strings.Replace(s, `"schema": 1`, `"schema": 2`, 1) }, "schema this version does not know"},
 		"not JSON":      {func(string) string { return "{" }, "manifest.json is not valid"},
-		"identity":      {func(s string) string { return strings.Replace(s, `"identity": 0`, `"identity": 1`, 1) }, "identity directory of version 1"},
+		"identity":      {func(s string) string { return strings.Replace(s, `"identity": 1`, `"identity": 2`, 1) }, "identity directory of version 2"},
 		"credit":        {func(s string) string { return strings.Replace(s, `"credit": 0`, `"credit": 3`, 1) }, "credit ledger of version 3"},
 		"bad server ID": {func(s string) string { return strings.Replace(s, `"server_id": "`, `"server_id": "x`, 1) }, "server ID"},
 	}
@@ -370,7 +378,11 @@ func TestCheckRefusesManifests(t *testing.T) {
 			}
 		})
 	}
-	// A manifest of v1.0 has no server_id, sequence or stores: it is restored.
+	// A manifest of v1.0 has no server_id, sequence or stores, and its backup no store: it is restored.
+	if err := os.Remove(o.Identity); err != nil {
+		t.Fatal(err)
+	}
+	good, _, _ = packed(t, o)
 	_, _, err := check(t, edit(func(s string) string {
 		var m map[string]any
 		json.Unmarshal([]byte(s), &m)
@@ -382,6 +394,62 @@ func TestCheckRefusesManifests(t *testing.T) {
 	}))
 	if err != nil {
 		t.Fatalf("a manifest of v1.0: %v", err)
+	}
+}
+
+// G19a: the identity directory is a member of the closed list, recorded in the manifest's stores, and comes out of
+// a check as it went in; one that is not valid, or that the manifest does not name, refuses the archive.
+func TestTheIdentityDirectoryRoundTrips(t *testing.T) {
+	o := fakeServer(t)
+	good, _, _ := packed(t, o)
+	_, stage, err := check(t, good)
+	if err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(stage, "darban", "identity"))
+	if err != nil || string(got) != identityFile {
+		t.Fatalf("the identity directory in the stage: %q, %v", got, err)
+	}
+	if err := identity.Parse(got); err != nil {
+		t.Errorf("it does not read as a directory: %v", err)
+	}
+	without := changed(t, good, false, func(ms []tarMember) []tarMember {
+		var out []tarMember
+		for _, m := range ms {
+			if m.hdr.Name != "darban/identity" {
+				out = append(out, m)
+			}
+		}
+		return out
+	})
+	if _, _, err := check(t, without); err == nil || !strings.Contains(err.Error(), "do not agree on the identity directory") {
+		t.Errorf("a manifest naming a directory the archive lacks: %v", err)
+	}
+	damaged := changed(t, good, false, func(ms []tarMember) []tarMember {
+		for i := range ms {
+			if ms[i].hdr.Name == "darban/identity" {
+				ms[i].data = []byte(strings.Replace(identityFile, `"role": "owner"`, `"role": "root"`, 1))
+			}
+		}
+		return ms
+	})
+	if _, _, err := check(t, damaged); err == nil || !strings.Contains(err.Error(), "darban/identity is not valid data") {
+		t.Errorf("a directory that is not valid: %v", err)
+	}
+	// A server without a directory makes a backup without one, which says so.
+	if err := os.Remove(o.Identity); err != nil {
+		t.Fatal(err)
+	}
+	archive, inner, _ := packed(t, o)
+	if _, _, err := check(t, archive); err != nil {
+		t.Fatalf("a backup without a directory: %v", err)
+	}
+	var m Inner
+	if err := readManifest(inner, &m); err != nil || m.Stores == nil || m.Stores.Identity != 0 {
+		t.Errorf("its manifest: %+v, %v", m.Stores, err)
+	}
+	if _, ok := m.Members["darban/identity"]; ok {
+		t.Error("it holds a directory")
 	}
 }
 

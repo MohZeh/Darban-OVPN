@@ -10,6 +10,7 @@ import (
 	"os"
 	"regexp"
 
+	"github.com/MohZeh/Darban-OVPN/internal/identity"
 	"github.com/MohZeh/Darban-OVPN/internal/strictjson"
 )
 
@@ -26,11 +27,11 @@ type Member struct {
 }
 
 // Stores are the versions of the stores a backup holds besides the CA, the server files and the settings. 0, or no
-// key, is a store the backup does not hold; this version knows no other value, and refuses a backup with one, since
-// it would not restore what that backup holds.
+// key, is a store the backup does not hold; a version this one does not know refuses the backup, since it would not
+// restore what that backup holds.
 //
-//   - identity: the identity directory. G19a adds its file to the closed list and writes its version here.
-//   - credit: the credit ledger. G23 does the same for it.
+//   - identity: the identity directory, darban/identity, of identity.FormatVersion.
+//   - credit: the credit ledger. G23 adds its file to the closed list and writes its version here.
 type Stores struct {
 	Credit   int `json:"credit"`
 	Identity int `json:"identity"`
@@ -109,7 +110,7 @@ func (s *Stores) check() error {
 	if s == nil {
 		return nil
 	}
-	if s.Identity != 0 {
+	if s.Identity != 0 && s.Identity != identity.FormatVersion {
 		return refuse("the backup holds an identity directory of version %d, which this version cannot restore", s.Identity)
 	}
 	if s.Credit != 0 {

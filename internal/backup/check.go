@@ -16,6 +16,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/MohZeh/Darban-OVPN/internal/identity"
 	"github.com/MohZeh/Darban-OVPN/internal/strictjson"
 )
 
@@ -129,6 +130,12 @@ func inspect(archive string) (*inspected, error) {
 		if err := checkData(m.kind, m.data); err != nil {
 			return nil, refuse("%s is not valid data: %s", name, err)
 		}
+	}
+	// A store the manifest names is in the archive, and one in the archive is named, so a restore never takes one
+	// for another or loses one.
+	holds := inner.Stores != nil && inner.Stores.Identity != 0
+	if holds != (byName["darban/identity"] != nil) {
+		return nil, refuse("manifest.json and the members do not agree on the identity directory")
 	}
 	fingerprint, err := caFingerprint(byName["pki/ca.crt"].data)
 	if err != nil {
@@ -358,6 +365,8 @@ func checkData(k kind, data []byte) error {
 				return fmt.Errorf("line %d is not a record", i+1)
 			}
 		}
+	case kindIdentity:
+		return identity.Parse(data)
 	}
 	return nil
 }

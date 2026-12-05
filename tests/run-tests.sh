@@ -7001,6 +7001,57 @@ test_backups_record_the_server_and_their_order() {
     [[ $(cat "$E/varlib/server-id") == damaged ]]; rc_is 'and it is left as it was' 0 "$?"
 }
 
+test_persons_from_ssh_and_in_the_backup() {
+    # G19a: root's own commands on the identity directory. An owner gets a password typed twice, or a one-time code
+    # for the first sign-in instead; there is never a default one (H7). The core refuses a weak password. A damaged
+    # directory stops every command and is left as it was (H6). The directory is in the backup, and a restore puts
+    # it back, keeping the one it replaced.
+    local out id code fp before
+    template_server
+    backup_key_set
+    has 'without a person, the list says how to add the first owner' 'sudo darban persons add-owner' "$(mgr persons list)"
+    ok_if 'and there is no directory' test ! -e "$E/varlib/identity.json"
+    out=$(printf 'Ali\nviolet staple 4 river\nviolet staple 4 river\n' | bash "$E/manager.sh" persons add-owner 2>&1); rc_is 'root adds an owner with a password' 0 "$?"
+    has 'it says so, with the ID' 'Owner "Ali" added, with the ID' "$out"
+    id=$(sed -n 's/.*with the ID \([0-9a-f]\{32\}\)\..*/\1/p' <<<"$out")
+    has 'the directory is readable by root only' 'mode 600' "mode $(stat -c %a "$E/varlib/identity.json")"
+    lacks 'it never holds the password' 'violet staple' "$(cat "$E/varlib/identity.json")"
+    has 'the list shows the owner' "$id  owner     active" "$(mgr persons list)"
+    out=$(printf 'Bad\n1234567890\n1234567890\n' | bash "$E/manager.sh" persons add-owner 2>&1); rc_is 'a common password is refused' 1 "$?"
+    has 'by the core, which says why' 'too common' "$out"
+    out=$(printf 'Bad\nviolet staple 4 river\nviolet staple 4 rivers\n' | bash "$E/manager.sh" persons add-owner 2>&1); rc_is 'two passwords that differ are refused' 1 "$?"
+    has 'and it says so' 'The two passwords differ' "$out"
+    out=$(printf 'Sara\n' | bash "$E/manager.sh" persons add-owner --setup-link 2>&1); rc_is 'root adds an owner with a one-time code' 0 "$?"
+    code=$(sed -n 's/^One-time code for the first sign-in: \([0-9a-f]\{40\}\)$/\1/p' <<<"$out")
+    [[ -n $code ]]; rc_is 'the code is shown' 0 "$?"
+    has 'with where it is used' "/setup#$code" "$out"
+    lacks 'the directory keeps its hash, never the code' "$code" "$(cat "$E/varlib/identity.json")"
+    out=$(mgr persons reset-2fa "$id"); rc_is 'root removes the TOTP of a person' 0 "$?"
+    has 'and says their sessions end' 'and their sessions ended' "$out"
+    out=$(printf 'amber kettle 7 meadow\namber kettle 7 meadow\n' | bash "$E/manager.sh" persons reset-password "$id" 2>&1); rc_is 'root gives a person a new password' 0 "$?"
+    has 'and says so' "The password of $id is changed" "$out"
+    out=$(mgr persons reset-2fa ffffffffffffffffffffffffffffffff); rc_is 'a person who is not there' 1 "$?"
+    has 'is said' 'No person has this ID' "$out"
+    out=$(mgr persons remove "$id"); rc_is 'no other command' 1 "$?"
+    has 'shows how it is used' 'Usage: darban persons' "$out"
+
+    menu '1\nbob\n0\n' >/dev/null
+    [[ $(manifest_value stores) == '{"credit": 0, "identity": 1}' ]]; rc_is 'the backup holds the identity directory' 0 "$?"
+    (cd "$E" && opened_backup "$E/backup.tar")
+    before=$(cat "$E/varlib/identity.json")
+    printf 'Reza\n' | bash "$E/manager.sh" persons add-owner --setup-link >/dev/null 2>&1
+    fp=$(ca_fp)
+    out=$(printf '2\n' | bash "$E/manager.sh" restore "$E/backup.tar" --ca-fingerprint "$fp" 2>&1); rc_is 'the restore succeeds' 0 "$?"
+    [[ $(cat "$E/varlib/identity.json") == "$before" ]]; rc_is 'and puts the identity directory of the backup back' 0 "$?"
+    ok_if 'the one it replaced is kept' test -s "$(find "$E/pki-backups" -path '*pre-restore-*/darban/identity' | head -n1)"
+
+    printf '{\n' >"$E/varlib/identity.json"
+    out=$(mgr persons list); rc_is 'a damaged directory stops the command' 1 "$?"
+    has 'and says so' 'cannot be read, so nothing was changed' "$out"
+    out=$(printf 'Neda\nviolet staple 4 river\nviolet staple 4 river\n' | bash "$E/manager.sh" persons add-owner 2>&1); rc_is 'and every other' 1 "$?"
+    [[ $(cat "$E/varlib/identity.json") == '{' ]]; rc_is 'it is left as it was' 0 "$?"
+}
+
 test_backups_are_pruned_by_sequence_when_the_clock_goes_back() {
     # F-M09: with the clock set back, the backup just made has the oldest time of all. The newest 14 by sequence
     # stay, with the one just made and the one "latest" names; the one of the lowest sequence goes.

@@ -60,6 +60,8 @@ source /usr/local/lib/darban/modules/network.sh
 source /usr/local/lib/darban/modules/settings.sh
 # shellcheck source=lib/darban/tool.sh
 source /usr/local/lib/darban/modules/tool.sh
+# shellcheck source=lib/darban/persons.sh
+source /usr/local/lib/darban/modules/persons.sh
 # shellcheck source=lib/darban/health.sh
 source /usr/local/lib/darban/modules/health.sh
 # shellcheck source=lib/darban/blocked.sh
@@ -106,6 +108,8 @@ Commands:
   remove-all remove this tool, OpenVPN, the CA and all profiles (only after server-setup)
   restore    restore the CA from an opened backup: restore <file.tar> --ca-fingerprint <SHA-256>
              (or --ca-from <profile.ovpn>); --resume or --rollback a restore that stopped; --acknowledge
+  persons    the persons of the web panel: persons list | add-owner [--setup-link] | reset-password ID
+             | reset-2fa ID
   version    print the version
   help       show this help
 
@@ -143,6 +147,12 @@ main() {
                 exit "$ACTION_RC" ;;
             # It takes the rest of the line as its own.
             restore) cmd=restore; shift; RESTORE_ARGS=("$@"); break ;;
+            # Root's own commands on the identity directory, which need nothing of the server or the menu.
+            persons)
+                darban_require_root || exit 1
+                shift
+                run_action persons_command "$@"
+                exit "$ACTION_RC" ;;
             # For systemd only: the jobs of connection events, which need nothing of the menu.
             events|sweep|events-setup)
                 darban_require_root || exit 1

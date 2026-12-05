@@ -185,24 +185,31 @@ restore_stage_trees() {
     : >"$spki/.restore-$id" && : >"$ssrv/.restore-$id" || return 1
     sync 2>/dev/null || true
 }
+restore_kept_path() {
+    # restore_kept_path <config|domain|identity>: where that file of the backup's darban folder lives on this server.
+    case $1 in identity) printf '%s' "$IDENTITY_FILE" ;; *) printf '%s' "$CONFIG_DIR/$1" ;; esac
+}
 restore_commit() {
     # From both swaps to OpenVPN running with them, under the CA lock. Each step can run again; none of them runs once
     # the restore is committed. What it changes besides the two folders is in the journal, so a rollback undoes it.
-    local stage file name added
+    local stage file name added live
     stage=$(journal_value stage)
     # Forward only: a resume from "starting" does not write an earlier state.
     if (( $(journal_state_rank "$(journal_value state)") < 3 )); then journal_write state=swapped || return 1; fi
     restore_point swapped
-    for file in config domain; do
+    # The settings, the address and the identity directory of the backup replace this server's; a backup without one
+    # leaves this server's as it is.
+    for file in config domain identity; do
         [[ -f $stage/files/darban/$file ]] || continue
+        live=$(restore_kept_path "$file")
         if [[ -z $(journal_value "saved_$file") ]]; then
-            if [[ -e $CONFIG_DIR/$file ]]; then
-                cp -a -- "$CONFIG_DIR/$file" "$CONFIG_DIR/$file.pre-restore" && journal_write "saved_$file=copy" || return 1
+            if [[ -e $live ]]; then
+                cp -a -- "$live" "$live.pre-restore" && journal_write "saved_$file=copy" || return 1
             else
                 journal_write "saved_$file=absent" || return 1
             fi
         fi
-        install -m 600 "$stage/files/darban/$file" "$CONFIG_DIR/.$file.restore" && mv -f -- "$CONFIG_DIR/.$file.restore" "$CONFIG_DIR/$file" || return 1
+        install -D -m 600 "$stage/files/darban/$file" "${live%/*}/.${live##*/}.restore" && mv -f -- "${live%/*}/.${live##*/}.restore" "$live" || return 1
     done
     # When each client was seen: a record this server has stays; one only the backup has comes back (C.16.8).
     for file in "$stage"/files/clients/*; do
@@ -310,10 +317,11 @@ restore_cleanup() {
         if [[ -e $dest/$tree ]]; then rm -rf -- "$live.pre-restore"; fi
         rm -f -- "$live/.restore-$id"
     done
-    for file in config domain; do
+    for file in config domain identity; do
         [[ $(journal_value "kept_$file") != yes ]] || continue
-        if [[ $(journal_value "saved_$file") == copy && -e $CONFIG_DIR/$file.pre-restore ]]; then
-            install -d -m 700 "$dest/darban" && mv -f -- "$CONFIG_DIR/$file.pre-restore" "$dest/darban/$file" || { RESTORE_WHY="the previous $file could not be kept"; return 1; }
+        live=$(restore_kept_path "$file")
+        if [[ $(journal_value "saved_$file") == copy && -e $live.pre-restore ]]; then
+            install -d -m 700 "$dest/darban" && mv -f -- "$live.pre-restore" "$dest/darban/$file" || { RESTORE_WHY="the previous $file could not be kept"; return 1; }
         fi
         journal_write "kept_$file=yes" || return 1
         restore_point "kept-$file"
@@ -410,14 +418,15 @@ act_restore_rollback() {
             critical_end; urgent "The restore could not be undone: look at $live, $live.pre-restore and $live.restore-$id. The journal stays."; return 1
         fi
     done
-    for file in config domain; do
+    for file in config domain identity; do
+        live=$(restore_kept_path "$file")
         case $(journal_value "saved_$file") in
             copy)
-                if [[ -e $CONFIG_DIR/$file.pre-restore ]]; then mv -f -- "$CONFIG_DIR/$file.pre-restore" "$CONFIG_DIR/$file" 2>/dev/null || true; fi
-                if [[ -e $CONFIG_DIR/$file.pre-restore || ! -e $CONFIG_DIR/$file ]]; then failed+="${failed:+, }$CONFIG_DIR/$file"; fi ;;
+                if [[ -e $live.pre-restore ]]; then mv -f -- "$live.pre-restore" "$live" 2>/dev/null || true; fi
+                if [[ -e $live.pre-restore || ! -e $live ]]; then failed+="${failed:+, }$live"; fi ;;
             absent)
-                rm -f -- "$CONFIG_DIR/$file" 2>/dev/null || true
-                if [[ -e $CONFIG_DIR/$file ]]; then failed+="${failed:+, }$CONFIG_DIR/$file"; fi ;;
+                rm -f -- "$live" 2>/dev/null || true
+                if [[ -e $live ]]; then failed+="${failed:+, }$live"; fi ;;
         esac
     done
     for name in $(journal_value added_ledger); do
