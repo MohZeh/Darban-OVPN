@@ -10,7 +10,7 @@ draw_main() {
     hr
     menu_group CLIENTS
     menu_item 1 'Create client'
-    menu_item 2 'List clients'
+    menu_item 2 'Users and profiles'
     menu_item 3 'Connected now'
     menu_item 4 'Revoke client (permanent)' danger
     menu_group SHARING
@@ -129,7 +129,7 @@ main_menu() {
         ask 'Choose [0-9]: ' || program_exit
         case $REPLY in
             1) menu_action 'Create client' scr_create_client ;;
-            2) menu_action 'Clients' scr_list_menu ;;
+            2) menu_action 'Users and profiles' scr_users ;;
             3) menu_action 'Connected now' scr_connected ;;
             4) menu_action 'Revoke client (permanent)' scr_revoke_client ;;
             5) menu_action 'Share a profile' scr_share_profile ;;

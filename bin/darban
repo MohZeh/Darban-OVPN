@@ -78,6 +78,8 @@ source /usr/local/lib/darban/modules/restore.sh
 source /usr/local/lib/darban/modules/screens/frame.sh
 # shellcheck source=lib/darban/screens/clients.sh
 source /usr/local/lib/darban/modules/screens/clients.sh
+# shellcheck source=lib/darban/screens/users.sh
+source /usr/local/lib/darban/modules/screens/users.sh
 # shellcheck source=lib/darban/screens/main.sh
 source /usr/local/lib/darban/modules/screens/main.sh
 # shellcheck source=lib/darban/screens/settings.sh

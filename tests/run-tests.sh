@@ -7029,6 +7029,52 @@ test_clients_become_users() {
     has 'and nothing changed' $'\tkian\n' "$(users_of get --id "$user")"$'\n'
 }
 
+test_users_and_profiles_in_the_menu() {
+    # G20: menu 2 lists the users. One opens with its profiles, and gets one more for a second device, a new name,
+    # and its profiles renamed, revoked and removed. The certificates are one key away, as menu 2 showed them before.
+    local out id user tablet
+    menu '1\nkian\n0\n' >/dev/null
+    id=$(cn_of kian)
+    user=$(users_of list --search "$id" | awk -F '\t' '$1 == "user" {print $2}')
+    out=$(menu '2\n\n0\n')
+    has 'the main menu offers the users' 'Users and profiles' "$out"
+    has 'menu 2 lists them' 'kian' "$out"
+    has 'and says what a profile is' 'Each of its profiles is one device' "$out"
+    has 'the certificates are one key away' 'LAST SEEN' "$(menu '2\nc\n\n0\n')"
+
+    out=$(menu '2\nkian\n1\n2\ntablet\n1\n\n\n0\n')
+    has 'a user opens with its profiles' 'P1' "$out"
+    has 'and the guide line' 'a second device with the same profile disconnects the first' "$out"
+    has 'a profile is added' 'Profile "tablet" of kian created and verified' "$out"
+    tablet=$(cn_of 'kian tablet')
+    [[ $tablet =~ ^[23456789abcdefghjkmnpqrstuvwxyz]{16}$ ]]; rc_is 'with a certificate of its own' 0 "$?"
+    rc_is 'which is valid' V "$(state_row "$tablet")"
+    has 'the user holds both' $'profile\t'"$tablet"$'\tactive\t' "$(users_of get --id "$user")"
+    has 'by their names' $'\ttablet\n' "$(users_of get --id "$user")"$'\n'
+    has 'a name another profile has is refused before anything is issued' 'another profile of the user has the name' \
+        "$(menu '2\nkian\n1\n2\nTABLET\n1\n\n\n0\n')"
+    [[ $(users_of get --id "$user" | grep -c '^profile') == 2 ]]; rc_is 'and adds nothing' 0 "$?"
+
+    menu '2\nkian\n1\n3\nکیان\n1\n\n\n0\n' >/dev/null
+    has 'the user is renamed, in any language' $'\tکیان\n' "$(users_of get --id "$user")"$'\n'
+    rc_is 'and its certificates stay valid' V "$(state_row "$id")"
+    menu '2\nکیان\n1\n4\ntablet\nphone\n1\n\n\n0\n' >/dev/null
+    has 'a profile is renamed' $'\tphone\n' "$(users_of get --id "$user")"$'\n'
+
+    out=$(menu '2\nکیان\n1\n5\nphone\n2\n1\n\n\n0\n')
+    has 'a profile is revoked' 'is revoked.' "$out"
+    rc_is 'its certificate with it' R "$(state_row "$tablet")"
+    has 'and stays listed, as revoked' $'profile\t'"$tablet"$'\trevoked' "$(users_of get --id "$user")"
+    rc_is 'the other profile is still valid' V "$(state_row "$id")"
+    menu '2\nکیان\n1\n6\nphone\n2\n1\n\n\n0\n' >/dev/null
+    lacks 'a removed profile is no longer listed' "$tablet" "$(users_of get --id "$user")"
+    out=$(menu '2\nکیان\n1\n6\nP1\n2\n1\n\n\n0\n')
+    has 'removing an active profile revokes it first' 'is revoked.' "$out"
+    rc_is 'its certificate too' R "$(state_row "$id")"
+    lacks 'and then it is no longer listed' $'\nprofile\t' $'\n'"$(users_of get --id "$user")"
+    has 'the user stays' $'\tکیان\n' "$(users_of get --id "$user")"$'\n'
+}
+
 test_persons_from_ssh_and_in_the_backup() {
     # G19a: root's own commands on the identity directory. An owner gets a password typed twice, or a one-time code
     # for the first sign-in instead; there is never a default one (H7). The core refuses a weak password. A damaged

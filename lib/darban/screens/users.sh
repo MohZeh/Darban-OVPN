@@ -1,0 +1,233 @@
+#!/usr/bin/env bash
+# The screens of the users and their profiles, menu 2: a user is a person, each of whose profiles is one device with a
+# certificate of its own. They read and change the users through darban-core users (internal/users), and issue and
+# revoke certificates as menus 1 and 4 do.
+# A part of bin/darban, which sources it after lib/darban/paths.sh and lib/darban/config.sh.
+
+scr_users() {
+    # Menu 2: the users, a page at a time. A number opens one; any other text searches by a name, part of one, a
+    # user's ID or a profile's; > and < turn the pages.
+    local search='' page=1 pages=1 total=0 data kind id state count owner name n
+    local -a ids=() find=()
+    users_ready || true
+    info 'A user is a person. Each of its profiles is one device, with a certificate of its own.'
+    while :; do
+        find=()
+        if [[ -n $search ]]; then find=(--search "$search"); fi
+        if ! data=$(users_core list --page "$page" --per-page 20 "${find[@]}" 2>&1); then
+            users_say_refusal "$data"
+            return 1
+        fi
+        ids=()
+        n=0
+        say
+        while IFS=$'\t' read -r kind id state count owner name; do
+            case $kind in
+                user)
+                    if (( n == 0 )); then printf '  %s     %-28s %-9s %s%s\n' "$C_BOLD" USER PROFILES STATE "$C_RESET" || true; fi
+                    n=$((n + 1))
+                    ids+=("$id")
+                    printf '  %s%3d%s  %-28s %-9s %s\n' "$C_KEY" "$n" "$C_RESET" "$(safe_text "$name")" "$count" "$state" || true ;;
+                page) pages=$state total=$count ;;
+                damaged) warn "The record of the user $id cannot be read. It is left as it was." ;;
+            esac
+        done <<<"$data"
+        if (( n == 0 )); then
+            if [[ -n $search ]]; then
+                warn "No user matches \"$(safe_text "$search")\"."
+                search='' page=1
+                continue
+            fi
+            info 'No users yet. Create a client with menu 1: it becomes a user with one profile.'
+            return 0
+        fi
+        say
+        if (( pages > 1 )); then info "Page $page of $pages, $total users. Type > for the next page, < for the one before."; fi
+        if [[ -n $search ]]; then info "Users matching \"$(safe_text "$search")\". Enter shows them all again."; fi
+        info 'Type c to see the certificates, and when each device was last seen.'
+        # Back to the menu at once: the list was read already.
+        if ! ask 'Number, or a name or ID to search (Enter = back): '; then no_pause; fi
+        if [[ -z $REPLY ]]; then
+            if [[ -z $search ]]; then no_pause; fi
+            search='' page=1
+        elif [[ $REPLY == [cC] ]]; then
+            clear_screen
+            section 'Clients'
+            scr_certificates || true
+            pause
+            clear_screen
+            section 'Users and profiles'
+        elif [[ $REPLY == '>' ]]; then
+            if (( page < pages )); then page=$((page + 1)); fi
+        elif [[ $REPLY == '<' ]]; then
+            if (( page > 1 )); then page=$((page - 1)); fi
+        elif [[ $REPLY =~ ^[0-9]+$ ]] && (( 10#$REPLY >= 1 && 10#$REPLY <= n )); then
+            scr_user "${ids[10#$REPLY - 1]}" || true
+            clear_screen
+            section 'Users and profiles'
+        else
+            search=$REPLY page=1
+        fi
+    done
+}
+users_limit_text() {
+    # users_limit_text <volume> <reset> <duration> <start> <started>: the limits of a user, as one line.
+    local volume=$1 reset=$2 duration=$3 start=$4 started=$5 text
+    if [[ $volume == 0 ]]; then text='no volume limit'; else text="$(human_bytes "$volume")"; fi
+    if [[ $volume != 0 && $reset == 30d ]]; then text+=' every 30 days'; fi
+    if [[ $duration == 0 ]]; then text+=" $S_SEP no time limit"; else text+=" $S_SEP $duration days"; fi
+    if [[ $started != - ]]; then
+        text+=" from $(date -u -d "@$started" +%Y-%m-%d 2>/dev/null || printf '%s' "$started")"
+    elif [[ $start == first && $duration != 0 ]]; then
+        text+=' from the first connection'
+    fi
+    printf '%s\n' "$text"
+}
+scr_user() {
+    # scr_user <ID>: one user, its profiles, and what can be done with them.
+    local user=$1 data kind id state owner plan volume reset duration start started version name uname='' limits rc
+    local -a profiles=() pnames=() pstates=()
+    while :; do
+        if ! data=$(users_core get --id "$user" 2>&1); then
+            users_say_refusal "$data"
+            return 1
+        fi
+        profiles=() pnames=() pstates=()
+        while IFS=$'\t' read -r kind id state owner plan volume reset duration start started version name; do
+            if [[ $kind == user ]]; then
+                uname=$name
+                limits=$(users_limit_text "$volume" "$reset" "$duration" "$start" "$started")
+            fi
+        done <<<"$data"
+        # A profile's line: profile ID STATUS CA_ID NAME.
+        while IFS=$'\t' read -r kind id state owner name; do
+            if [[ $kind == profile ]]; then profiles+=("$id") pstates+=("$state") pnames+=("$name"); fi
+        done <<<"$data"
+        clear_screen
+        section "User: $(safe_text "$uname")"
+        kv Limits "$limits"
+        kv ID "$user"
+        say
+        if (( ${#profiles[@]} == 0 )); then
+            info 'No profiles. Add one for each device.'
+        else
+            printf '  %s     %-20s %-9s %s%s\n' "$C_BOLD" PROFILE STATE 'CERTIFICATE (ID)' "$C_RESET" || true
+            for id in "${!profiles[@]}"; do
+                printf '  %s%3d%s  %-20s %-9s %s\n' "$C_KEY" $((id + 1)) "$C_RESET" "$(safe_text "${pnames[id]}")" "${pstates[id]}" "${profiles[id]}" || true
+            done
+        fi
+        say
+        info 'Each profile is one device: a second device with the same profile disconnects the first.'
+        say
+        choose_one "What do you want to do with $(safe_text "$uname")?" \
+            'Back to the users' \
+            'Add a profile (one more device)' \
+            'Rename the user' \
+            'Rename a profile' \
+            'Revoke a profile (permanent)' \
+            'Remove a profile (revoke it and hide it)' || return 0
+        say
+        rc=0
+        case $CHOSEN in
+            1) return 0 ;;
+            2) scr_profile_add "$user" "$uname" || rc=$? ;;
+            3) scr_user_rename "$user" "$uname" || rc=$? ;;
+            4) pick_profile 'Rename which profile?' any || continue
+               scr_profile_rename "$user" "$PICKED_PROFILE" || rc=$? ;;
+            5) pick_profile 'Revoke which profile?' active || continue
+               scr_revoke_client "$PICKED_PROFILE" || rc=$? ;;
+            6) pick_profile 'Remove which profile?' any || continue
+               scr_profile_remove "$user" "$PICKED_PROFILE" "$PICKED_STATE" || rc=$? ;;
+        esac
+        if (( rc == ACT_NOT_FOUND )); then pause; return 0; fi
+        pause
+    done
+}
+pick_profile() {
+    # pick_profile <question> <active|any>: one of the profiles scr_user listed, by its number or its name; sets
+    # PICKED_PROFILE to its ID and PICKED_STATE to its state. Returns 1 when there is none, or when cancelled.
+    local question=$1 which=$2 i
+    local -a offered=()
+    for i in "${!profiles[@]}"; do
+        if [[ $which == any || ${pstates[i]} == active ]]; then offered+=("$i"); fi
+    done
+    if (( ${#offered[@]} == 0 )); then
+        if [[ $which == active ]]; then info 'No active profile.'; else info 'No profiles.'; fi
+        pause
+        return 1
+    fi
+    say "$question"
+    while :; do
+        if ! ask 'Number or name of the profile (Enter = cancel): ' || [[ -z $REPLY ]]; then cancelled; pause; return 1; fi
+        for i in "${offered[@]}"; do
+            if [[ ${pnames[i],,} == "${REPLY,,}" || ${profiles[i]} == "$REPLY" ]] \
+                || { [[ $REPLY =~ ^[0-9]+$ ]] && (( 10#$REPLY == i + 1 )); }; then
+                PICKED_PROFILE=${profiles[i]} PICKED_STATE=${pstates[i]}
+                return 0
+            fi
+        done
+        if [[ $which == active ]]; then warn "\"$(safe_text "$REPLY")\" is not an active profile in the list above."; else warn "\"$(safe_text "$REPLY")\" is not in the list above."; fi
+    done
+}
+scr_profile_add() {
+    # scr_profile_add <user> <user's name>: a new certificate, the profile of one more device, then shared as a new
+    # client is. Its name is asked first and checked before anything is issued.
+    local user=$1 uname=$2 name data client keep rows valid in_use used reused=0
+    profile_preconditions || return 1
+    if ! ask 'Name of the new profile, such as tablet (Enter = the next of P1, P2...): '; then cancelled; return 0; fi
+    if ! data=$(users_core profile-name --id "$user" --name "$REPLY" 2>&1); then
+        users_say_refusal "$data"
+        return 1
+    fi
+    name=${data#name$'\t'}
+    # The client's name, as menus 4, 5 and 6 show it: the user's and the profile's, 64 characters at most.
+    keep=$((63 - ${#name}))
+    if (( keep > 0 )); then client="${uname:0:keep}" client="${client%"${client##*[![:space:]]}"} $name"; else client=$name; fi
+    rows=$(client_name_check "$client") || rows=''
+    read -r _ valid in_use used _ <<<"${rows%%$'\n'*}"
+    if [[ ${valid:-} != valid || ${in_use:-} == in-use ]]; then
+        warn "A client is already called \"$(safe_text "$client")\", or it cannot be a client's name. Choose another name for the profile."
+        return 1
+    fi
+    if [[ ${used:-} == used ]]; then reused=1; fi
+    act_client_create "$client" "$reused" "$user" "$name" || return
+    say
+    ok "Profile \"$(safe_text "$name")\" of $(safe_text "$uname") created and verified"
+    if (( ! UI_TTY )); then
+        download_panel "$OUT_DIR/$CREATED_ID.ovpn" "Profile \"$name\" created"
+        return 0
+    fi
+    say
+    SHARED=0
+    share_client "$CREATED_ID" || true
+    if (( SHARED )); then wait_for_connection "$CREATED_ID" || true; fi
+}
+scr_user_rename() {
+    # scr_user_rename <user> <name>: a new name, in any language; the certificates do not change.
+    local user=$1 uname=$2
+    info "The certificates of $(safe_text "$uname") do not change, and its devices stay connected."
+    if ! ask 'New name of the user (Enter = cancel): ' || [[ -z $REPLY ]]; then cancelled; return 0; fi
+    act_users_change rename --id "$user" --name "$REPLY" || return
+    ok "Renamed to \"$(safe_text "$REPLY")\"."
+}
+scr_profile_rename() {
+    # scr_profile_rename <user> <profile>: a new name for one of its profiles; its certificate does not change.
+    local user=$1 profile=$2
+    if ! ask 'New name of the profile (Enter = cancel): ' || [[ -z $REPLY ]]; then cancelled; return 0; fi
+    act_users_change profile-rename --id "$user" --profile "$profile" --name "$REPLY" || return
+    ok "The profile is now \"$(safe_text "$REPLY")\"."
+}
+scr_profile_remove() {
+    # scr_profile_remove <user> <profile> <state>: an active profile is revoked first, as menu 4 does; then it is
+    # hidden from every list. Its record stays, so no other user ever takes its certificate.
+    local user=$1 profile=$2 state=$3
+    if [[ $state == active ]]; then
+        info 'Removing a profile revokes its certificate first, then hides it from the lists.'
+        scr_revoke_client "$profile" || return
+        if [[ $(client_index_status "$profile") == V ]]; then return 0; fi
+    else
+        confirm_choice 'Hide this revoked profile from the lists?' 'No, keep it listed' 'Remove it from the lists' caution || { cancelled; return 0; }
+    fi
+    act_users_change profile-remove --id "$user" --profile "$profile" || return
+    ok 'The profile is removed from the lists.'
+}

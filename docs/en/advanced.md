@@ -102,7 +102,7 @@ management /run/openvpn-server/darban.sock unix
 
 ## Connection events
 
-With connection events, OpenVPN tells this tool when a client connects and when a session ends. A temporary link, or a file kept on the server, then ends within seconds of the first connection, and **List clients** shows when each client was last seen.
+With connection events, OpenVPN tells this tool when a client connects and when a session ends. A temporary link, or a file kept on the server, then ends within seconds of the first connection, and the table of certificates (`sudo darban list`, or `c` in menu `2`) shows when each client was last seen.
 
 - **The script.** OpenVPN runs `/usr/local/libexec/darban-ovpn-event` as `nobody` at each connection and at the end of each session. It writes one line into a queue and always exits with 0: it never refuses or holds up a connection, even when the queue is missing or full.
 - **The lines.** The install adds three lines to `server.conf`: `script-security 2`, and `client-connect` and `client-disconnect` with that script. Adding them restarts OpenVPN once, and if OpenVPN does not come back, the previous file is restored.
@@ -119,7 +119,7 @@ sudo darban enable-events
 
 **Diagnostics** show the group **Connection events**: the queue, its path unit and the five-minute check, events waiting more than 10 minutes, lines set aside, and the process limits of OpenVPN. Darban shows the faults it can see. If one connection's event is lost silently, that link stays open until it expires.
 
-**Trust boundary.** The queue takes what OpenVPN's user, `nobody`, writes. Any other program that runs as `nobody` on this server can write there too. It can end a client's temporary link early, make **List clients** show a wrong `LAST SEEN`, or fill the queue, so that links end only when their time is up. It cannot open a link, let a client in, or touch a file outside the queue. So run no other service as `nobody` on a VPN server.
+**Trust boundary.** The queue takes what OpenVPN's user, `nobody`, writes. Any other program that runs as `nobody` on this server can write there too. It can end a client's temporary link early, make the table of certificates show a wrong `LAST SEEN`, or fill the queue, so that links end only when their time is up. It cannot open a link, let a client in, or touch a file outside the queue. So run no other service as `nobody` on a VPN server.
 
 **Uninstall this tool only** stops the timer for kept files first, then removes the units and the queue, and keeps the script and its lines, so OpenVPN needs no restart and every client still connects; the script then records nothing. The summary shows the command that removes them, in this order: the lines, a restart of OpenVPN, then the script. **Remove everything** removes all of it.
 

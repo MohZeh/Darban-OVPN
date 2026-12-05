@@ -56,15 +56,18 @@ scr_check_later() {
     fi
     SERVER_CHECK_LATER=0
 }
-scr_list_menu() {
+scr_certificates() {
+    # The client table, from the users' screen: each certificate, and when its device was last seen. The revoked
+    # ones are offered after it.
     scr_list
     (( UI_TTY && LIST_HIDDEN > 0 )) || return 0
     say
-    confirm_choice 'Show revoked clients too?' 'No, back to the menu' "Show $LIST_HIDDEN revoked" normal || no_pause
+    confirm_choice 'Show revoked clients too?' 'No, back to the users' "Show $LIST_HIDDEN revoked" normal || return 0
     clear_screen
     section 'Clients, including revoked'
     LIST_ALL=1
     scr_list
+    LIST_ALL=0
 }
 scr_create_client() {
     # scr_create_client [suggested name]: with a suggestion, Enter takes it; without one, Enter cancels.
@@ -120,14 +123,24 @@ scr_create_client() {
     no_pause
 }
 scr_revoke_client() {
-    local name label state client_serial db_serial pending unknown data rc=0
+    # scr_revoke_client [ID]: the client chosen from the list, or the one given, a profile of the users' screen.
+    local name label state client_serial db_serial pending unknown data reason rc=0
     pending=$(revocation_pending_names | join_lines) || pending=''
     if [[ -n $pending ]]; then
         urgent "Revoked but NOT blocked yet: $(safe_text "$pending"). Finish this first: Maintenance $S_CRUMB 2, or: sudo darban repair-crl"
         say
     fi
-    pick_client 'Revoke which client?' can_revoke revoke_block_reason || return 0
-    name=$PICKED
+    if [[ -n ${1:-} ]]; then
+        name=$1
+        if ! can_revoke "$name"; then
+            reason=$(revoke_block_reason "$name") || reason=''
+            warn "$(safe_text "$(client_label "$name")") cannot be revoked here${reason:+: $reason}."
+            return 1
+        fi
+    else
+        pick_client 'Revoke which client?' can_revoke revoke_block_reason || return 0
+        name=$PICKED
+    fi
     label=$(client_label "$name")
     state=$(client_index_status "$name")
     [[ $state == V ]] || { warn "Client is not uniquely valid: ${state:-not found}"; return 1; }

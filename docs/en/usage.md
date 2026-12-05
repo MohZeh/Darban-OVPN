@@ -20,18 +20,25 @@ Risky questions start on the safe answer. Persian digits work too.
 
 ## Add a person or device
 
-1. Press `1` **Create client**, and type a name such as `ali-phone`.
+1. Press `1` **Create client**, and type a name such as `ali-phone`. It becomes a user with one profile.
 2. Choose how to send the profile. See [Sharing a profile](sharing.md).
 
-Each device should have its own client, so you can remove one without affecting the others.
+Each profile is one device. A second device that connects with the same profile disconnects the first, so give each device its own profile: add one to the person's user in `2` **Users and profiles**. Then you can revoke one device without affecting the others.
 
 ## See who is connected
 
-Press `3` **Connected now**. It shows each client's address, how long it has been connected, and the traffic of this session, down and up. The top of the menu also counts them, and **List clients** marks them as connected.
+Press `3` **Connected now**. It shows each client's address, how long it has been connected, and the traffic of this session, down and up. The top of the menu also counts them, and the table of certificates (`c` in menu `2`) marks them as connected.
 
-## See all clients
+## Users and profiles
 
-Press `2` **List clients**. It shows who is valid, when each certificate expires, and when each client was last seen: `now`, `12 min ago`, or `never`, which means not since [connection events](advanced.md#connection-events) were turned on. The end of a session counts when the server closes it, which can be up to about two minutes after the device went away. Revoked clients are hidden, and the tool offers to show them.
+Press `2` **Users and profiles**. It lists the users, 20 to a page. Type a user's number to open it, or part of a name, a user's ID or a profile's ID to search. A user shows its profiles, and lets you:
+
+- add a profile for one more device. It gets a certificate of its own, and is shared as a new client is.
+- rename the user or a profile, in any language. The certificates do not change.
+- revoke a profile (permanent). It stays listed, as revoked.
+- remove a profile. It is revoked first, then hidden from the lists.
+
+Type `c` in the list to see the certificates. The table shows who is valid, when each certificate expires, and when each device was last seen: `now`, `12 min ago`, or `never`, which means not since [connection events](advanced.md#connection-events) were turned on. The end of a session counts when the server closes it, which can be up to about two minutes after the device went away. Revoked clients are hidden, and the tool offers to show them. `sudo darban list` prints the same table.
 
 ## Send a profile again
 

@@ -296,14 +296,19 @@ def revoke_alice(m):
 
 
 def list_offers_revoked_history(m):
+    # Menu 2 lists the users; c shows the certificates, as menu 2 did before the users.
     revoke_alice(m)
     m.press('2', ENTER)
+    check('menu 2 lists the users', m.wait_for('Enter = back'), m.seen)
+    m.press('c', ENTER)
     assert m.wait_for('Esc: Cancel')
     check('the question is asked', 'Show revoked clients too?' in plain(m.seen), m.seen)
     check('the first view hides the revoked client', 'REVOKED' not in plain(m.seen), m.seen)
     m.drain()
     m.press(DOWN, ENTER)
     check('choosing option 2 shows it', m.wait_for('REVOKED'), m.seen)
+    m.press(ENTER)
+    check('back at the users', m.wait_for('Enter = back'), m.seen)
     m.press(ENTER)
     check('back at the menu', m.wait_for('Choose [0-9]'), m.seen)
 

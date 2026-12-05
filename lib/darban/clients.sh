@@ -453,13 +453,41 @@ users_add_client() {
     fi
     users_migrate
 }
+users_say_refusal() {
+    # users_say_refusal <what darban-core users said>: why it refused, or why it could not read or write, in a sentence.
+    local said=${1%%$'\n'*}
+    case $said in
+        'REFUSED: not_found'*) warn 'Not changed: this user or profile is not there any more.' ;;
+        'REFUSED: no_store'*) warn 'The users are not ready yet. Open the menu again.' ;;
+        'REFUSED: in_use'*) warn 'Not changed: another user holds this profile.' ;;
+        'REFUSED: invalid: '*) warn "Not changed: $(safe_text "${said#REFUSED: invalid: }")." ;;
+        'REFUSED: '*) warn "Not changed: $(safe_text "${said#REFUSED: }")." ;;
+        'ERROR: damaged: '*) fail "A record of the users cannot be read, and is left as it was: $(safe_text "${said#ERROR: damaged: }")" ;;
+        *) fail "The users could not be read or changed: $(safe_text "$said")" ;;
+    esac
+}
+act_users_change() {
+    # act_users_change <command of darban-core users> <option>...: a change of a user or of a profile, and why it was
+    # refused. ACT_NOT_FOUND: the user or the profile is not there any more; ACT_INVALID: another refusal of the rules,
+    # as a name with a line break; 1: the store could not be read or written.
+    local out rc=0
+    out=$(users_core "$@" 2>&1 >/dev/null) || rc=$?
+    if (( rc == 0 )); then return 0; fi
+    users_say_refusal "$out"
+    case $out in
+        'REFUSED: not_found'*) return "$ACT_NOT_FOUND" ;;
+        REFUSED:*) return "$ACT_INVALID" ;;
+    esac
+    return 1
+}
 act_client_create() {
-    # act_client_create <name> <1 when the name was used before, else 0>: makes the record of a new client under a
-    # random ID, with its name and the CA that issues it, then the certificate and the profile, under the CA lock.
-    # Sets CREATED_ID. Record: client <ID> created|created-again. ACT_INVALID: a name valid_client_name refuses;
-    # ACT_CONFLICT: another session gave a valid client this name meanwhile; 1: no certificate was issued;
-    # ACT_PARTIAL: it was, but its profile was not written.
-    local name=$1 reused=$2 rc=0 id offered row
+    # act_client_create <name> <1 when the name was used before, else 0> [<user> <profile name>]: makes the record of
+    # a new client under a random ID, with its name and the CA that issues it, then the certificate and the profile,
+    # under the CA lock. The client becomes a user with this one profile, or, given a user, one more profile of that
+    # user, under the profile name profile-name gave. Sets CREATED_ID. Record: client <ID> created|created-again.
+    # ACT_INVALID: a name valid_client_name refuses; ACT_CONFLICT: another session gave a valid client this name
+    # meanwhile; 1: no certificate was issued; ACT_PARTIAL: it was, but its profile was not written.
+    local name=$1 reused=$2 user=${3:-} profile=${4:-} rc=0 id offered row
     CREATED_ID=''
     valid_client_name "$name" || { warn "\"$(safe_text "$name")\" is not a name for a new client."; return "$ACT_INVALID"; }
     ca_lock || return 1
@@ -479,8 +507,14 @@ act_client_create() {
         MADE_ID=''
         fail 'Certificate issuance failed. Inspect the PKI state before trying again.'; return 1
     fi
-    users_add_client "$id" "$name" || warn "$name is not among the users yet: the menu adds it the next time it opens."
-    if (( reused )); then audit "client created again with a used name: $name ($id)"; else audit "client created: $name ($id)"; fi
+    if [[ -n $user ]]; then
+        users_core profile-add --id "$user" --profile "$id" --ledger "$LEDGER_DIR" --name "$profile" >/dev/null 2>&1 \
+            || warn "The certificate of $name is issued, but it could not be added to its user. It connects all the same; revoke it from menu 4 if it is not wanted."
+        audit "profile added: $name ($id) to user $user"
+    else
+        users_add_client "$id" "$name" || warn "$name is not among the users yet: the menu adds it the next time it opens."
+        if (( reused )); then audit "client created again with a used name: $name ($id)"; else audit "client created: $name ($id)"; fi
+    fi
     CREATED_ID=$id
     info "Building the .ovpn profile${S_ELL}"
     if ! write_profile "$id" no; then
