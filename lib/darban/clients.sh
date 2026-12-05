@@ -522,8 +522,6 @@ act_client_revoke() {
         return 1
     fi
     record revoked "$name" "$(darban_norm_serial "$client_serial")"
-    # Its profile stays listed, as revoked. A client no user holds yet becomes a user with a revoked profile.
-    users_core profile-revoke --profile "$name" >/dev/null 2>&1 || users_migrate || true
     if path=$(profile_path "$name"); then
         if rm -f -- "$path" "${path%.ovpn}.share"; then ok "Server copy deleted: $path"; else warn 'Could not delete the server copy; the revocation still succeeded.'; fi
     fi
