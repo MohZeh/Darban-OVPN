@@ -1,0 +1,91 @@
+package users
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func call(f *fixture, args ...string) (int, string, string) {
+	full := append(append([]string{}, args...), "--dir", f.store.Dir, "--identity", f.store.Identity.Path)
+	var out, errText bytes.Buffer
+	rc := Run(full, &out, &errText)
+	return rc, out.String(), errText.String()
+}
+
+// darban-core users, as the menu calls it.
+func TestTheCommands(t *testing.T) {
+	f, _ := upgraded(t)
+	rc, out, errText := call(f, "create", "--name", "early", "--profile", alice, "--ledger", f.ledger)
+	if rc != 4 || !strings.Contains(errText, "REFUSED: no_store") || out != "" {
+		t.Errorf("create before migrate: %d %q %q", rc, out, errText)
+	}
+	rc, out, errText = call(f, "migrate", "--pki", f.pki, "--ledger", f.ledger, "--server-serial", "1000")
+	if rc != 0 || !strings.HasPrefix(out, "made\nadopted\t"+alice+"\t") || !strings.HasSuffix(out, "damaged\tdave\n") {
+		t.Fatalf("migrate: %d %q %q", rc, out, errText)
+	}
+	// The menu makes a client: its record first, then its certificate, then its user.
+	id := cn(t)
+	writeFile(t, filepath.Join(f.ledger, id), "ca_id="+caID+"\nname=Ali\n")
+	rc, out, _ = call(f, "create", "--name", "Ali", "--profile", id, "--ledger", f.ledger)
+	user, ok := strings.CutPrefix(strings.TrimSuffix(out, "\n"), "user\t")
+	if rc != 0 || !ValidID(user) {
+		t.Fatalf("create: %d %q", rc, out)
+	}
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"set-volume", "--id", user, "--bytes", "1073741824"}, "user\t" + user + "\t2\n"},
+		{[]string{"set-duration", "--id", user, "--days", "30"}, "user\t" + user + "\t3\n"},
+		{[]string{"set-start", "--id", user, "--start", "1700000000"}, "user\t" + user + "\t4\n"},
+		{[]string{"set-reset", "--id", user, "--reset", "30d"}, "user\t" + user + "\t5\n"},
+		{[]string{"profile-rename", "--profile", id, "--name", "گوشی"}, "user\t" + user + "\t6\n"},
+		{[]string{"get", "--id", user}, "user\t" + user + "\tactive\t-\t-\t1073741824\t30d\t30\tat\t1700000000\t6\tAli\n" +
+			"profile\t" + id + "\tactive\t" + caID + "\tگوشی\n"},
+		{[]string{"list", "--search", "ali", "--per-page", "10"}, "user\t" + user + "\tactive\t1\t-\tAli\npage\t1\t1\t1\n"},
+	} {
+		if rc, out, errText := call(f, c.args...); !ok || rc != 0 || out != c.want {
+			t.Errorf("%v: %d %q %q", c.args, rc, out, errText)
+		}
+	}
+	rc, out, _ = call(f, "plan-create", "--name", "Monthly", "--kind", "base", "--bytes", "5", "--days", "30")
+	plan := strings.Split(out, "\t")
+	if rc != 0 || len(plan) != 9 || out != "plan\t"+plan[1]+"\tbase\t5\t30\tnever\tfirst\t1\tMonthly\n" {
+		t.Fatalf("plan-create: %d %q", rc, out)
+	}
+	if rc, out, _ := call(f, "plan-list"); rc != 0 || out != "plan\t"+plan[1]+"\tbase\t5\t30\tnever\tfirst\t1\tMonthly\n" {
+		t.Errorf("plan-list: %d %q", rc, out)
+	}
+	if rc, _, errText := call(f, "plan-remove", "--plan", plan[1]); rc != 0 {
+		t.Errorf("plan-remove: %d %q", rc, errText)
+	}
+	// Refusals, and records that cannot be read.
+	for _, c := range []struct {
+		args []string
+		rc   int
+		want string
+	}{
+		{[]string{"rename", "--id", user, "--name", "x\nup /bin/sh"}, 4, "REFUSED: invalid"},
+		{[]string{"rename", "--id", user, "--name", "x\r\nscript-security 2"}, 4, "REFUSED: invalid"},
+		{[]string{"create", "--name", "x\nup /bin/sh", "--profile", cn(t), "--ledger", f.ledger}, 4, "REFUSED: invalid"},
+		{[]string{"profile-add", "--id", user, "--profile", id, "--ledger", f.ledger}, 4, "REFUSED: in_use"},
+		{[]string{"get", "--id", "ffffffffffffffffffffffffffffffff"}, 4, "REFUSED: not_found"},
+		{[]string{"set-start", "--id", user, "--start", "tomorrow"}, 4, "REFUSED: invalid"},
+		{[]string{"profile-add", "--id", user, "--profile", "dave", "--ledger", f.ledger}, 3, "ERROR: damaged"},
+		{[]string{"get"}, 2, "Usage"},
+		{[]string{"get", "--id", user, "--name", "x"}, 2, "Usage"},
+		{[]string{"create", "--name", "x", "--profile", id}, 2, "Usage"},
+		{[]string{"list", "--path", "/etc"}, 2, "Usage"},
+		{[]string{"delete", "--id", user}, 2, "Usage"},
+	} {
+		if rc, out, errText := call(f, c.args...); rc != c.rc || out != "" || !strings.Contains(errText, c.want) {
+			t.Errorf("%q: %d %q %q", c.args, rc, out, errText)
+		}
+	}
+	if data, _ := os.ReadFile(filepath.Join(f.ledger, "dave")); string(data) != "first_seen=not a time\n" {
+		t.Errorf("a damaged record was written: %q", data)
+	}
+}

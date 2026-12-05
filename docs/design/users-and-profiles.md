@@ -1,0 +1,120 @@
+# Users and profiles
+
+A user is what the owner sells or gives. A profile is the certificate of one of the user's devices: one certificate
+for each device, and the number of profiles is the user's device limit. There is no `duplicate-cn`, so a second
+connection with the same profile ends the first. The code is `internal/users`; root reaches it over SSH with
+`darban-core users`, as the menu does.
+
+## The store
+
+- One folder per server, `/var/lib/darban/users`, mode 0700, root's only. Only `internal/users` reads or writes it.
+- One file for each user, `<ID>.json`, with every profile of the user in it. The plans are in `plans.json`.
+- `profiles.index` says which user holds each profile, a line `PROFILE<tab>USER` each, so a profile's user, and
+  whether a new profile is free, are known without reading every user. The users' files are what counts. A write
+  that gives a user a profile puts it in the index first, and in the user's file after it, so the index never lacks
+  a profile a user holds; a line whose user does not list the profile is no claim. The index is made again from the
+  users when it is not there.
+- Every file is read strictly: a typed struct, unknown keys, keys twice and keys that differ only in letter case
+  refused, and every value checked before anything uses it.
+- Every file is written on the ledger layer of `internal/ledger`: a temporary file beside it, synced, renamed over
+  it, and the folder synced. Writers take an exclusive lock on `/var/lib/darban/users.lock`, and the check of the
+  identity directory runs under it, before the verb reads anything.
+- A file that is there but cannot be read stops what wanted it, and is left as it was. It is never replaced by an
+  empty or a new one. A list leaves out a user whose file cannot be read, and names its ID to the owner and
+  operators.
+- `format` is the version of the files (1). A backup records it in its manifest, under `stores.users`.
+
+## A user
+
+| Field | Meaning |
+| --- | --- |
+| `id` | 128 random bits, as 32 hexadecimal digits. Global: no two servers make the same one. |
+| `name` | 1 to 64 characters of any script, renamable. Never used to find or merge a user. |
+| `owner` | None, or the ID of the person, an agent or a buyer, whose user it is. |
+| `engine` | `openvpn`. A second VPN engine could be added later without changing the shared parts. |
+| `status` | `active`, or `suspended` (G10). |
+| `version` | Grows by one at each change of the user. |
+| `created` | Seconds since the epoch. |
+| `plan` | The base plan the user was made from, if any. |
+| `volume` | Bytes the user may move, download and upload together; 0 is no limit. |
+| `reset` | `never`, or `30d`: every 30 days from the user's start. |
+| `duration` | Days from the start; 0 is no limit. |
+| `start` | `first`: the first accepted connection, recorded once in `started` (G21). `at`: `started` holds it already. |
+
+The owner and operators set the volume, the duration, the start and the reset, always; nobody else does. G21
+enforces them, and a renewal (G10) resets the counted volume.
+
+## A profile
+
+| Field | Meaning |
+| --- | --- |
+| `id` | The common name of its certificate (G5). There is no other ID. |
+| `name` | 1 to 64 characters of any script, renamable; `P1`, `P2`... by default. |
+| `engine` | `openvpn`. |
+| `ca_id` | The CA that issued the certificate, as the client's record says; none before v1.1. |
+| `status` | `active`, `revoked` or `removed`. |
+
+- `profiles.add` gives a user one more profile: a new certificate, which the engine issues first.
+- `profiles.revoke` follows the revocation of the certificate. The profile stays listed, as revoked.
+- `profiles.remove` is a revocation, then the profile is hidden from every list. The user's file keeps it, so no
+  other user can ever take its certificate.
+- Both keep counting usage until the end of the period (G21).
+
+A free name, of a user or of a profile, never goes into a line of a profile's file: the file is built from the list
+of allowed directives (G4), and named by the common name, or offered under an ASCII-safe name (G5). A name with a line
+break, a carriage return or any other control character is refused before anything is written.
+
+## Plans
+
+`plans.json` holds the plans, each with a random, global ID. A `base` plan gives a new user its volume, duration,
+reset, start and number of profiles; an `add-on` adds volume, days or profiles (G23). Either gives defaults only: the
+owner and operators change any user's values afterwards, and a user keeps them when the plan changes or goes.
+
+## The verbs
+
+Every verb goes through the check of the identity directory with its channel (docs/design/identity-directory.md).
+Ownership limits every list and every lookup: an agent or a buyer reaches only the users they own, and any other is
+`not_found`, the same answer as for one that is not there. Until G23 an agent makes no user and adds nothing to one,
+and an agent's plans are those G23 gives them.
+
+| Verb | Who |
+| --- | --- |
+| `users.list`, `users.get` | owner, operator, viewer; agent and buyer their own |
+| `users.create` | owner, operator; `sales` through the bot, for a buyer |
+| `users.rename`, `users.set_volume`, `users.set_duration`, `users.set_start`, `users.set_reset` | owner, operator |
+| `profiles.rename`, `profiles.revoke` | owner, operator; agent and buyer their own |
+| `profiles.add`, `profiles.remove` | owner, operator |
+| `plans.list`, `plans.get` | owner, operator, viewer; agent their own (G23) |
+| `plans.create`, `plans.update`, `plans.remove` | owner, operator |
+
+`users.list` searches by a user's ID, part of a name in any letter case, a profile's ID, or the ID of a share of a
+file kept on the server, whose record names the profile it was made for. It filters by state, and comes in pages.
+
+A caller that acts before the store records it, as one that issues a certificate before `profiles.add`, asks
+`Allowed` first, and the verb checks again under the lock.
+
+## The migration
+
+The store is made once, by `darban-core users migrate`: every client of the CA that no user holds becomes a user with
+one profile, `P1`, named as the client was, with the CA its record names and no limits. Nothing changes for its
+certificate, its key, its file or its record. A client whose every certificate is revoked becomes a user with a
+revoked profile; the server's own certificate is never a user's.
+
+- The first run writes every user in a folder beside the store, and renames it into place once all of it is written.
+- It is safe to run again: a client a user holds already is never adopted twice. A later run also marks revoked the
+  profiles whose certificates the CA has revoked since.
+- A client whose record cannot be read is left as it is, and named; a run after its repair adopts it. A user's file
+  or a CA database that cannot be read stops the run, and nothing is written.
+- The menu runs it when it opens and the index of the profiles is not there: before the store was ever made, and
+  after a restore. A client made in the menu becomes a user with one profile as soon as its certificate is issued.
+
+## Backup
+
+Each user's file and the plans are members of the backup's closed list, as `users/<ID>.json` and `users/plans.json`;
+the index is not, since the core makes it again. The manifest records the version in `stores.users`, and a check
+refuses an archive where the two do not agree, or whose users do not read. A restore treats them as the records of
+the clients: a user this server has stays, and one only the backup has comes back, under the store's lock; a
+rollback removes those it added. Then the index goes, so the menu makes it again, and makes the restored clients no
+user holds users.
+
+Removing the server removes the store with the CA.

@@ -81,6 +81,8 @@ No security rule relies on an ID being hard to guess: the check above decides, w
 
 A password reaches `darban-core` on standard input, never on a command line.
 
+The verbs of users, profiles and plans reach root too, through `darban-core users` (docs/design/users-and-profiles.md).
+
 ## Backup
 
 The directory is the member `darban/identity` of the backup's closed list. The manifest records its version in

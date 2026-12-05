@@ -15,17 +15,19 @@ import (
 	"strconv"
 
 	"github.com/MohZeh/Darban-OVPN/internal/identity"
+	"github.com/MohZeh/Darban-OVPN/internal/users"
 )
 
 // Usage is the part of darban-core's usage about backups.
 const Usage = `
 darban-core backup COMMAND [options]: the archives of the CA (lib/darban/backup.sh, lib/darban/restore.sh).
   pack --out TAR --inner JSON --pki DIR --server DIR --config DIR --ledger DIR --host NAME --version V
-       --server-id FILE --backups DIR [--identity FILE]
+       --server-id FILE --backups DIR [--identity FILE] [--users DIR]
            writes the archive of the closed list and its inner manifest; prints content=<hash> and the facts the
            outer manifest needs. --server-id is this server's ID, made once when it is not there; --backups is the
            folder of the backups, whose manifests give the next sequence number; --identity is the identity
-           directory, in the backup when it is there.
+           directory, in the backup when it is there; --users is the users' folder: each user's file and the
+           plans, in the backup when they are there.
   outer --inner JSON --archive FILE --encryption recipient|passphrase
            prints the manifest kept beside an encrypted archive
   check --archive TAR --stage DIR
@@ -75,6 +77,10 @@ func maxSize(k kind) int64 {
 		return MaxCRL
 	case kindIdentity:
 		return identity.MaxSize
+	case kindUser:
+		return users.MaxRecord
+	case kindPlans:
+		return users.MaxPlansFile
 	}
 	return MaxFile
 }
@@ -130,6 +136,8 @@ const (
 	kindDomain        // /etc/darban/domain: the server's address
 	kindRecord        // a record of when a client was seen: key=value lines
 	kindIdentity      // the identity directory: JSON, read as internal/identity reads it
+	kindUser          // a user and their profiles: JSON, read as internal/users reads it
+	kindPlans         // the plans: JSON, read as internal/users reads them
 )
 
 type entry struct {
@@ -138,7 +146,8 @@ type entry struct {
 }
 
 // closed is the list of what an archive may hold. Anything else refuses the whole archive. A store adds its file here,
-// with the version it writes into Stores: the identity directory (G19a) has; the credit ledger (G23) will.
+// with the version it writes into Stores: the identity directory (G19a) and the users (G20) have; the credit ledger
+// (G23) will.
 var closed = func() []entry {
 	list := []struct {
 		pattern string
@@ -164,6 +173,8 @@ var closed = func() []entry {
 		{`darban/domain`, kindDomain},
 		{`darban/identity`, kindIdentity},
 		{`clients/` + name, kindRecord},
+		{`users/[0-9a-f]{32}\.json`, kindUser},
+		{`users/plans\.json`, kindPlans},
 	}
 	out := make([]entry, len(list))
 	for i, e := range list {
@@ -174,7 +185,7 @@ var closed = func() []entry {
 
 // dirs are the folders an archive may name.
 var dirs = map[string]bool{"pki": true, "pki/private": true, "pki/issued": true, "pki/reqs": true, "server": true,
-	"darban": true, "clients": true}
+	"darban": true, "clients": true, "users": true}
 
 // required are the members without which a backup restores no server.
 var required = []string{"pki/ca.crt", "pki/private/ca.key", "pki/index.txt", "server/server.conf", "server/server.crt",
@@ -240,6 +251,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	case "pack":
 		str("out", "inner", "pki", "server", "config", "ledger", "host", "version", "server-id", "backups")
 		opt["identity"] = flags.String("identity", "", "")
+		opt["users"] = flags.String("users", "", "")
 	case "outer":
 		str("inner", "archive", "encryption")
 	case "check":
@@ -258,7 +270,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return errUsage
 	}
 	for n, v := range opt {
-		if *v == "" && n != "made" && n != "identity" {
+		if *v == "" && n != "made" && n != "identity" && n != "users" {
 			return errUsage
 		}
 	}
@@ -267,7 +279,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	case "pack":
 		return Pack(PackOptions{Out: o("out"), Inner: o("inner"), PKI: o("pki"), Server: o("server"),
 			Config: o("config"), Ledger: o("ledger"), Host: o("host"), Version: o("version"),
-			ServerIDFile: o("server-id"), Backups: o("backups"), Identity: o("identity")}, stdout)
+			ServerIDFile: o("server-id"), Backups: o("backups"), Identity: o("identity"), Users: o("users")}, stdout)
 	case "outer":
 		if o("encryption") != "recipient" && o("encryption") != "passphrase" {
 			return errUsage

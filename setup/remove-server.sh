@@ -26,6 +26,8 @@ CERT_LOG=/var/lib/darban/link-certificates.log
 # Connection events: the script OpenVPN ran, and when each client was last seen.
 EVENT_SCRIPT=/usr/local/libexec/darban-ovpn-event
 LEDGER_DIR=/var/lib/darban/clients
+# The users and their profiles, whose certificates go with the CA.
+USERS_DIR=/var/lib/darban/users
 # acme.sh, which the tool installs only on a server without snap, with all it got, and the timer that renews it.
 ACME_HOME=/var/lib/darban-acme
 ACME_UNITS=/etc/systemd/system
@@ -274,6 +276,7 @@ try rm -rf -- "$PKI"
 # server.conf, which named it, is gone, and OpenVPN with it.
 try rm -f -- "$EVENT_SCRIPT"
 try rm -rf -- "$LEDGER_DIR"
+try rm -rf -- "$USERS_DIR" "$USERS_DIR.lock"
 rmdir -- "${LEDGER_DIR%/*}" 2>/dev/null || true
 
 if (( ${#FAILED[@]} > 0 )); then

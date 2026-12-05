@@ -18,6 +18,7 @@ import (
 
 	"github.com/MohZeh/Darban-OVPN/internal/identity"
 	"github.com/MohZeh/Darban-OVPN/internal/strictjson"
+	"github.com/MohZeh/Darban-OVPN/internal/users"
 )
 
 type member struct {
@@ -136,6 +137,9 @@ func inspect(archive string) (*inspected, error) {
 	holds := inner.Stores != nil && inner.Stores.Identity != 0
 	if holds != (byName["darban/identity"] != nil) {
 		return nil, refuse("manifest.json and the members do not agree on the identity directory")
+	}
+	if (inner.Stores != nil && inner.Stores.Users != 0) != holdsUsers(byName) {
+		return nil, refuse("manifest.json and the members do not agree on the users")
 	}
 	fingerprint, err := caFingerprint(byName["pki/ca.crt"].data)
 	if err != nil {
@@ -367,6 +371,10 @@ func checkData(k kind, data []byte) error {
 		}
 	case kindIdentity:
 		return identity.Parse(data)
+	case kindUser:
+		return users.ParseUser(data)
+	case kindPlans:
+		return users.ParsePlans(data)
 	}
 	return nil
 }

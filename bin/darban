@@ -194,6 +194,8 @@ main() {
         restore) run_action scr_restore "${RESTORE_ARGS[@]}"; exit "$ACTION_RC" ;;
     esac
     if [[ -n $SERVER_PROBLEM ]]; then recovery_menu; fi
+    # The clients become users with one profile each, once, and again after a restore (internal/users).
+    users_ready || true
     main_menu
 }
 main "$@"

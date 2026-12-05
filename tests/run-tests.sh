@@ -1511,7 +1511,8 @@ install_removal_scripts() {
         -e "s#^BACKUP_DIR=.*#BACKUP_DIR=$E/backups#" -e "s#^TOOL_BACKUPS=.*#TOOL_BACKUPS=$E/tool-backups#" \
         -e "s#^SETUP_LOG=.*#SETUP_LOG=$E/setup.log#" -e "s#^LOCK_FILE=.*#LOCK_FILE=$E/run/lock#" \
         -e "s#^CERT_LOG=.*#CERT_LOG=$E/varlib/link-certificates.log#" -e "s#^EVENT_SCRIPT=.*#EVENT_SCRIPT=$E/libexec/darban-ovpn-event#" \
-        -e "s#^LEDGER_DIR=.*#LEDGER_DIR=$E/varlib/clients#" "$REPO/setup/remove-server.sh" > "$E/lib/remove-server.sh"
+        -e "s#^LEDGER_DIR=.*#LEDGER_DIR=$E/varlib/clients#" -e "s#^USERS_DIR=.*#USERS_DIR=$E/varlib/users#" \
+        "$REPO/setup/remove-server.sh" > "$E/lib/remove-server.sh"
     sed -e "s#^LIB=.*#LIB=$E/fake-lib#" -e "s#^SBIN=.*#SBIN=$E/fake-sbin#" -e "s#^UNITS=.*#UNITS=$E/fake-units#" \
         -e "s#^CONFIG_DIR=.*#CONFIG_DIR=$E/cfg#" -e "s#^LE_DIR=.*#LE_DIR=$E/le#" -e "s#^RENEW_HOOK=.*#RENEW_HOOK='$E/sbin/darban reload-links'#" \
         -e "s#^EVENT_SCRIPT=.*#EVENT_SCRIPT=$E/libexec/darban-ovpn-event#" \
@@ -6991,7 +6992,7 @@ test_backups_record_the_server_and_their_order() {
     [[ $id =~ ^[0-9a-f]{32}$ ]]; rc_is 'the first backup makes the server ID' 0 "$?"
     has 'it is readable by root only' 'mode 600' "mode $(stat -c %a "$E/varlib/server-id")"
     [[ $(manifest_value server_id) == "$id" && $(manifest_value sequence) == 1 ]]; rc_is 'the manifest names it, with sequence 1' 0 "$?"
-    [[ $(manifest_value stores) == '{"credit": 0, "identity": 0}' ]]; rc_is 'and holds no identity directory or credit ledger yet' 0 "$?"
+    [[ $(manifest_value stores) == '{"credit": 0, "identity": 0, "users": 1}' ]]; rc_is 'and holds the users, and no identity directory or credit ledger yet' 0 "$?"
     menu '1\ncarol\n0\n' >/dev/null
     [[ $(cat "$E/varlib/server-id") == "$id" && $(manifest_value server_id) == "$id" ]]; rc_is 'the next backup keeps the ID' 0 "$?"
     [[ $(manifest_value sequence) == 2 ]]; rc_is 'and has the next sequence' 0 "$?"
@@ -6999,6 +7000,33 @@ test_backups_record_the_server_and_their_order() {
     printf 'damaged\n' >"$E/varlib/server-id"
     has 'a damaged server ID fails the backup, and says why' 'does not hold a server ID' "$(menu '1\ndave\n0\n')"
     [[ $(cat "$E/varlib/server-id") == damaged ]]; rc_is 'and it is left as it was' 0 "$?"
+}
+
+users_of() { "$E/lib/darban-core" users "$@" --dir "$E/varlib/users" --identity "$E/varlib/identity.json" 2>&1; }
+test_clients_become_users() {
+    # G20: when the menu opens, each client becomes a user with one profile, and nothing changes for its certificate,
+    # its key or its record. A client the menu makes is a user with its first profile; one it revokes stays listed,
+    # as revoked. The users are in the backup.
+    local before after id user
+    template_server
+    backup_key_set
+    ok_if 'no users before the menu opens' test ! -e "$E/varlib/users"
+    before=$(cat "$PKI/issued/alice.crt" "$PKI/private/alice.key" "$E/varlib/clients/alice" 2>/dev/null | sha256sum)
+    menu '0\n' >/dev/null
+    has 'alice is a user with one profile' $'\tactive\t1\t-\talice' "$(users_of list --search alice)"
+    after=$(cat "$PKI/issued/alice.crt" "$PKI/private/alice.key" "$E/varlib/clients/alice" 2>/dev/null | sha256sum)
+    [[ $after == "$before" ]]; rc_is 'and her certificate, key and record are as they were' 0 "$?"
+    lacks 'the server is no user' 'server_abc123' "$(users_of list --search server_abc123)"
+    menu '1\nkian\n0\n' >/dev/null
+    id=$(cn_of kian)
+    user=$(users_of list --search "$id" | awk -F '\t' '$1 == "user" {print $2}')
+    [[ $user =~ ^[0-9a-f]{32}$ ]]; rc_is 'a new client is a user' 0 "$?"
+    has 'with its certificate as its first profile' $'profile\t'"$id"$'\tactive' "$(users_of get --id "$user")"
+    [[ $(manifest_value stores) == '{"credit": 0, "identity": 0, "users": 1}' ]]; rc_is 'the backup holds the users' 0 "$?"
+    revoke_menu kian >/dev/null
+    has 'a revoked profile stays listed, as revoked' $'profile\t'"$id"$'\trevoked' "$(users_of get --id "$user")"
+    has 'a name with a line break is refused' 'REFUSED: invalid' "$(users_of rename --id "$user" --name $'x\nup /bin/sh')"
+    has 'and nothing changed' $'\tkian\n' "$(users_of get --id "$user")"$'\n'
 }
 
 test_persons_from_ssh_and_in_the_backup() {
@@ -7036,7 +7064,7 @@ test_persons_from_ssh_and_in_the_backup() {
     has 'shows how it is used' 'Usage: darban persons' "$out"
 
     menu '1\nbob\n0\n' >/dev/null
-    [[ $(manifest_value stores) == '{"credit": 0, "identity": 1}' ]]; rc_is 'the backup holds the identity directory' 0 "$?"
+    [[ $(manifest_value stores) == '{"credit": 0, "identity": 1, "users": 1}' ]]; rc_is 'the backup holds the identity directory' 0 "$?"
     (cd "$E" && opened_backup "$E/backup.tar")
     before=$(cat "$E/varlib/identity.json")
     printf 'Reza\n' | bash "$E/manager.sh" persons add-owner --setup-link >/dev/null 2>&1
