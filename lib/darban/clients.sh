@@ -434,6 +434,25 @@ act_client_table() {
 # A CA's ID, ca_id, is the SHA-256 of its certificate (darban-core ca). Every client record says which CA issued its
 # certificate; there is one today, so the CRL and revocation have one too.
 ca_id_tool() { "$DARBAN_CORE" ca id --file "$DARBAN_PKI/ca.crt" 2>/dev/null; }
+# The users and their profiles (internal/users): a client of the menu is a user with one profile, its certificate.
+# Only darban-core users reads and writes them. The store needs a migration while its index of the profiles is not
+# there: before it was ever made, and after a restore.
+users_core() { "$DARBAN_CORE" users "$@" --dir "$USERS_DIR" --identity "$IDENTITY_FILE"; }
+users_migrate() {
+    # users_migrate: each client of the CA that no user holds becomes a user with one profile, and nothing changes for
+    # its certificate, its file or its record. Safe to run again. Quiet: what it cannot do now, a later run does.
+    [[ -n $SERVER_SERIAL ]] || return 1
+    users_core migrate --pki "$DARBAN_PKI" --ledger "$LEDGER_DIR" --server-serial "$SERVER_SERIAL" >/dev/null 2>&1
+}
+users_ready() { [[ -e $USERS_DIR/profiles.index ]] || users_migrate; }
+users_add_client() {
+    # users_add_client <ID> <name>: the new client, whose certificate is issued, a user with that one profile. Without
+    # a store ready, the migration makes it a user with the others.
+    if [[ -e $USERS_DIR/profiles.index ]]; then
+        users_core create --name "$2" --profile "$1" --ledger "$LEDGER_DIR" >/dev/null 2>&1 && return 0
+    fi
+    users_migrate
+}
 act_client_create() {
     # act_client_create <name> <1 when the name was used before, else 0>: makes the record of a new client under a
     # random ID, with its name and the CA that issues it, then the certificate and the profile, under the CA lock.
@@ -460,6 +479,7 @@ act_client_create() {
         MADE_ID=''
         fail 'Certificate issuance failed. Inspect the PKI state before trying again.'; return 1
     fi
+    users_add_client "$id" "$name" || warn "$name is not among the users yet: the menu adds it the next time it opens."
     if (( reused )); then audit "client created again with a used name: $name ($id)"; else audit "client created: $name ($id)"; fi
     CREATED_ID=$id
     info "Building the .ovpn profile${S_ELL}"

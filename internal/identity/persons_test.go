@@ -180,7 +180,7 @@ func TestRulesOfPersons(t *testing.T) {
 			return err
 		}, ErrForbidden},
 		{"a verb not built yet, even by an owner", func(s *Store, ids map[Role]string) error {
-			_, err := check(mustLoad(s), panel(ids[Owner]), "users.list")
+			_, err := check(mustLoad(s), panel(ids[Owner]), "users.renew")
 			return err
 		}, ErrNotBuilt},
 		{"sales in the panel", func(s *Store, ids map[Role]string) error {
@@ -248,7 +248,7 @@ func TestWhoami(t *testing.T) {
 			t.Errorf("an owner in the panel may %s", verb)
 		}
 	}
-	for _, verb := range []string{"users.list", "persons.add_owner"} {
+	for _, verb := range []string{"users.renew", "persons.add_owner"} {
 		if slices.Contains(me.Verbs, verb) {
 			t.Errorf("an owner in the panel is told of %s", verb)
 		}
@@ -258,11 +258,12 @@ func TestWhoami(t *testing.T) {
 		t.Errorf("an owner through Telegram: %v", me.Verbs)
 	}
 	me, _ = s.Whoami(panel(ids[Buyer]))
-	if !slices.Equal(me.Verbs, []string{"whoami"}) {
+	// G20: a buyer reads their own users and acts on their own profiles.
+	if !slices.Equal(me.Verbs, []string{"profiles.rename", "profiles.revoke", "users.get", "users.list", "whoami"}) {
 		t.Errorf("a buyer: %v", me.Verbs)
 	}
 	me, err = s.Whoami(Request{Channel: Telegram, Actor: Actor{Service: Sales}})
-	if err != nil || me.Person != nil || me.Role != Sales || !slices.Equal(me.Verbs, []string{"whoami"}) {
+	if err != nil || me.Person != nil || me.Role != Sales || !slices.Equal(me.Verbs, []string{"users.create", "whoami"}) {
 		t.Errorf("sales: %+v, %v", me, err)
 	}
 }

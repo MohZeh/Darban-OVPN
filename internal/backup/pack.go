@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/MohZeh/Darban-OVPN/internal/identity"
+	"github.com/MohZeh/Darban-OVPN/internal/users"
 )
 
 // PackOptions are the folders a backup is made of, and where it goes.
@@ -23,7 +24,10 @@ type PackOptions struct {
 	Out, Inner                  string
 	PKI, Server, Config, Ledger string
 	// Identity is the identity directory's file; none when empty.
-	Identity              string
+	Identity string
+	// Users is the users' folder (internal/users): each user's file and the plans; none when empty. The index of the
+	// profiles is not in a backup: the core makes it again from the users.
+	Users                 string
 	Host, Version         string
 	ServerIDFile, Backups string
 	now                   func() time.Time
@@ -113,6 +117,11 @@ func collect(o PackOptions) ([]source, error) {
 	}
 	if o.Identity != "" {
 		try("darban/identity", o.Identity)
+	}
+	if o.Users != "" {
+		for _, n := range list(o.Users) {
+			try("users/"+n, filepath.Join(o.Users, n))
+		}
 	}
 	if err != nil {
 		return nil, err
@@ -249,6 +258,9 @@ func writeBackup(o PackOptions) (*Inner, []byte, error) {
 	}
 	if _, ok := members["darban/identity"]; ok {
 		inner.Stores.Identity = identity.FormatVersion
+	}
+	if holdsUsers(members) {
+		inner.Stores.Users = users.FormatVersion
 	}
 	data, err := encode(&inner, false)
 	if err != nil {
@@ -442,4 +454,14 @@ func nextSequence(dir string) (uint64, error) {
 		high = max(high, b.sequence)
 	}
 	return high + 1, nil
+}
+
+// holdsUsers reports whether a backup holds the users' store: a user's file or the plans.
+func holdsUsers[T any](members map[string]T) bool {
+	for name := range members {
+		if strings.HasPrefix(name, "users/") {
+			return true
+		}
+	}
+	return false
 }

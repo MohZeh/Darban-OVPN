@@ -189,18 +189,42 @@ restore_kept_path() {
     # restore_kept_path <config|domain|identity>: where that file of the backup's darban folder lives on this server.
     case $1 in identity) printf '%s' "$IDENTITY_FILE" ;; *) printf '%s' "$CONFIG_DIR/$1" ;; esac
 }
-restore_identity_locked() {
-    # restore_identity_locked <command...>: runs it holding the identity directory's lock, the one darban-core persons
-    # takes around each write (internal/identity), so a write running meanwhile never puts back the directory a
-    # restore replaced, nor a restore drops one half done.
-    local fd rc=0
-    install -d -m 700 "${IDENTITY_FILE%/*}" || return 1
-    exec {fd}>>"$IDENTITY_FILE.lock" || return 1
-    chmod 600 "$IDENTITY_FILE.lock" 2>/dev/null || true
+restore_locked() {
+    # restore_locked <lock file> <command...>: runs it holding the lock a store of darban-core takes around each of its
+    # writes, so a write running meanwhile never puts back what a restore replaced, nor a restore drops one half done.
+    local lock=$1 fd rc=0
+    shift
+    install -d -m 700 "${lock%/*}" || return 1
+    exec {fd}>>"$lock" || return 1
+    chmod 600 "$lock" 2>/dev/null || true
     if ! flock "$fd"; then exec {fd}>&-; return 1; fi
     "$@" || rc=$?
     exec {fd}>&-
     return "$rc"
+}
+# The identity directory's lock (internal/identity), and the users' (internal/users).
+restore_identity_locked() { restore_locked "$IDENTITY_FILE.lock" "$@"; }
+restore_users_locked() { restore_locked "$USERS_DIR.lock" "$@"; }
+restore_user_file() { [[ $1 =~ ^([0-9a-f]{32}\.json|plans\.json)$ ]]; }
+restore_put_users() {
+    # restore_put_users <the backup's users folder>: the users and the plans, as the records of the clients: one this
+    # server has stays, and one only the backup has comes back. Then the index of the profiles goes, so the menu makes
+    # it again from them, and makes the restored clients no user holds users (users_ready). Under the users' lock.
+    local file name added
+    for file in "$1"/*; do
+        [[ -f $file ]] || continue
+        name=${file##*/}
+        restore_user_file "$name" || continue
+        added=$(journal_value added_users)
+        # One this restore added is its own: written again on every try, since a stop may have left it half written.
+        if [[ " $added " != *" $name "* ]]; then
+            [[ ! -e $USERS_DIR/$name ]] || continue
+            journal_write "added_users=${added:+$added }$name" || return 1
+        fi
+        install -d -m 700 "$USERS_DIR" && install -m 600 "$file" "$USERS_DIR/$name" && sync -- "$USERS_DIR/$name" 2>/dev/null \
+            || { RESTORE_WHY="the user $name could not be put back in $USERS_DIR"; return 1; }
+    done
+    rm -f -- "$USERS_DIR/profiles.index"
 }
 restore_put_file() {
     # restore_put_file <file of the stage> <path>: the file in place, whole, by a rename.
@@ -255,6 +279,7 @@ restore_commit() {
             || { RESTORE_WHY="the record of when $name was seen could not be put back in $LEDGER_DIR"; return 1; }
     done
     restore_extras_note "$stage/files/clients" || true
+    restore_users_locked restore_put_users "$stage/files/users" || return 1
     # DNS on this server as it runs now is kept before it is built from the backup: a rollback puts it back, so
     # Unbound answers again on the gateway the old server.conf gives clients. Kept once; a resume finds it kept.
     if [[ -z $(journal_value saved_dns) ]]; then
@@ -462,6 +487,11 @@ act_restore_rollback() {
         valid_existing_name "$name" || continue
         rm -f -- "$LEDGER_DIR/$name" 2>/dev/null || true
         if [[ -e $LEDGER_DIR/$name ]]; then failed+="${failed:+, }$LEDGER_DIR/$name"; fi
+    done
+    for name in $(journal_value added_users); do
+        restore_user_file "$name" || continue
+        restore_users_locked rm -f -- "$USERS_DIR/$name" "$USERS_DIR/profiles.index" 2>/dev/null || true
+        if [[ -e $USERS_DIR/$name ]]; then failed+="${failed:+, }$USERS_DIR/$name"; fi
     done
     # DNS on this server as it ran before the restore, before NAT, which reads the flag that sends DNS here.
     if [[ $(journal_value saved_dns) == yes ]] \

@@ -44,6 +44,13 @@ var classes = map[string][]string{
 	"sales-bot":     {"buyers.create"},
 }
 
+// rootUsers are the verbs of users, profiles and plans that root uses over SSH (G20): darban-core users, as the menu
+// does. profiles.download is not one: it hands out a file, and comes with G7 and G8.
+var rootUsers = map[string]bool{"users.list": true, "users.get": true, "users.create": true, "users.rename": true,
+	"users.set_volume": true, "users.set_duration": true, "users.set_start": true, "users.set_reset": true,
+	"profiles.rename": true, "profiles.add": true, "profiles.revoke": true, "profiles.remove": true,
+	"plans.list": true, "plans.get": true, "plans.create": true, "plans.update": true, "plans.remove": true}
+
 // neverFromTelegram is the list of G8: restore, account actions, persons and roles, and the backup key, whatever the
 // role and the ceiling; and root's own verbs, and linking Telegram, which is done from the panel.
 func neverFromTelegram(verb string) bool {
@@ -58,7 +65,7 @@ func neverFromTelegram(verb string) bool {
 // want is the answer the classes give: root is the empty role.
 func want(class string, role Role, verb string, ch Channel) Access {
 	if ch == Root {
-		if role == "" && (class == "root" || class == "staff-read-root") {
+		if role == "" && (class == "root" || class == "staff-read-root" || rootUsers[verb]) {
 			return All
 		}
 		return None
@@ -222,8 +229,8 @@ func TestRulesOfTheTable(t *testing.T) {
 				t.Errorf("%s is for owners and operators only, not %s", row.name, role)
 			}
 		}
-		if row.root && !strings.HasPrefix(row.name, "persons.") {
-			t.Errorf("root's commands over SSH are the persons', not %s", row.name)
+		if row.root && !strings.HasPrefix(row.name, "persons.") && !rootUsers[row.name] {
+			t.Errorf("root's commands over SSH are the persons' and the users', not %s", row.name)
 		}
 	}
 	if _, _, err := policy(Owner, "persons.set_role", Panel); err != nil {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/MohZeh/Darban-OVPN/internal/identity"
 	"github.com/MohZeh/Darban-OVPN/internal/strictjson"
+	"github.com/MohZeh/Darban-OVPN/internal/users"
 )
 
 // Clients are the counts of the CA database when the backup was made.
@@ -31,10 +32,12 @@ type Member struct {
 // restore what that backup holds.
 //
 //   - identity: the identity directory, darban/identity, of identity.FormatVersion.
+//   - users: the users and the plans, users/<ID>.json and users/plans.json, of users.FormatVersion.
 //   - credit: the credit ledger. G23 adds its file to the closed list and writes its version here.
 type Stores struct {
 	Credit   int `json:"credit"`
 	Identity int `json:"identity"`
+	Users    int `json:"users"`
 }
 
 // Inner is manifest.json, the first member of an archive. The fields are those of v1.0's lib/backup.py, which every
@@ -112,6 +115,9 @@ func (s *Stores) check() error {
 	}
 	if s.Identity != 0 && s.Identity != identity.FormatVersion {
 		return refuse("the backup holds an identity directory of version %d, which this version cannot restore", s.Identity)
+	}
+	if s.Users != 0 && s.Users != users.FormatVersion {
+		return refuse("the backup holds users of version %d, which this version cannot restore", s.Users)
 	}
 	if s.Credit != 0 {
 		return refuse("the backup holds a credit ledger of version %d, which this version cannot restore", s.Credit)

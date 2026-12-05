@@ -333,3 +333,28 @@ func cleanName(name string) (string, error) {
 	}
 	return name, nil
 }
+
+// Check is the one check, for a verb whose handler lives in another package of the core (internal/users): the
+// directory as it is now, then check. That package calls it under its own lock, before its handler reads or writes
+// anything, so a person disabled meanwhile can do nothing more there either. Nothing is written here.
+func (s *Store) Check(req Request, verb string) (Decision, error) {
+	d, err := load(s.Path)
+	if err != nil {
+		return Decision{}, err
+	}
+	return check(d, req, verb)
+}
+
+// Lookup is a person as the directory holds them now, for another package of the core that keeps a person's ID,
+// such as the owner of a user (internal/users). A person who is not there is ErrNotFound.
+func (s *Store) Lookup(id string) (View, error) {
+	d, err := load(s.Path)
+	if err != nil {
+		return View{}, err
+	}
+	p := d.find(id)
+	if p == nil {
+		return View{}, ErrNotFound
+	}
+	return p.view(), nil
+}

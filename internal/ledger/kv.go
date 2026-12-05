@@ -130,6 +130,13 @@ func Damaged(path, why string, args ...any) error { return damaged(path, why, ar
 // Write is the write of every store built on this layer: see write.
 func Write(path string, data []byte) error { return write(path, data) }
 
+// WriteMany is Write without the sync of the folder, for a store that writes many files of one folder at once and
+// then calls SyncDir once.
+func WriteMany(path string, data []byte) error { return writeFile(path, data) }
+
+// SyncDir syncs a folder, after WriteMany wrote files in it.
+func SyncDir(dir string) error { return syncDir(dir) }
+
 // write puts data at path the one safe way (H6): a temporary file beside it, written and synced, renamed over it,
 // and the folder synced, so after a crash the path holds either the old record or the new one, whole.
 func write(path string, data []byte) error {
