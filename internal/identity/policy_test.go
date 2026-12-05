@@ -198,9 +198,14 @@ func TestEveryRoleVerbAndChannel(t *testing.T) {
 
 // The owner's rules, each said once more on its own.
 func TestRulesOfTheTable(t *testing.T) {
+	// hello, whoami, sign-in and the account reach no object of anyone: each acts on the caller alone, whatever the
+	// role, so All there is no more than their own.
+	self := func(name string) bool {
+		return name == "hello" || name == "whoami" || strings.HasPrefix(name, "auth.") || strings.HasPrefix(name, "account.")
+	}
 	for _, row := range table {
 		for role, access := range row.roles {
-			if (role == Agent || role == Buyer) && access == All {
+			if (role == Agent || role == Buyer) && access == All && !self(row.name) {
 				t.Errorf("%s gives %s more than their own", row.name, role)
 			}
 			if (role == Agent || role == Buyer) && row.scope != ScopeRead && !strings.HasPrefix(row.name, "profiles.") &&
