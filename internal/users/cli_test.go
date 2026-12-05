@@ -75,11 +75,11 @@ func TestTheCommands(t *testing.T) {
 		{[]string{"get", "--id", "ffffffffffffffffffffffffffffffff"}, 4, "REFUSED: not_found"},
 		{[]string{"set-start", "--id", user, "--start", "tomorrow"}, 4, "REFUSED: invalid"},
 		{[]string{"profile-add", "--id", user, "--profile", "dave", "--ledger", f.ledger}, 3, "ERROR: damaged"},
-		{[]string{"get"}, 2, "Usage"},
-		{[]string{"get", "--id", user, "--name", "x"}, 2, "Usage"},
-		{[]string{"create", "--name", "x", "--profile", id}, 2, "Usage"},
-		{[]string{"list", "--path", "/etc"}, 2, "Usage"},
-		{[]string{"delete", "--id", user}, 2, "Usage"},
+		{[]string{"get"}, 2, "darban-core users COMMAND"},
+		{[]string{"get", "--id", user, "--name", "x"}, 2, "darban-core users COMMAND"},
+		{[]string{"create", "--name", "x", "--profile", id}, 2, "darban-core users COMMAND"},
+		{[]string{"list", "--path", "/etc"}, 2, "darban-core users COMMAND"},
+		{[]string{"delete", "--id", user}, 2, "darban-core users COMMAND"},
 	} {
 		if rc, out, errText := call(f, c.args...); rc != c.rc || out != "" || !strings.Contains(errText, c.want) {
 			t.Errorf("%q: %d %q %q", c.args, rc, out, errText)
