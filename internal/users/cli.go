@@ -19,6 +19,9 @@ this server. DIR is the users' folder, FILE the identity directory. "-" stands f
   migrate --pki DIR --ledger DIR --server-serial HEX
            makes each client of the CA that no user holds a user with one profile; prints "made" when it made the
            store, then "adopted PROFILE USER", "revoked PROFILE" and "damaged CLIENT" for each
+  merge-check --backup DIR
+           prints "clash PROFILE USER OTHER" for each profile that a restore of the users in DIR would leave held by
+           two users: USER holds it here (or came first in DIR), OTHER is the user of DIR that holds it too. Writes nothing
   list [--search TEXT] [--status active|suspended] [--page N] [--per-page N] [--shares DIR]
            prints "user ID STATUS PROFILES OWNER NAME" for each user of the page, then "page N PAGES TOTAL", then
            "damaged ID" for each user whose file cannot be read; TEXT is a user's ID, part of a name, a profile's
@@ -94,6 +97,7 @@ func refusal(err error) bool {
 // commands are the options each command takes besides --dir and --identity: those it needs, then those it may have.
 var commands = map[string][2][]string{
 	"migrate":        {{"pki", "ledger", "server-serial"}, nil},
+	"merge-check":    {{"backup"}, nil},
 	"list":           {nil, {"search", "status", "page", "per-page", "shares"}},
 	"get":            {{"id"}, nil},
 	"create":         {{"name"}, {"owner", "plan", "profile", "ledger", "bytes", "days", "reset", "start"}},
@@ -117,7 +121,7 @@ var commands = map[string][2][]string{
 	"plan-remove":    {{"plan"}, nil},
 }
 
-var optionNames = []string{"dir", "identity", "pki", "ledger", "server-serial", "search", "status", "page", "per-page",
+var optionNames = []string{"dir", "identity", "backup", "pki", "ledger", "server-serial", "search", "status", "page", "per-page",
 	"shares", "id", "name", "owner", "plan", "profile", "bytes", "days", "start", "reset", "kind", "profiles"}
 
 func run(args []string, stdout io.Writer) error {
@@ -181,6 +185,14 @@ func run(args []string, stdout io.Writer) error {
 		}
 		for _, c := range m.Damaged {
 			w.Write("damaged", c)
+		}
+	case "merge-check":
+		var clashes []Clash
+		if clashes, err = store.MergeClashes(o("backup")); err != nil {
+			return err
+		}
+		for _, c := range clashes {
+			w.Write("clash", c.Profile, c.Live, c.Backup)
 		}
 	case "list":
 		q := Query{Search: o("search"), Status: o("status"), Page: 1}

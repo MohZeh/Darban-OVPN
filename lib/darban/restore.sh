@@ -226,6 +226,24 @@ restore_put_users() {
     done
     rm -f -- "$USERS_DIR/profiles.index"
 }
+restore_users_clash() {
+    # restore_users_clash <the backup's files folder>: a profile that a user of the backup holds and another user of
+    # this server holds too would leave two users with one profile, and a restore does not pick which keeps it. Said
+    # before anything changes. Sets RESTORE_WHY; true when there is no such profile.
+    local out kind profile here there rc=0
+    [[ -d $1/users ]] || return 0
+    out=$(users_core merge-check --backup "$1/users" 2>&1) || rc=$?
+    if (( rc )); then
+        RESTORE_WHY="the users of this server and of the backup cannot be compared: ${out#ERROR: }"
+        return 1
+    fi
+    while IFS=$'\t' read -r kind profile here there; do
+        [[ $kind == clash ]] || continue
+        RESTORE_WHY="the profile $(safe_text "$profile") is held by the user $(safe_text "$here") on this server and by the user $(safe_text "$there") in the backup. Both would hold it after the restore, and the restore does not choose which one keeps it. Remove the profile from one of the two users, or restore this backup on a server whose users do not hold it."
+        return 1
+    done <<<"$out"
+    return 0
+}
 restore_put_file() {
     # restore_put_file <file of the stage> <path>: the file in place, whole, by a rename.
     install -D -m 600 "$1" "${2%/*}/.${2##*/}.restore" && mv -f -- "${2%/*}/.${2##*/}.restore" "$2"
@@ -496,7 +514,9 @@ act_restore_rollback() {
     # DNS on this server as it ran before the restore, before NAT, which reads the flag that sends DNS here.
     if [[ $(journal_value saved_dns) == yes ]] \
         && ! dns_restore_back "$(journal_value stage)" "$(journal_value unbound_state)" "$(journal_value resolvconf_state)"; then
-        failed+="${failed:+, }DNS on this server (Unbound's file, the zone of blocked names and the flag that sends DNS here)"
+        failed+="${failed:+, }DNS on this server, which is not as it was before the restore: ${DNS_RB_WHY:-its files, the zone of blocked names and the flag that sends DNS here were not put back.}"
+        # A partial result, named by its part: the journal stays, and the next rollback tries this step again.
+        record rollback_partial dns "${DNS_RB_WHY:-files}" 2>/dev/null || true
     fi
     if ! restore_nat; then failed+="${failed:+, }the NAT rules"; fi
     if ! restore_unit_as_before; then failed+="${failed:+, }OpenVPN as it was (active $(journal_value unit_active), enabled at boot $(journal_value unit_enabled))"; fi
@@ -689,6 +709,7 @@ scr_restore_from() {
         restore_refuse "this backup is older than the CA in use here: it does not know $(safe_text "$RESTORE_UNDONE"), issued or revoked after it. Restoring it would leave them out of this tool's control. Use a newer backup, or keep the CA in use."
         return 1
     fi
+    restore_users_clash "$files" || { restore_refuse "$RESTORE_WHY"; return 1; }
     if [[ $RESTORE_HISTORY == unknown ]]; then unverified=yes; fi
     history=$RESTORE_SAME_CA:$RESTORE_HISTORY
     # What would happen, before anything does.
@@ -744,6 +765,8 @@ act_restore_apply() {
         restore_refuse "this server changed while the question was open: the backup does not know ${RESTORE_UNDONE:-the CA index of this server}."
         return 1
     fi
+    # The users too, as they are now: another session may have given a user a profile while the question was open.
+    if ! restore_users_clash "$files"; then ca_unlock; restore_refuse "$RESTORE_WHY"; return 1; fi
     if [[ $RESTORE_SAME_CA:$RESTORE_HISTORY != "$history" ]]; then ca_unlock; restore_refuse 'what this server knows of its CA changed while the question was open. Run the restore again.'; return 1; fi
     if [[ -e $DARBAN_PKI.pre-restore || -e $DARBAN_SERVER_DIR.pre-restore ]]; then
         ca_unlock; rm -rf -- "$stage"; fail "An earlier restore left $DARBAN_PKI.pre-restore or $DARBAN_SERVER_DIR.pre-restore. Move it away first."; return 1

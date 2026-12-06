@@ -121,7 +121,10 @@ func (s *Store) Migrate(req identity.Request, src Sources) (Migration, error) {
 	for _, u := range touched {
 		changed(u)
 	}
-	ix := indexOf(append(append([]*User{}, users...), fresh...))
+	ix, err := indexOf(s.indexPath(), append(append([]*User{}, users...), fresh...))
+	if err != nil {
+		return Migration{}, err
+	}
 	if !made {
 		if err := s.makeStore(fresh, ix); err != nil {
 			return Migration{}, err
