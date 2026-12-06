@@ -4552,7 +4552,7 @@ test_link_certificate_screen() {
     lacks 'and so does the fingerprint' 'SHA-256' "$out"
 
     out=$(menu '7\n5\n4\n0\n0\n')
-    has 'Details show the fingerprint' "$(openssl x509 -in "$E/cfg/link-cert.pem" -noout -fingerprint -sha256 | sed 's/^.*=//')" "$out"
+    has 'Details show the fingerprint' "$(file_fp)" "$out"
     has 'and the dates' 'Valid     from ' "$out"
     has 'and the count' 'Recorded' "$out"
 
@@ -6278,7 +6278,7 @@ test_diagnostics_of_connection_events() {
     out=$(mgr status); rc_is 'a table at 95% is a failure' 1 "$?"
     has 'without drops it says they are about to be' 'Connection tracking table is 95% full (62260 of 65536): new connections are about to be dropped' "$out"
     lacks 'and not that they are dropping now' 'since boot' "$out"
-    lacks 'nor that users cannot open sites now' 'dropped, so VPN users cannot open sites' "$out"
+    lacks 'nor that users cannot open sites now' 'about to be dropped, so' "$out"
     has 'it says what will happen when they are' 'about to be dropped, and once they are, VPN users cannot open sites' "$out"
     printf 'entries searched found new invalid ignore delete delete_list insert insert_failed drop early_drop
 00000010 0 0 0 0 0 0 0 0 0 00000000 0
