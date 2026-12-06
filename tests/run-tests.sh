@@ -1971,7 +1971,7 @@ test_blocked_destinations_read_the_settings_of_iran_alone() {
 }
 
 test_country_sites_go_outside_the_vpn() {
-    local out routes=$E/server/darban-direct.routes small=$E/server/darban-direct-small.routes file=$E/client.conf
+    local out info routes=$E/server/darban-direct.routes small=$E/server/darban-direct-small.routes file=$E/client.conf
     built_server
     geo_source 600
     out=$(menu '7\n7\n2\n2\n0\n0\n0\n')
@@ -2002,6 +2002,50 @@ test_country_sites_go_outside_the_vpn() {
     rc_is 'the file says so' '# darban-direct 1 android=no' "$(head -n 1 "$routes")"
     out=$(menu '7\n7\n2\n3\n0\n0\n0\n')
     has 'the same choice changes nothing' 'Same as now; nothing changed' "$out"
+    # Routes that cannot be built leave all three files as they were; routes that cannot be put in place are all removed.
+    info=$E/cfg/geo/direct.info
+    cp "$routes" "$E/routes.before"; cp "$small" "$E/small.before"; cp "$info" "$E/info.before"
+    out=$(DARBAN_TEST_FAIL=direct_write_build menu '7
+7
+2
+2
+0
+0
+0
+')
+    has 'routes that cannot be built keep the previous ones' 'the previous routes stay as they were' "$out"
+    cmp -s "$routes" "$E/routes.before"; rc_is 'the big routes file is byte-identical' 0 "$?"
+    cmp -s "$small" "$E/small.before"; rc_is 'and the small one' 0 "$?"
+    cmp -s "$info" "$E/info.before"; rc_is 'and the info file' 0 "$?"
+    out=$(DARBAN_TEST_FAIL=direct_write_rename menu '7
+7
+2
+3
+0
+0
+0
+')
+    has 'routes that cannot be put in place are all removed' 'are built again the next time' "$out"
+    ok_if 'the big routes file is gone' test ! -e "$routes"
+    ok_if 'the small one is gone' test ! -e "$small"
+    ok_if 'the info file is gone' test ! -e "$info"
+    out=$(menu '7
+7
+2
+2
+0
+0
+0
+')
+    ok_if 'the next run builds them again' test -e "$routes"
+    menu '7
+7
+2
+3
+0
+0
+0
+' >/dev/null
     out=$(menu '7\n7\n2\n7\n\n0\n0\n0\n')
     has 'another answer is asked again' 'Enter 1, 2 or 3.' "$out"
 

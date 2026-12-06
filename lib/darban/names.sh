@@ -91,7 +91,16 @@ names_commit() {
         if [[ -f $UNBOUND_RPZ ]]; then cp -a -- "$UNBOUND_RPZ" "$zone_old" && had_zone=1; fi
         if ! names_zone_write || ! unbound_apply; then
             NAME_LISTS=$old_lists NAMES_BLOCK=$old_block NAMES_ALLOW=$old_allow
-            if darban_failpoint names_back_zone; then false; elif (( had_zone )); then cp -a -- "$zone_old" "$UNBOUND_RPZ"; else rm -f -- "$UNBOUND_RPZ"; fi                 || { fail "The blocked names were not changed: ${NAMES_WHY:-$DNS_WHY}. The previous zone could not be put back either. Check: sudo darban status"; return 1; }
+            if darban_failpoint names_back_zone; then
+                false
+            elif (( had_zone )); then
+                cp -a -- "$zone_old" "$UNBOUND_RPZ"
+            else
+                rm -f -- "$UNBOUND_RPZ"
+            fi || {
+                fail "The blocked names were not changed: ${NAMES_WHY:-$DNS_WHY}. The previous zone could not be put back either. Check: sudo darban status"
+                return 1
+            }
             fail "The blocked names were not changed: ${NAMES_WHY:-$DNS_WHY}."
             return 1
         fi
