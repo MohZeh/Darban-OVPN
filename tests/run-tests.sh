@@ -10321,6 +10321,46 @@ test_g17_a_settings_file_darban_core_cannot_judge_is_never_written_over() {
     has 'it says why' 'could not check' "$out"
     has 'and nothing is saved' 'save 1' "$out"
     cmp -s "$E/cfg/config" "$E/config.start"; rc_is 'the file is as it was' 0 "$?"
+    # A darban-core that says 1 ("refused") but names no key has not judged the file either: that is never read as
+    # "nothing refused", so the file's values are not taken unchecked.
+    g17_core_config_exits 1
+    out=$(bash -c 'source <(sed "\$d" "$E/manager.sh"); set +eu; load_config; printf "%s\n" "${CONFIG_ISSUES[@]}"; echo "unchecked $CONFIG_UNCHECKED"; LINK_HOURS=6; save_config; echo "save $?"' 2>&1 </dev/null)
+    g17_core_back
+    has '1 with no key is said' 'could not check' "$out"
+    has 'and is not judged good' 'unchecked 1' "$out"
+    has 'and nothing is saved over it' 'save 1' "$out"
+    cmp -s "$E/cfg/config" "$E/config.start"; rc_is 'the file is still as it was' 0 "$?"
+}
+
+g17_core_config_exits() {
+    # g17_core_config_exits <code>: darban-core answers "config ..." with that code and nothing else, as an older
+    # darban-core without the settings would, and hands every other command to the real one.
+    mv "$E/lib/darban-core" "$E/lib/darban-core.real"
+    printf '#!/bin/bash\nif [[ $1 == config ]]; then exit %d; fi\nexec "%s" "$@"\n' "$1" "$E/lib/darban-core.real" >"$E/lib/darban-core"
+    chmod 755 "$E/lib/darban-core"
+}
+g17_core_back() { mv -f "$E/lib/darban-core.real" "$E/lib/darban-core"; }
+
+test_g17_settings_that_were_not_checked_never_build_the_rules() {
+    # The settings in memory are only the defaults when darban-core could not check the file: the rules built from
+    # them would silently take away every blocked destination. So blocking an address is refused, and the rules, the
+    # list of blocked destinations and the settings file stay as they were.
+    local out out2 rc nat=$E/cfg/nat.nft
+    built_server
+    out=$(mgr settings set blocked_addresses=5.6.7.8 --json); rc=$?
+    rc_is 'an address is blocked first' 0 "$rc"
+    cp "$nat" "$E/nat.before"; cp "$E/cfg/blocked.v4" "$E/blocked.before"; cp "$E/cfg/config" "$E/config.before"
+    g17_core_config_exits 2
+    out=$(menu '7\n7\n3\n1.2.3.4\n0\n0\n0\n')
+    out2=$(mgr settings set blocked_addresses=1.2.3.4 --json); rc=$?
+    g17_core_back
+    has 'the menu says why' 'could not check' "$out"
+    rc_is 'darban settings set is refused' 1 "$rc"
+    has 'as unavailable' '"reason":"unavailable"' "$(tr -d ' \n' <<<"$out2")"
+    cmp -s "$nat" "$E/nat.before"; rc_is 'the rules are as they were' 0 "$?"
+    cmp -s "$E/cfg/blocked.v4" "$E/blocked.before"; rc_is 'the blocked destinations are as they were' 0 "$?"
+    cmp -s "$E/cfg/config" "$E/config.before"; rc_is 'the settings file is as it was' 0 "$?"
+    lacks 'nothing claims the rules are back' 'so the previous rules were put back' "$out"
 }
 
 # RUN_TESTS_EXTRA=<file>: more tests, for Lint's checks of this runner itself.

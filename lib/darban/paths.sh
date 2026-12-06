@@ -209,8 +209,10 @@ CONFIG_ISSUES=()
 CONFIG_KEYS='DOWNLOAD_SSH_HOST DOWNLOAD_SSH_PORT DOWNLOAD_SSH_USER CLIENT_CERT_DAYS LINK_PORT LINK_HOURS UPDATE_CHECK BLOCK_COUNTRIES BLOCK_EXTRA COUNTRY_DIRECT DNS_SERVER DNS_UPSTREAM DNS_TLS DNS_FORCE DNS_DNSSEC NAME_LISTS NAMES_BLOCK NAMES_ALLOW TCP_MSS'
 declare -gA CONFIG_SEEN=()
 CONFIG_READ=0
-# 1 when darban-core could not judge the settings file: its values are not used, and nothing is saved over it.
+# 1 when darban-core could not judge the settings file: its values are not used, nothing is saved over it, and
+# nothing is built from them (config_checked). CONFIG_WHY says so, for the caller's message.
 CONFIG_UNCHECKED=0
+CONFIG_WHY=''
 # Normalized serial of the certificate OpenVPN serves; never listed, exported or revoked.
 SERVER_SERIAL=''
 # Action subshell exit codes besides 0 (done), 1 (refused/failed, reason printed) and 130 (Ctrl+C).

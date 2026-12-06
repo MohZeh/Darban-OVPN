@@ -823,6 +823,7 @@ act_settings_set() {
     # was refused or stopped half way after others were changed, with a partial record for each that was not.
     local pair key value i=0 rc=0
     ca_lock || return 1
+    config_checked || { fail "$CONFIG_WHY. Nothing was changed."; return "$ACT_UNAVAILABLE"; }
     for pair in "$@"; do
         key=${pair%%=*}
         case " $SETTINGS_SET_KEYS " in *" $key "*) ;; *) warn "$(safe_text "$key") is not a setting that applies at once; a plan changes it (darban settings plan)."; return "$ACT_INVALID" ;; esac

@@ -749,6 +749,7 @@ mss_apply() {
     # were. Needs the lock.
     local nat=$CONFIG_DIR/nat.nft net iface nat_new nat_old old=$TCP_MSS
     change_held || return 1
+    config_checked || { fail "$CONFIG_WHY. Nothing was changed."; return 1; }
     if [[ ! -f $nat ]]; then
         fail 'NAT on this server was not set up by this tool, so it has no TCP MSS rule to change. Nothing was changed.'
         return 1

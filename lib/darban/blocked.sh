@@ -69,6 +69,7 @@ blocked_apply() {
     # transaction. When anything fails, the rules that ran and both files stay as they were. Needs the lock.
     local nat=$CONFIG_DIR/nat.nft net iface cc lists=() block_new nat_new nat_old block_old had_block=0
     change_held || return 1
+    config_checked || { fail "$CONFIG_WHY.${BLOCKED_NOTE- Nothing was changed.}"; return 1; }
     if [[ ! -f $nat ]]; then
         fail "NAT on this server was not set up by this tool, so it cannot block destinations.${BLOCKED_NOTE- Nothing was changed.}"
         return 1

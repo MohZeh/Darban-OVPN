@@ -114,11 +114,25 @@ func TestACheckOfAFileNamesTheKeysItRefuses(t *testing.T) {
 	if rc := Run([]string{"check", "--key", "LINK_HOURS", "--value", "72"}, nil, &out, &errOut); rc != 0 {
 		t.Errorf("a good value by the file's name: %d", rc)
 	}
-	if rc := Run([]string{"check", "--key", "nothing", "--value", "1"}, nil, &out, &errOut); rc != 1 {
+	if rc := Run([]string{"check", "--key", "nothing", "--value", "1"}, nil, &out, &errOut); rc != 2 {
 		t.Errorf("no such key: %d", rc)
 	}
 	if rc := Run([]string{"check", "--key", "link_hours"}, nil, &out, &errOut); rc != 2 {
 		t.Errorf("no value: %d", rc)
+	}
+}
+
+func TestAFileTheCheckCannotJudgeIsNeverJudgedGood(t *testing.T) {
+	// 1 says some keys are refused, and names them; a file that cannot be read or is too large is 2, so a reader
+	// that takes 1 with no key for "nothing refused" never takes an unjudged file for a good one.
+	var out, errOut bytes.Buffer
+	big := "LINK_HOURS=24\n" + strings.Repeat("#", MaxFile)
+	if rc := Run([]string{"check", "--file", "-"}, strings.NewReader(big), &out, &errOut); rc != 2 || out.Len() != 0 {
+		t.Errorf("a file over MaxFile: %d, %q", rc, out.String())
+	}
+	out.Reset()
+	if rc := Run([]string{"check", "--file", filepath.Join(t.TempDir(), "none")}, nil, &out, &errOut); rc != 2 || out.Len() != 0 {
+		t.Errorf("a missing file: %d, %q", rc, out.String())
 	}
 }
 

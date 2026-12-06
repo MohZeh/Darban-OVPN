@@ -16,7 +16,8 @@ const Usage = `
 config check judges a value of one setting, by its name in the interface or in /etc/darban/config, or a whole
 settings file (- for standard input), against the one schema of the settings (internal/settings). It exits 0 when
 all is allowed, and 1 when not: for a value it says why on standard error, for a file it prints each key it refuses,
-one a line, in the order of the file; a key it does not know is not its to judge. config schema prints the schema,
+one a line, in the order of the file; a key it does not know is not its to judge. It exits 2 when it cannot judge:
+a file it cannot read, one too large or not lines, or a request it does not understand. config schema prints the schema,
 one key a line: its name, its key in the file or -, its kind, its group, whether OpenVPN restarts and its scope.
 `
 
@@ -31,7 +32,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	case err != nil:
 		fmt.Fprintf(stderr, "ERROR: %s\n", err)
-		return 1
+		return 2
 	}
 	return code
 }

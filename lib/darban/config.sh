@@ -163,9 +163,13 @@ load_config() {
     # said and replaced by its default, as before; when it cannot judge at all, no value of the file is used, and
     # nothing is saved over the file (save_config) until it can.
     CONFIG_UNCHECKED=0
-    bad=$(for key in DOWNLOAD_SSH_HOST DOWNLOAD_SSH_PORT DOWNLOAD_SSH_USER CLIENT_CERT_DAYS UPDATE_CHECK LINK_PORT LINK_HOURS             SHARE_ID_IN_PROFILE BLOCK_COUNTRIES COUNTRY_DIRECT DNS_SERVER DNS_TLS DNS_FORCE DNS_DNSSEC DNS_UPSTREAM NAME_LISTS             NAMES_BLOCK NAMES_ALLOW BLOCK_EXTRA TCP_MSS; do printf '%s=%s
-' "$key" "${!key}"; done         | "$DARBAN_CORE" config check --file - 2>/dev/null) || rc=$?
-    if (( rc != 0 && rc != 1 )); then
+    bad=$(for key in DOWNLOAD_SSH_HOST DOWNLOAD_SSH_PORT DOWNLOAD_SSH_USER CLIENT_CERT_DAYS UPDATE_CHECK LINK_PORT \
+            LINK_HOURS SHARE_ID_IN_PROFILE BLOCK_COUNTRIES COUNTRY_DIRECT DNS_SERVER DNS_TLS DNS_FORCE DNS_DNSSEC \
+            DNS_UPSTREAM NAME_LISTS NAMES_BLOCK NAMES_ALLOW BLOCK_EXTRA TCP_MSS; do
+              printf '%s=%s\n' "$key" "${!key}"
+          done | "$DARBAN_CORE" config check --file - 2>/dev/null) || rc=$?
+    # 1 means it refused the keys it printed; 1 with no key, or any other code, means it could not judge.
+    if (( rc != 0 && rc != 1 )) || { (( rc == 1 )) && [[ -z ${bad//[[:space:]]/} ]]; }; then
         CONFIG_ISSUES+=("darban-core could not check $CONFIG_FILE, so its settings are not used and nothing is saved over it.")
         CONFIG_UNCHECKED=1
         DOWNLOAD_SSH_HOST='' DOWNLOAD_SSH_PORT=22 DOWNLOAD_SSH_USER=root CLIENT_CERT_DAYS='' LINK_PORT='' LINK_HOURS=''
@@ -383,6 +387,14 @@ address_elsewhere() {
     if grep -qxF -- "$resolved" <<<"$mine"; then return 1; fi
     printf '%s\n' "${mine%%$'\n'*}"
 }
+config_checked() {
+    # Every writer that builds a file or rules from the settings in memory asks first. When load_config could not
+    # check the settings file, those settings are only the defaults, and what they would build would silently take
+    # away what the file holds: the blocked destinations, the blocked names, the DNS of clients. CONFIG_WHY says why.
+    (( ! CONFIG_UNCHECKED )) && return 0
+    CONFIG_WHY="darban-core could not check $CONFIG_FILE, so nothing is built from its settings until it can"
+    return 1
+}
 config_write() {
     # config_write <file>: the settings file as save_config writes it, from the settings in memory, into <file>:
     # the lines of $CONFIG_FILE this tool does not own kept, then each setting it owns. A plan of settings
@@ -393,45 +405,26 @@ config_write() {
     else
         : >"$out" || return 1
     fi
-    printf 'DOWNLOAD_SSH_HOST=%s
-DOWNLOAD_SSH_PORT=%s
-DOWNLOAD_SSH_USER=%s
-' "$DOWNLOAD_SSH_HOST" "$DOWNLOAD_SSH_PORT" "$DOWNLOAD_SSH_USER" >>"$out" || return 1
-    if [[ -n $CLIENT_CERT_DAYS ]]; then printf 'CLIENT_CERT_DAYS=%s
-' "$CLIENT_CERT_DAYS" >>"$out" || return 1; fi
-    if [[ -n $LINK_PORT ]]; then printf 'LINK_PORT=%s
-' "$LINK_PORT" >>"$out" || return 1; fi
-    if [[ -n $LINK_HOURS ]]; then printf 'LINK_HOURS=%s
-' "$LINK_HOURS" >>"$out" || return 1; fi
-    if [[ $UPDATE_CHECK == no ]]; then printf 'UPDATE_CHECK=no
-' >>"$out" || return 1; fi
-    if [[ -n $BLOCK_COUNTRIES ]]; then printf 'BLOCK_COUNTRIES=%s
-' "$BLOCK_COUNTRIES" >>"$out" || return 1; fi
-    if [[ -n $BLOCK_EXTRA ]]; then printf 'BLOCK_EXTRA=%s
-' "$BLOCK_EXTRA" >>"$out" || return 1; fi
-    if [[ $COUNTRY_DIRECT != no ]]; then printf 'COUNTRY_DIRECT=%s
-' "$COUNTRY_DIRECT" >>"$out" || return 1; fi
-    if [[ $DNS_SERVER == yes ]]; then printf 'DNS_SERVER=yes
-' >>"$out" || return 1; fi
-    if [[ -n $DNS_UPSTREAM ]]; then printf 'DNS_UPSTREAM=%s
-' "$DNS_UPSTREAM" >>"$out" || return 1; fi
-    if [[ $DNS_TLS == yes ]]; then printf 'DNS_TLS=yes
-' >>"$out" || return 1; fi
-    if [[ $DNS_FORCE == no ]]; then printf 'DNS_FORCE=no
-' >>"$out" || return 1; fi
-    if [[ $DNS_DNSSEC == no ]]; then printf 'DNS_DNSSEC=no
-' >>"$out" || return 1; fi
-    if [[ -n $NAME_LISTS ]]; then printf 'NAME_LISTS=%s
-' "$NAME_LISTS" >>"$out" || return 1; fi
-    if [[ -n $NAMES_BLOCK ]]; then printf 'NAMES_BLOCK=%s
-' "$NAMES_BLOCK" >>"$out" || return 1; fi
-    if [[ -n $NAMES_ALLOW ]]; then printf 'NAMES_ALLOW=%s
-' "$NAMES_ALLOW" >>"$out" || return 1; fi
+    printf 'DOWNLOAD_SSH_HOST=%s\nDOWNLOAD_SSH_PORT=%s\nDOWNLOAD_SSH_USER=%s\n' "$DOWNLOAD_SSH_HOST" "$DOWNLOAD_SSH_PORT" "$DOWNLOAD_SSH_USER" >>"$out" || return 1
+    if [[ -n $CLIENT_CERT_DAYS ]]; then printf 'CLIENT_CERT_DAYS=%s\n' "$CLIENT_CERT_DAYS" >>"$out" || return 1; fi
+    if [[ -n $LINK_PORT ]]; then printf 'LINK_PORT=%s\n' "$LINK_PORT" >>"$out" || return 1; fi
+    if [[ -n $LINK_HOURS ]]; then printf 'LINK_HOURS=%s\n' "$LINK_HOURS" >>"$out" || return 1; fi
+    if [[ $UPDATE_CHECK == no ]]; then printf 'UPDATE_CHECK=no\n' >>"$out" || return 1; fi
+    if [[ -n $BLOCK_COUNTRIES ]]; then printf 'BLOCK_COUNTRIES=%s\n' "$BLOCK_COUNTRIES" >>"$out" || return 1; fi
+    if [[ -n $BLOCK_EXTRA ]]; then printf 'BLOCK_EXTRA=%s\n' "$BLOCK_EXTRA" >>"$out" || return 1; fi
+    if [[ $COUNTRY_DIRECT != no ]]; then printf 'COUNTRY_DIRECT=%s\n' "$COUNTRY_DIRECT" >>"$out" || return 1; fi
+    if [[ $DNS_SERVER == yes ]]; then printf 'DNS_SERVER=yes\n' >>"$out" || return 1; fi
+    if [[ -n $DNS_UPSTREAM ]]; then printf 'DNS_UPSTREAM=%s\n' "$DNS_UPSTREAM" >>"$out" || return 1; fi
+    if [[ $DNS_TLS == yes ]]; then printf 'DNS_TLS=yes\n' >>"$out" || return 1; fi
+    if [[ $DNS_FORCE == no ]]; then printf 'DNS_FORCE=no\n' >>"$out" || return 1; fi
+    if [[ $DNS_DNSSEC == no ]]; then printf 'DNS_DNSSEC=no\n' >>"$out" || return 1; fi
+    if [[ -n $NAME_LISTS ]]; then printf 'NAME_LISTS=%s\n' "$NAME_LISTS" >>"$out" || return 1; fi
+    if [[ -n $NAMES_BLOCK ]]; then printf 'NAMES_BLOCK=%s\n' "$NAMES_BLOCK" >>"$out" || return 1; fi
+    if [[ -n $NAMES_ALLOW ]]; then printf 'NAMES_ALLOW=%s\n' "$NAMES_ALLOW" >>"$out" || return 1; fi
     # Only a checked whole number reaches the file, and from there the NAT rules.
     if [[ -n $TCP_MSS ]]; then
         darban_valid_mss "$TCP_MSS" || return 1
-        printf 'TCP_MSS=%d
-' "$((10#$TCP_MSS))" >>"$out" || return 1
+        printf 'TCP_MSS=%d\n' "$((10#$TCP_MSS))" >>"$out" || return 1
     fi
     chmod 600 "$out"
 }
