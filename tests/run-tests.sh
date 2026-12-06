@@ -3644,21 +3644,16 @@ test_status_exit_code_follows_the_checklist() {
 test_management_is_only_reported_when_it_works() {
     local out
     sed -i '/^management /d' "$SERVER_CONF"
-    printf 'management /run/test.sock unix
-' >> "$SERVER_CONF"
+    printf 'management /run/test.sock unix\n' >> "$SERVER_CONF"
     has 'a local socket line is available' 'single-client disconnect available' "$(mgr status)"
     sed -i '/^management /d' "$SERVER_CONF"
-    printf 'management 127.0.0.1 7505
-' >> "$SERVER_CONF"
+    printf 'management 127.0.0.1 7505\n' >> "$SERVER_CONF"
     has 'TCP on localhost is available' 'single-client disconnect available' "$(mgr status)"
     sed -i '/^management /d' "$SERVER_CONF"
-    printf 'management 192.0.2.5 7505
-' >> "$SERVER_CONF"
+    printf 'management 192.0.2.5 7505\n' >> "$SERVER_CONF"
     has 'TCP on another address is not' 'Management interface: not configured' "$(mgr status)"
     sed -i '/^management /d' "$SERVER_CONF"
-    printf 'management /run/a.sock unix
-management /run/b.sock unix
-' >> "$SERVER_CONF"
+    printf 'management /run/a.sock unix\nmanagement /run/b.sock unix\n' >> "$SERVER_CONF"
     has 'two management lines are not' 'Management interface: not configured' "$(mgr status)"
 }
 
@@ -4168,7 +4163,7 @@ def client_id(match):
     name = match.group(1)
     out = subprocess.run([core, 'ledger', 'client', 'find', '--dir', ledger, '--name', name], capture_output=True, text=True).stdout
     for line in out.splitlines():
-        fields = line.split('	')
+        fields = line.split('\t')
         if fields[0] == 'id' and len(fields) > 1:
             return fields[1]
     return name
@@ -4187,25 +4182,19 @@ while True:
     with conn:
         conn.settimeout(3)
         try:
-            conn.sendall(b">INFO:OpenVPN Management Interface Version 5 -- type 'help' for more info
-")
+            conn.sendall(b">INFO:OpenVPN Management Interface Version 5 -- type 'help' for more info\r\n")
             if conn.recv(1024).startswith(b'quit'):
                 continue
             with open(reply) as handle:
                 text = re.sub(r'@id:([^@]+)@', client_id, handle.read())
-            conn.sendall(text.replace('
-', '
-').encode())
+            conn.sendall(text.replace('\n', '\r\n').encode())
             conn.recv(1024)
         except OSError:
             pass
 PY
-    printf 'TITLE	OpenVPN
-END
-' > "$E/mgmt-reply"
+    printf 'TITLE\tOpenVPN\nEND\n' > "$E/mgmt-reply"
     sed -i '/^management /d' "$SERVER_CONF"
-    printf 'management %s unix
-' "$E/mgmt.sock" >> "$SERVER_CONF"
+    printf 'management %s unix\n' "$E/mgmt.sock" >> "$SERVER_CONF"
     python3 -I "$E/mgmt-stub.py" "$E/mgmt.sock" "$E/mgmt-reply" "$E/lib/darban-core" "$E/varlib/clients" >/dev/null 2>&1 </dev/null &
     for _ in {1..50}; do [[ -S $E/mgmt.sock ]] && break; sleep 0.1; done
 }

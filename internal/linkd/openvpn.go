@@ -79,7 +79,7 @@ func connectedClients(m *mgmt.Endpoint, timeout time.Duration) map[string]int64 
 	}
 	since := map[string]int64{}
 	for _, line := range lines {
-		fields := strings.Split(line, "	")
+		fields := strings.Split(line, "\t")
 		if len(fields) > 8 && fields[0] == "CLIENT_LIST" && isDigits(fields[8]) {
 			began, err := strconv.ParseInt(fields[8], 10, 64)
 			if err != nil {

@@ -83,6 +83,13 @@ link_sees_connections() {
     mgmt_available
 }
 mgmt_available() {
-    # True only when mgmt_kill_client could really use it: one local management line in server.conf.
-    mgmt_core available 2>/dev/null
+    # True only when mgmt_kill_client could really use it: one local management line in server.conf (a unix socket, or
+    # TCP on localhost), as darban-core mgmt reads it. Plain Bash, so darban list starts no extra process.
+    local spec addr port extra
+    spec=$(awk '$1=="management" {n++; s=$2 "\t" $3 "\t" $4} END {if(n==1) print s}' "$DARBAN_SERVER_CONF" 2>/dev/null)
+    [[ -n $spec ]] || return 1
+    IFS=$'\t' read -r addr port extra <<<"$spec"
+    [[ -z $extra ]] || return 1
+    [[ $port == unix ]] && return 0
+    [[ $addr == 127.0.0.1 || $addr == localhost || $addr == ::1 ]] && [[ $port =~ ^[0-9]+$ ]]
 }
