@@ -380,7 +380,7 @@ act_unblock_address() {
 act_update_lists() {
     # act_update_lists: a new copy of the list of each blocked country, applied at once. Also what darban-geo.timer
     # runs each day, through "darban geo-update". 1: a list was not updated, and its last copy stays in use.
-    local cc failed=0 summary=''
+    local cc failed=0 summary='' number=0 total=0
     geo_migrate || true
     if [[ -z $BLOCK_COUNTRIES ]]; then
         info 'No country is blocked, so no list is used. Item 1 chooses them.'
@@ -391,7 +391,10 @@ act_update_lists() {
         fi
         return 0
     fi
+    for cc in $BLOCK_COUNTRIES; do total=$((total + 1)); done
     for cc in $BLOCK_COUNTRIES; do
+        number=$((number + 1))
+        job_step "$number" "$total"
         info "Downloading the list of $(country_name "$cc")..."
         if ! country_fetch "$cc"; then
             failed=1

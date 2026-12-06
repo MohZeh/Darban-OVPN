@@ -57,6 +57,8 @@ var Kinds = map[string][]string{
 	"member":  {"user", "profile", "event"},
 	"limit":   {"user", "what", "value"},
 	"partial": {"what", "id", "detail"},
+	// darban job start: the job that was started, by its ID, and its kind (G15).
+	"job": {"id", "what"},
 }
 
 // MaxInput is the most JSON reads.

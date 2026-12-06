@@ -1,0 +1,259 @@
+#!/usr/bin/env bash
+# Long-running jobs (G15, #122): refreshing the lists of countries and of names, a backup, a restore, getting a
+# certificate, an update. "darban job start KIND" makes the job in /var/lib/darban/jobs (darban-core job, internal/jobs),
+# has systemd-run start it as the transient unit darban-job-<ID>, and prints its ID; the unit runs "darban job run",
+# which runs the act_ function of the kind, as it runs from the menu, and writes the steps, the last lines of its
+# output and how it ended into the job's file. "darban job get ID" and "darban job list" read it, whoever started the
+# job and whatever has restarted since. One job runs at a time: a second is refused as busy.
+# docs/design/jobs.md says what the contract is and in which order the locks are taken. A part of bin/darban, which
+# sources it after lib/darban/restore.sh.
+#
+# Exit status of darban job: 0 done, 1 failed (a second job: busy), 2 usage.
+
+job_usage() {
+    cat <<'EOF2'
+Usage: darban job start KIND [ARGUMENT]... [--json]
+       darban job get ID [--json]
+       darban job list [--state queued|running|done|failed|interrupted] [--json]
+KIND is geo.refresh (the lists of countries), dns.refresh (the lists of names), backup.now, cert.get (a trusted
+certificate for the link page), update.run [VERSION], restore.run FILE --ca-fingerprint SHA256 [--accept-unverified],
+restore.resume or restore.rollback. Only one job runs at a time; a second is refused as "busy".
+EOF2
+}
+job_bad() {
+    # job_bad <what is wrong>: says so and how the command is used, on standard error.
+    printf 'ERROR: %s\n\n' "$1" >&2
+    job_usage >&2
+}
+job_core() {
+    # job_core <command> [option]...: darban-core job, on the folder of the jobs.
+    "$DARBAN_CORE" job "$1" --dir "$JOBS_DIR" "${@:2}"
+}
+job_kind_steps() {
+    # job_kind_steps <kind>: how many steps a job of the kind starts with (an action says more, job_step); fails for a
+    # name that is not a kind.
+    case $1 in
+        restore.run) printf '4' ;;
+        geo.refresh|dns.refresh|backup.now|cert.get|update.run|restore.resume|restore.rollback) printf '1' ;;
+        *) return 1 ;;
+    esac
+}
+job_step() {
+    # job_step <n> <of>: the job this action runs in is at step n of "of"; the percent is what is done before it. It
+    # does nothing for an action that runs anywhere else, and never fails the action.
+    local percent=''
+    [[ -n ${DARBAN_JOB_ID:-} ]] || return 0
+    if (( $2 > 1 )); then percent=$(( ($1 - 1) * 100 / $2 )); fi
+    job_core step --id "$DARBAN_JOB_ID" --n "$1" --steps "$2" ${percent:+--percent "$percent"} >/dev/null 2>&1 || true
+}
+job_args_ok() {
+    # job_args_ok <kind> [argument]...: the arguments of the kind, or says what is wrong and returns 2.
+    local kind=$1 file='' fingerprint=''
+    shift
+    case $kind in
+        update.run)
+            (( $# <= 1 )) || { job_bad 'update.run takes a version, or none for the latest.'; return 2; }
+            if (( $# == 1 )) && ! valid_version "$1"; then job_bad "$1 is not a version."; return 2; fi ;;
+        restore.run)
+            file=${1:-}
+            if (( $# )); then shift; fi
+            while (( $# )); do
+                case $1 in
+                    --ca-fingerprint) fingerprint=${2:-}; shift 2 || shift ;;
+                    --accept-unverified) shift ;;
+                    *) job_bad "restore.run does not take $(safe_text "$1")."; return 2 ;;
+                esac
+            done
+            valid_abs_path "$file" || { job_bad 'restore.run takes the opened backup, as a full path that starts with /.'; return 2; }
+            fingerprint_hex "$fingerprint" >/dev/null || { job_bad 'restore.run needs --ca-fingerprint, the SHA-256 fingerprint of the CA the backup must hold.'; return 2; } ;;
+        *) (( $# == 0 )) || { job_bad "$kind takes no argument."; return 2; } ;;
+    esac
+}
+job_start() {
+    # job_start <kind> [argument]...: the job is made and started; its ID is JOB_ID. 1: it was not started, and JOB_WHY
+    # says why: busy (another job runs), or error. 2: usage. The job lock is held by darban-core only while the job is
+    # made, never here: the process of the job takes its own locks after this has returned.
+    local kind=$1 steps actor=root out rc=0
+    shift
+    steps=$(job_kind_steps "$kind") || { job_bad "No such kind of job: $(safe_text "$kind")"; return 2; }
+    job_args_ok "$kind" "$@" || return 2
+    if [[ ${SUDO_USER:-} =~ ^[A-Za-z_][A-Za-z0-9_.-]{0,31}$ ]]; then actor=$SUDO_USER; fi
+    JOB_ID='' JOB_WHY=error
+    out=$(job_core new --kind "$kind" --actor "$actor" --gen "${DARBAN_GEN-}" --steps "$steps" 2>&1) || rc=$?
+    if (( rc != 0 )); then
+        case $out in
+            'REFUSED: busy'*) JOB_WHY=busy; fail 'Another job is running; only one runs at a time. See it: sudo darban job list --state running' ;;
+            *) fail "The job could not be made: $(safe_text "${out##*ERROR: }")" ;;
+        esac
+        return 1
+    fi
+    JOB_ID=$out
+    if ! systemd-run --quiet --collect --unit="darban-job-$JOB_ID" --description="Darban job $kind" -- \
+        "$SBIN_DIR/darban" job run "$JOB_ID" "$kind" "$@" >/dev/null 2>&1; then
+        job_core fail --id "$JOB_ID" --text 'The job could not be started: systemd-run failed.' --code unavailable >/dev/null 2>&1 || true
+        fail 'The job could not be started: systemd-run failed.'
+        return 1
+    fi
+}
+job_body() {
+    # job_body <act_ function or screen> [argument]...: runs in the subshell of run_action. The records it wrote are
+    # the result of the job, kept in JOB_RESULT_FILE, since a subshell sets nothing in the process of the job.
+    local data='' rc=0
+    capture_records data "$@" || rc=$?
+    printf '%s' "$data" >"$JOB_RESULT_FILE"
+    return "$rc"
+}
+job_update() {
+    # job_update [version]: the update the job asks for, or the latest release.
+    local version=${1:-}
+    if [[ -z $version ]]; then
+        check_release || true
+        case $RELEASE_STATE in
+            new) version=$RELEASE_LATEST ;;
+            current|none) info "v$DARBAN_VERSION is the latest version; nothing was changed."; return 0 ;;
+            *) fail 'The latest release cannot be known now: GitHub did not answer, or its answer is not a version.'; return "$ACT_UNAVAILABLE" ;;
+        esac
+    fi
+    job_body act_update_install "$version"
+}
+job_do() {
+    # job_do <kind> [argument]...: the action the kind stands for. It is the action of the menu and of the commands,
+    # not a copy of it; a restore is the restore of "darban restore", with its journal.
+    local kind=$1 host
+    shift
+    case $kind in
+        geo.refresh) job_body act_update_lists ;;
+        dns.refresh) job_body act_update_name_lists ;;
+        backup.now) job_body act_backup_now ;;
+        restore.run) job_body scr_restore_from "$@" --confirmed ;;
+        restore.resume) job_body act_restore_resume ;;
+        restore.rollback) job_body act_restore_rollback ;;
+        cert.get)
+            host=$(domain)
+            if [[ -z $host ]] || ! valid_endpoint "$host" || { host_is_ip "$host" && is_private_ip "$host"; }; then
+                fail "Let's Encrypt cannot give a certificate for ${host:-no address}: set the server address first, to a public one."
+                return "$ACT_UNAVAILABLE"
+            fi
+            job_body act_link_cert_set "$host" letsencrypt ;;
+        update.run) job_update "$@" ;;
+    esac
+}
+job_run() {
+    # job_run <ID> <kind> [argument]...: the process of a job, which systemd-run starts (darban job start). It holds the
+    # run file of the job for as long as it lives, so a reader knows by it that the job is still going. A boot, a kill or
+    # a crash lets it go, and the next read marks a job that did not end as interrupted. The output goes to the job's file
+    # as it comes, cleaned; how it ended is written last, by darban-core and no other part of this tool: an update has
+    # replaced the files of this tool by then, and nothing after it takes the CA lock, whose check of the generation
+    # (ca_lock, N30-08) would refuse. Nothing here holds a lock while a person is asked: the job asks nobody.
+    local id=$1 kind=$2 rc=0 state out result why code
+    shift 2
+    if [[ ! $id =~ ^[0-9a-f]{32}$ ]] || ! job_kind_steps "$kind" >/dev/null; then job_bad 'job run takes the ID and the kind of a job that was started.'; return 2; fi
+    exec {JOB_RUN_FD}>>"$JOBS_DIR/$id.run" || { fail 'The run file of the job cannot be opened.'; return 1; }
+    # The flock of the system, whatever else is first in PATH: a reader decides from this lock that the job is alive.
+    command -p flock -n "$JOB_RUN_FD" || { fail 'This job is run by another process.'; return 1; }
+    out=$(job_core get --id "$id" 2>/dev/null) || out=''
+    state=$(awk -F '\t' '$1 == "state" {print $2}' <<<"$out")
+    [[ $state == queued ]] || { fail "This job is not waiting to run: it is ${state:-not there}."; return 1; }
+    [[ $(awk -F '\t' '$1 == "kind" {print $2}' <<<"$out") == "$kind" ]] || { fail 'This is a job of another kind.'; return 1; }
+    job_core begin --id "$id" || return 1
+    DARBAN_JOB_ID=$id
+    # Not registered with darban_tmp_register: the subshell of run_action removes what is, when it ends, and these are
+    # read after it.
+    JOB_RESULT_FILE=$(mktemp) && JOB_RC_FILE=$(mktemp) && JOB_OUT_FILE=$(mktemp) || { job_core fail --id "$id" --text 'No temporary file could be made.' --code internal; return 1; }
+    trap 'rm -f -- "$JOB_RESULT_FILE" "$JOB_RC_FILE" "$JOB_OUT_FILE"' EXIT
+    { run_action job_do "$kind" "$@"; printf '%s' "$ACTION_RAW_RC" >"$JOB_RC_FILE"; } 2>&1 \
+        | tee -- "$JOB_OUT_FILE" | job_core pump --id "$id" || true
+    rc=$(<"$JOB_RC_FILE") || rc=1
+    [[ $rc =~ ^[0-9]{1,3}$ ]] || rc=1
+    result=$(tr '\t\n' ' ;' <"$JOB_RESULT_FILE")
+    if (( rc == 0 )); then
+        job_core finish --id "$id" --text "$result" || rc=1
+    else
+        why=$(grep -v '^[[:space:]]*$' "$JOB_OUT_FILE" | tail -n 1) || why=''
+        case $rc in
+            "$ACT_INVALID") code=invalid ;;
+            "$ACT_CONFLICT") code=conflict ;;
+            "$ACT_NOT_FOUND") code=not_found ;;
+            "$ACT_UNAVAILABLE") code=unavailable ;;
+            "$ACT_PARTIAL") code='' why="Done in part: ${why:-see the output}" ;;
+            *) code=internal ;;
+        esac
+        job_core fail --id "$id" --text "${why:-The job failed.}" ${code:+--code "$code"} || true
+    fi
+    if (( rc != 0 )); then return 1; fi
+}
+job_show() {
+    # job_show <ID>: a job for a person, from what darban-core job get says.
+    local key value
+    while IFS=$'\t' read -r key value; do
+        case $key in
+            job) kv Job "$value" ;;
+            kind) kv Kind "$value" ;;
+            state) kv State "$value" ;;
+            step) kv Step "$value" ;;
+            percent) if [[ $value != - ]]; then kv Percent "$value%"; fi ;;
+            actor) kv Actor "$value" ;;
+            started) kv Started "$value" ;;
+            ended) kv Ended "$value" ;;
+            result) kv Result "$value" ;;
+            error) kv Error "$value" ;;
+            code) kv Code "$value" ;;
+            output) say "    $value" ;;
+        esac
+    done
+}
+job_command() {
+    # job_command start|get|list|run [argument]...: darban job.
+    local verb=${1:-} json=0 state="" arg out rc=0 id kind jstate step steps percent
+    local -a words=()
+    case $verb in -h|--help|help|'') job_usage; if [[ -z $verb ]]; then return 2; fi; return 0 ;; esac
+    shift
+    if [[ $verb == run ]]; then job_run "$@"; return; fi
+    while (( $# )); do
+        arg=$1
+        shift
+        case $arg in
+            --json) json=1 ;;
+            --state)
+                [[ $verb == list && -n ${1:-} ]] || { job_bad '--state is for job list, and takes a state.'; return 2; }
+                state=$1
+                shift ;;
+            *) words+=("$arg") ;;
+        esac
+    done
+    case $verb in
+        start)
+            (( ${#words[@]} >= 1 )) || { job_bad 'job start takes the kind of the job.'; return 2; }
+            job_start "${words[@]}" || rc=$?
+            if (( json )); then
+                if (( rc == 0 )); then
+                    printf 'job\t%s\t%s\n' "$JOB_ID" "${words[0]}" | "$DARBAN_CORE" cli result --command 'job start' --status ok --exit 0
+                elif (( rc == 1 )); then
+                    "$DARBAN_CORE" cli result --command 'job start' --status failed --exit 1 --reason "${JOB_WHY:-error}" </dev/null
+                fi
+            elif (( rc == 0 )); then
+                ok "Started job $JOB_ID (${words[0]}). Follow it: sudo darban job get $JOB_ID"
+            fi
+            return "$rc" ;;
+        get)
+            (( ${#words[@]} == 1 )) || { job_bad 'job get takes the ID of a job.'; return 2; }
+            if (( json )); then
+                job_core get --id "${words[0]}" --json && return 0
+                "$DARBAN_CORE" cli result --command 'job get' --status failed --exit 1 --reason not_found </dev/null
+                return 1
+            fi
+            out=$(job_core get --id "${words[0]}" 2>&1) || { fail "No job has the ID $(safe_text "${words[0]}")."; return 1; }
+            job_show <<<"$out" ;;
+        list)
+            (( ${#words[@]} == 0 )) || { job_bad 'job list takes no argument.'; return 2; }
+            case $state in ''|queued|running|done|failed|interrupted) ;; *) job_bad "$(safe_text "$state") is not a state of a job."; return 2 ;; esac
+            if (( json )); then job_core list ${state:+--state "$state"} --json; return; fi
+            out=$(job_core list ${state:+--state "$state"}) || return 1
+            if [[ -z $out ]]; then info 'No job.'; return 0; fi
+            while IFS=$'\t' read -r id kind jstate step steps percent _; do
+                if [[ $percent == - ]]; then percent=''; fi
+                say "$id  $kind  $jstate  step $step of $steps${percent:+ ($percent%)}"
+            done <<<"$out" ;;
+        *) job_bad "No such command: job $(safe_text "$verb")"; return 2 ;;
+    esac
+}
