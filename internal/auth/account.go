@@ -25,14 +25,16 @@ func (s *Service) Password(in ChangePassword) (err error) {
 	if cur, err = s.Recheck(in.Recheck); err != nil {
 		return err
 	}
+	var seen string
 	err = s.Identity.Account(cur.Request, "account.password", func(p *identity.Person) (bool, error) {
 		p.Password = hash
+		seen = stamp(p)
 		return true, nil
 	})
 	if err != nil {
 		return err
 	}
-	return s.endOthers(cur)
+	return s.keepOnly(cur, seen)
 }
 
 // Enrolment is a new TOTP secret, shown once, and the otpauth link of its QR code.
@@ -80,6 +82,7 @@ func (s *Service) TOTPConfirm(in Confirm) (err error) {
 	if cur, err = s.checked(in.Use, "account.totp_confirm"); err != nil {
 		return err
 	}
+	var seen string
 	err = s.Identity.Account(cur.Request, "account.totp_confirm", func(p *identity.Person) (bool, error) {
 		t := p.TOTP
 		secret := ""
@@ -96,12 +99,13 @@ func (s *Service) TOTPConfirm(in Confirm) (err error) {
 			return false, fmt.Errorf("%w: the code is not the secret's", ErrSignIn)
 		}
 		p.TOTP = &identity.TOTP{Secret: secret, Active: true, LastStep: max(step, t.LastStep)}
+		seen = stamp(p)
 		return true, nil
 	})
 	if err != nil {
 		return err
 	}
-	return s.endOthers(cur)
+	return s.keepOnly(cur, seen)
 }
 
 // TOTPDisable is the verb account.totp_disable: after the password and the current code, TOTP is off, its secret
@@ -112,12 +116,14 @@ func (s *Service) TOTPDisable(in Recheck) (err error) {
 	if cur, err = s.Recheck(in); err != nil {
 		return err
 	}
+	var seen string
 	err = s.Identity.Account(cur.Request, "account.totp_disable", func(p *identity.Person) (bool, error) {
 		p.TOTP = nil
+		seen = stamp(p)
 		return true, nil
 	})
 	if err != nil {
 		return err
 	}
-	return s.endOthers(cur)
+	return s.keepOnly(cur, seen)
 }

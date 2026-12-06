@@ -38,7 +38,14 @@ type session struct {
 	Address string  `json:"address"`
 	Created int64   `json:"created"`
 	Seen    int64   `json:"seen"`
+	// Stamp is the stamp of the person's credentials the session was opened with (stamp). A session kept by an
+	// older version has none, and is refused at its next use.
+	Stamp string `json:"stamp,omitempty"`
 }
+
+// Credentials is the stamp of a person's credentials as the directory holds them now, and whether they may hold a
+// session at all (Service.credentials).
+type Credentials func(person string) (stamp string, ok bool, err error)
 
 type sessionFile struct {
 	Version  int       `json:"version"`
@@ -72,6 +79,8 @@ func (f *sessionFile) Validate() error {
 			return fmt.Errorf("session %d: not an address", i+1)
 		case x.Created < 1 || x.Seen < x.Created:
 			return fmt.Errorf("session %d: the times are not valid", i+1)
+		case x.Stamp != "" && !hex64.MatchString(x.Stamp):
+			return fmt.Errorf("session %d: not a stamp", i+1)
 		}
 		ids[x.ID], hashes[x.Hash] = true, true
 	}
@@ -157,8 +166,11 @@ func random(n int) (string, error) {
 	return hex.EncodeToString(raw), nil
 }
 
-// open begins a session of person, and returns its token, which is not kept.
-func (s *Sessions) open(person string, ch Channel, addr netip.Addr) (Granted, error) {
+// open begins a session of person, and returns its token, which is not kept. seen is the stamp of the credentials
+// the sign-in checked; under the sessions' lock it must still be the person's, or the sign-in is refused. A reset
+// that saved the directory before this check is seen here; one that saves it after ends this session when it ends
+// the person's sessions, which waits for this lock; one whose end of sessions never ran is caught by use (B4-02).
+func (s *Sessions) open(person string, ch Channel, addr netip.Addr, seen string, creds Credentials) (Granted, error) {
 	token, err := random(32)
 	if err != nil {
 		return Granted{}, err
@@ -169,6 +181,13 @@ func (s *Sessions) open(person string, ch Channel, addr netip.Addr) (Granted, er
 	}
 	var out Granted
 	err = s.change(func(f *sessionFile, now time.Time) error {
+		current, ok, err := creds(person)
+		if err != nil {
+			return err
+		}
+		if !ok || seen == "" || current != seen {
+			return ErrSignIn
+		}
 		var mine []int
 		for i, x := range f.Sessions {
 			if x.Person == person {
@@ -189,16 +208,16 @@ func (s *Sessions) open(person string, ch Channel, addr netip.Addr) (Granted, er
 		}
 		t := now.Unix()
 		f.Sessions = append(f.Sessions, session{ID: id, Hash: tokenHash(token), Person: person, Channel: ch,
-			Address: addr.String(), Created: t, Seen: t})
+			Address: addr.String(), Created: t, Seen: t, Stamp: seen})
 		out = Granted{Session: id, Token: token, Person: person, Expires: t + int64(TotalLife/time.Second)}
 		return nil
 	})
 	return out, err
 }
 
-// use finds the session of token on ch, and makes now its last use. still says whether its person may still use it;
-// when not, the session ends.
-func (s *Sessions) use(token string, ch Channel, addr netip.Addr, still func(person string) (bool, error)) (Current, error) {
+// use finds the session of token on ch, and makes now its last use. Its person must still be allowed a session, with
+// the credentials the session was opened with; when not, the session ends.
+func (s *Sessions) use(token string, ch Channel, addr netip.Addr, creds Credentials) (Current, error) {
 	var cur Current
 	hash := tokenHash(token)
 	err := s.change(func(f *sessionFile, now time.Time) error {
@@ -212,11 +231,11 @@ func (s *Sessions) use(token string, ch Channel, addr netip.Addr, still func(per
 			return ErrSession
 		}
 		x := &f.Sessions[found]
-		ok, err := still(x.Person)
+		current, ok, err := creds(x.Person)
 		if err != nil {
 			return err
 		}
-		if !ok {
+		if !ok || x.Stamp == "" || current != x.Stamp {
 			f.Sessions = append(f.Sessions[:found], f.Sessions[found+1:]...)
 			return nil
 		}
@@ -306,4 +325,22 @@ func (s *Service) EndOthers(in Use) (err error) {
 
 func (s *Service) endOthers(cur Current) error {
 	return s.sessions().end(cur.Person, func(x *session) bool { return x.ID != cur.Session })
+}
+
+// keepOnly ends every session of the caller's but the one asking, which now keeps seen, the stamp of the credentials
+// the caller has just changed: their own change ends their other sessions, never the one that made it.
+func (s *Service) keepOnly(cur Current, seen string) error {
+	return s.sessions().change(func(f *sessionFile, _ time.Time) error {
+		kept := f.Sessions[:0]
+		for _, x := range f.Sessions {
+			if x.Person == cur.Person && x.ID == cur.Session {
+				x.Stamp = seen
+			} else if x.Person == cur.Person {
+				continue
+			}
+			kept = append(kept, x)
+		}
+		f.Sessions = kept
+		return nil
+	})
 }

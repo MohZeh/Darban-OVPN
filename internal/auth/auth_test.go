@@ -253,6 +253,50 @@ func TestChangesOfAPersonEndTheirSessions(t *testing.T) {
 	}
 }
 
+// B4-02: a sign-in whose password was checked before a reset never holds a session after it, whichever step of the
+// reset comes between the check and the session.
+func TestSignInRacesAReset(t *testing.T) {
+	f := newFixture(t)
+	g := f.owner(t)
+	addr := netip.MustParseAddr(home)
+	const next = "amber lantern 7 field"
+
+	// verify, then the reset (the directory, then the end of the sessions), then open.
+	seen, err := f.verify(Local, addr, g.Person, password, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Identity.ResetPassword(root, g.Person, next); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.sessions().open(g.Person, Local, addr, seen, f.credentials); !errors.Is(err, ErrSignIn) {
+		t.Errorf("a session opened after the reset: %v", err)
+	}
+
+	// verify, open, then a reset whose end of the sessions never ran (it stopped between the two steps).
+	seen, err = f.verify(Local, addr, g.Person, next, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	late, err := f.sessions().open(g.Person, Local, addr, seen, f.credentials)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Session(use(late, Local, home)); err != nil {
+		t.Fatalf("the session before the reset: %v", err)
+	}
+	bare := &identity.Store{Path: f.Identity.Path, Now: f.Now}
+	if err := bare.ResetPassword(root, g.Person, password); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Session(use(late, Local, home)); !errors.Is(err, ErrSession) {
+		t.Errorf("the session lives on after the reset: %v", err)
+	}
+	if _, err := f.Session(use(g, Local, home)); !errors.Is(err, ErrSession) {
+		t.Errorf("the first session lives on after the resets: %v", err)
+	}
+}
+
 func TestTOTP(t *testing.T) {
 	f := newFixture(t)
 	g := f.owner(t)
