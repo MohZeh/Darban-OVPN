@@ -14,7 +14,7 @@
    title: TITLE='refactor: ...' python3 scripts/check-modules.py <base>. Without them, only 1, 2, 3 and 5 run.
 5. What only OpenVPN has is used only behind the engine boundary: lib/darban/engine.sh and the modules it owns,
    lib/darban/sessions.sh and lib/darban/pki.sh. Anywhere else in the manager, outside comments, none of these
-   appears: Easy-RSA, the management interface (mgmt_* and socat), the parsing of its status (connected_rows,
+   appears: Easy-RSA, the management interface (mgmt_*), the parsing of its status (connected_rows,
    CLIENT_LIST, "status 3"), the openvpn binary, a push line of server.conf, and the client-connect and
    client-disconnect lines. The other modules call the engine_* functions instead. ENGINE_ALLOWED lists the few
    exceptions, each with its reason.
@@ -48,7 +48,7 @@ DECLARATION = re.compile(r'^(?:declare|typeset|readonly|export|local)\b')
 ENGINE = {f'{MODULES}/{name}' for name in ('engine.sh', 'sessions.sh', 'pki.sh')}
 ENGINE_DETAILS = {
     'Easy-RSA': re.compile(r'\brun_easyrsa\b|\bDARBAN_EASYRSA\b|\beasyrsa\b'),
-    'the management interface': re.compile(r'\bmgmt_[a-z_]+\b|\bsocat\b'),
+    'the management interface': re.compile(r'\bmgmt_[a-z_]+\b'),
     'the status of the management interface': re.compile(r'\bconnected_rows\b|\bCLIENT_LIST\b|status 3\b'),
     'the openvpn binary': re.compile(r'(?<![\w/-])openvpn\s+--'),
     'a push line': re.compile(r'(?<![\w-])push "'),

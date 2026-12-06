@@ -519,24 +519,6 @@ func TestEventsOn(t *testing.T) {
 	}
 }
 
-func TestManagementAddress(t *testing.T) {
-	dir := t.TempDir()
-	conf := filepath.Join(dir, "server.conf")
-	for _, c := range []struct{ line, network, address string }{
-		{"management mgmt.sock unix", "unix", filepath.Join(dir, "mgmt.sock")},
-		{"management /run/m.sock unix", "unix", "/run/m.sock"},
-		{"management 127.0.0.1 7505", "tcp", "127.0.0.1:7505"},
-		{"management 0.0.0.0 7505", "", ""},
-		{"management 127.0.0.1 7505 pw", "", ""},
-	} {
-		os.WriteFile(conf, []byte(c.line+"\n"), 0o600)
-		m := managementAddress(conf)
-		if (m == nil) != (c.network == "") || (m != nil && (m.network != c.network || m.address != c.address)) {
-			t.Errorf("%s: got %+v", c.line, m)
-		}
-	}
-}
-
 func TestLinkRemovalWaitsForTheLinkService(t *testing.T) {
 	// A download and a removal take turns on the link files, so the record of a removed link never comes back.
 	dir := t.TempDir()

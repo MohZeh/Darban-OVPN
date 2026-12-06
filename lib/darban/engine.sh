@@ -48,8 +48,13 @@ engine_revoke() {
 
 # ---------- sessions ----------
 engine_sessions_available() { mgmt_available; }
+engine_sessions_option() {
+    # engine_sessions_option: fills ENGINE_SESSIONS_OPTION with the option that makes darban-core index --view table ask
+    # for who is connected itself, in the same call: no further process, with the same lock and deadline.
+    ENGINE_SESSIONS_OPTION=(--management "$DARBAN_SERVER_CONF")
+}
 # What the server needs before it can say who is connected, for the words of a screen.
-engine_sessions_need() { printf 'a local management interface in server.conf, and socat'; }
+engine_sessions_need() { printf 'a local management interface in server.conf'; }
 engine_sessions() {
     # One line per connected client, tab-separated: name, address, connected since, since as epoch, bytes received,
     # bytes sent, transport (connected_rows, lib/darban/sessions.sh). Fails when the server cannot answer.

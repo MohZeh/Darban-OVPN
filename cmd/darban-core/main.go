@@ -38,6 +38,7 @@ import (
 	"github.com/MohZeh/Darban-OVPN/internal/identity"
 	"github.com/MohZeh/Darban-OVPN/internal/ledger"
 	"github.com/MohZeh/Darban-OVPN/internal/linkd"
+	"github.com/MohZeh/Darban-OVPN/internal/mgmt"
 	"github.com/MohZeh/Darban-OVPN/internal/records"
 	"github.com/MohZeh/Darban-OVPN/internal/users"
 )
@@ -49,6 +50,7 @@ const usage = `Usage:
   darban-core json < RECORDS
   darban-core geo COMMAND [options]
   darban-core linkd [options]
+  darban-core mgmt COMMAND [options]
   darban-core backup COMMAND [options]
   darban-core ledger COMMAND [options]
   darban-core ca COMMAND [options]
@@ -75,6 +77,7 @@ Options:
   --crl FILE             pending, crl, list with --pending: a CRL whose signature was verified
   --profiles DIR         table: the folder of the profiles kept on the server
   --online FILE          table: the clients connected now, one a line; - is standard input
+  --management FILE      table: the clients connected now, asked of the management interface of this server.conf
   --events               table: the server records connection events
   --bytes                table: the terminal's locale is not UTF-8, so a name is counted in bytes
   --style NAME=VALUE     table: a colour or symbol of lib/ui.sh, by its name there; may be repeated
@@ -83,7 +86,7 @@ Options:
 
 json turns the records of an action (lib/darban/core.sh, record) on standard input into a JSON array, one object a
 record. A record of a kind it does not know, or with the wrong number of fields, fails it, and nothing is written.
-` + geo.Usage + linkd.Usage + backup.Usage + ledger.Usage + cafile.Usage + certcheck.Usage + identity.Usage + users.Usage + auth.Usage
+` + geo.Usage + linkd.Usage + mgmt.Usage + backup.Usage + ledger.Usage + cafile.Usage + certcheck.Usage + identity.Usage + users.Usage + auth.Usage
 
 // stdin is where --online -, json, ledger events, a certificate for cert info and a password for persons read.
 var stdin io.Reader = os.Stdin
@@ -121,6 +124,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return geo.Run(args[1:], stdout, stderr)
 	case "linkd":
 		return linkd.Run(args[1:], stdout, stderr)
+	case "mgmt":
+		return mgmt.Run(args[1:], stdout, stderr)
 	case "backup":
 		return backup.Run(args[1:], stdout, stderr)
 	case "ledger":
@@ -159,7 +164,7 @@ func index(args []string, stdout io.Writer) error {
 	flags := flag.NewFlagSet("index", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	var o caindex.Options
-	var view, now, online, caKey, caCert string
+	var view, now, online, management, caKey, caCert string
 	var t caindex.TableOptions
 	style := styleFlag{}
 	flags.StringVar(&o.PKI, "pki", "", "")
@@ -173,6 +178,7 @@ func index(args []string, stdout io.Writer) error {
 	flags.BoolVar(&o.Pending, "pending", false, "")
 	flags.StringVar(&t.Profiles, "profiles", "", "")
 	flags.StringVar(&online, "online", "", "")
+	flags.StringVar(&management, "management", "", "")
 	flags.BoolVar(&t.Events, "events", false, "")
 	flags.BoolVar(&t.Bytes, "bytes", false, "")
 	flags.Var(style, "style", "")
@@ -209,7 +215,14 @@ func index(args []string, stdout io.Writer) error {
 		return errUsage
 	}
 	t.Style = style
-	if view == "table" && online != "" {
+	if view == "table" && management != "" && online == "" {
+		// The same answer as --online, asked of the management interface here (lock and deadline of internal/mgmt):
+		// when it cannot answer, nobody is online, as with an empty list.
+		t.Online = map[string]bool{}
+		if reply, err := mgmt.Exchange(mgmt.FromConf(management), "status 3", 10*time.Second); err == nil {
+			t.Online = mgmt.Names(reply)
+		}
+	} else if view == "table" && online != "" {
 		names, err := onlineNames(online)
 		if err != nil {
 			return err
