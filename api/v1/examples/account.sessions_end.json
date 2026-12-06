@@ -1,0 +1,21 @@
+{
+  "request": {
+    "verb": "account.sessions_end",
+    "request_id": "r-account.sessions_end",
+    "session": {
+      "token": "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu",
+      "channel": "vpn",
+      "address": "10.8.0.2"
+    },
+    "params": {
+      "others": true
+    }
+  },
+  "response": {
+    "request_id": "r-account.sessions_end",
+    "status": "ok",
+    "result": {
+      "ended": 1
+    }
+  }
+}

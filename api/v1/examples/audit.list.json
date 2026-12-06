@@ -1,0 +1,46 @@
+{
+  "request": {
+    "verb": "audit.list",
+    "request_id": "r-audit.list",
+    "session": {
+      "token": "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu",
+      "channel": "vpn",
+      "address": "10.8.0.2"
+    },
+    "params": {
+      "verb": "users.create",
+      "page": 1
+    }
+  },
+  "response": {
+    "request_id": "r-audit.list",
+    "status": "ok",
+    "result": {
+      "entries": [
+        {
+          "id": "4d6f8a0c2e1b43d5a7c9e1f3b5d7a9c0",
+          "time": 1796083200,
+          "caller": "panel",
+          "channel": "panel",
+          "person": "0b8e4f2a6c1d49e7b3a5f8c2d6e04b19",
+          "role": "owner",
+          "verb": "users.create",
+          "target": "6f1c2a9e4b7d40e8a3c5f0b2d9e81a47",
+          "status": "ok",
+          "request_id": "r-7c1e"
+        }
+      ],
+      "total": 1,
+      "page": 1,
+      "pages": 1,
+      "bans": [
+        {
+          "channel": "internet",
+          "address": "203.0.113.9",
+          "until": 1796086800,
+          "bans": 2
+        }
+      ]
+    }
+  }
+}

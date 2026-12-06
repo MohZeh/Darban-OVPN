@@ -1,0 +1,48 @@
+{
+  "request": {
+    "verb": "settings.get",
+    "request_id": "r-settings.get",
+    "session": {
+      "token": "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu",
+      "channel": "vpn",
+      "address": "10.8.0.2"
+    },
+    "params": {}
+  },
+  "response": {
+    "request_id": "r-settings.get",
+    "status": "ok",
+    "result": {
+      "settings": [
+        {
+          "key": "port",
+          "value": "1194",
+          "group": 3,
+          "restart": true,
+          "kind": "number",
+          "min": 1,
+          "max": 65535,
+          "scope": "node"
+        },
+        {
+          "key": "blocked_countries",
+          "values": [
+            "ir"
+          ],
+          "group": 2,
+          "restart": false,
+          "kind": "list",
+          "choices": [
+            "ir",
+            "cn",
+            "ru"
+          ],
+          "scope": "global"
+        }
+      ],
+      "endpoints": [
+        "vpn.example.com"
+      ]
+    }
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "request": {
+    "verb": "dns.lists",
+    "request_id": "r-dns.lists",
+    "session": {
+      "token": "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu",
+      "channel": "vpn",
+      "address": "10.8.0.2"
+    },
+    "params": {}
+  },
+  "response": {
+    "request_id": "r-dns.lists",
+    "status": "ok",
+    "result": {
+      "lists": [
+        {
+          "id": "abroad",
+          "kind": "abroad",
+          "refreshed": 1796079600,
+          "size": 18342
+        },
+        {
+          "id": "own_blocked",
+          "kind": "own_blocked",
+          "refreshed": 1795996800,
+          "size": 4
+        }
+      ]
+    }
+  }
+}

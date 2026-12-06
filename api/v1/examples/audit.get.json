@@ -1,0 +1,31 @@
+{
+  "request": {
+    "verb": "audit.get",
+    "request_id": "r-audit.get",
+    "session": {
+      "token": "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu",
+      "channel": "vpn",
+      "address": "10.8.0.2"
+    },
+    "params": {
+      "id": "4d6f8a0c2e1b43d5a7c9e1f3b5d7a9c0"
+    }
+  },
+  "response": {
+    "request_id": "r-audit.get",
+    "status": "ok",
+    "result": {
+      "id": "4d6f8a0c2e1b43d5a7c9e1f3b5d7a9c0",
+      "time": 1796083200,
+      "caller": "panel",
+      "channel": "panel",
+      "person": "0b8e4f2a6c1d49e7b3a5f8c2d6e04b19",
+      "role": "owner",
+      "verb": "persons.set_role",
+      "target": "9d3a7e1f5b2c48d6a0e4f7b1c3d5e826",
+      "status": "failed",
+      "code": "DRB-PERS-201",
+      "request_id": "r-9a2b"
+    }
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "request": {
+    "verb": "settings.plan",
+    "request_id": "r-settings.plan",
+    "session": {
+      "token": "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu",
+      "channel": "vpn",
+      "address": "10.8.0.2"
+    },
+    "params": {
+      "changes": [
+        {
+          "key": "port",
+          "value": "443"
+        }
+      ]
+    }
+  },
+  "response": {
+    "request_id": "r-settings.plan",
+    "status": "ok",
+    "result": {
+      "plan": "b7d9f1a3c5e24b6d8f0a2c4e6b8d0f13",
+      "expires": 1796083800,
+      "changes": [
+        {
+          "where": "server.conf",
+          "field": "port",
+          "old": "1194",
+          "new": "443"
+        },
+        {
+          "where": "firewall",
+          "field": "accept udp",
+          "old": "1194",
+          "new": "443"
+        }
+      ],
+      "sessions_cut": 9,
+      "resend_profiles": true
+    }
+  }
+}

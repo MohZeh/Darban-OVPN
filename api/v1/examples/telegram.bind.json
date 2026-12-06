@@ -1,0 +1,29 @@
+{
+  "request": {
+    "verb": "telegram.bind",
+    "request_id": "r-telegram.bind",
+    "actor": {
+      "telegram": 123456789
+    },
+    "params": {
+      "code": "Kd8sQ2vX7mP4",
+      "telegram": 123456789
+    }
+  },
+  "response": {
+    "request_id": "r-telegram.bind",
+    "status": "ok",
+    "result": {
+      "id": "9d3a7e1f5b2c48d6a0e4f7b1c3d5e826",
+      "name": "Reza",
+      "role": "agent",
+      "disabled": false,
+      "origin": "7a5c3e1f9b8d46a2c0e4f6b8d1a3c5e7",
+      "version": 3,
+      "created": 1792627200,
+      "has_password": true,
+      "totp": true,
+      "telegram": 123456789
+    }
+  }
+}

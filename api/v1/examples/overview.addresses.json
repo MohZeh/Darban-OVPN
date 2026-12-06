@@ -1,0 +1,38 @@
+{
+  "request": {
+    "verb": "overview.addresses",
+    "request_id": "r-overview.addresses",
+    "session": {
+      "token": "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu",
+      "channel": "vpn",
+      "address": "10.8.0.2"
+    },
+    "params": {}
+  },
+  "response": {
+    "request_id": "r-overview.addresses",
+    "status": "ok",
+    "result": {
+      "cidr": "10.8.0.0/24",
+      "free": 251,
+      "addresses": [
+        {
+          "address": "10.8.0.14",
+          "state": "connected",
+          "user": "6f1c2a9e4b7d40e8a3c5f0b2d9e81a47",
+          "profile": "k7m2p9xq4tw8n3ra"
+        },
+        {
+          "address": "10.8.0.15",
+          "state": "assigned",
+          "user": "6f1c2a9e4b7d40e8a3c5f0b2d9e81a47",
+          "profile": "h3ve8zb5c2mq7xks"
+        },
+        {
+          "address": "10.8.0.16",
+          "state": "free"
+        }
+      ]
+    }
+  }
+}

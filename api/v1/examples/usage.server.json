@@ -1,0 +1,31 @@
+{
+  "request": {
+    "verb": "usage.server",
+    "request_id": "r-usage.server",
+    "session": {
+      "token": "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu",
+      "channel": "vpn",
+      "address": "10.8.0.2"
+    },
+    "params": {
+      "hours": 2
+    }
+  },
+  "response": {
+    "request_id": "r-usage.server",
+    "status": "ok",
+    "result": {
+      "node": "local",
+      "hours": [
+        {
+          "start": 1796076000,
+          "bytes": 3221225472
+        },
+        {
+          "start": 1796079600,
+          "bytes": 2147483648
+        }
+      ]
+    }
+  }
+}

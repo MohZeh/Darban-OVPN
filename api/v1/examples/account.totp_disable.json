@@ -1,0 +1,21 @@
+{
+  "request": {
+    "verb": "account.totp_disable",
+    "request_id": "r-account.totp_disable",
+    "session": {
+      "token": "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu",
+      "channel": "vpn",
+      "address": "10.8.0.2"
+    },
+    "recheck": {
+      "password": "a long new passphrase",
+      "code": "492817"
+    },
+    "params": {}
+  },
+  "response": {
+    "request_id": "r-account.totp_disable",
+    "status": "ok",
+    "result": {}
+  }
+}

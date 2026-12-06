@@ -1,0 +1,24 @@
+{
+  "request": {
+    "verb": "overview.health",
+    "request_id": "r-overview.health",
+    "session": {
+      "token": "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu",
+      "channel": "vpn",
+      "address": "10.8.0.2"
+    },
+    "params": {}
+  },
+  "response": {
+    "request_id": "r-overview.health",
+    "status": "ok",
+    "result": {
+      "state": "ok",
+      "openvpn": true,
+      "link_service": true,
+      "sessions": 9,
+      "free_addresses": 231,
+      "problems": []
+    }
+  }
+}

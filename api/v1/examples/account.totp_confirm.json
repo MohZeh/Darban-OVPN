@@ -1,0 +1,19 @@
+{
+  "request": {
+    "verb": "account.totp_confirm",
+    "request_id": "r-account.totp_confirm",
+    "session": {
+      "token": "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu",
+      "channel": "vpn",
+      "address": "10.8.0.2"
+    },
+    "params": {
+      "code": "492817"
+    }
+  },
+  "response": {
+    "request_id": "r-account.totp_confirm",
+    "status": "ok",
+    "result": {}
+  }
+}

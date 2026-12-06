@@ -1,0 +1,533 @@
+package v1
+
+// The server, OpenVPN, settings, jobs, backup, update, usage and the overview: G7, G8b, G8c, G15 to G18, G21, G22
+// (#111, #112, #148, #122 to #125, #131, #132).
+
+// ServerStatus is status's result, as darban status --json: the checks of the diagnostics and the VPN network, with the
+// number of free addresses.
+type ServerStatus struct {
+	Ok      bool          `json:"ok"`
+	Counts  StatusCounts  `json:"counts"`
+	Checks  []StatusCheck `json:"checks"`
+	Network *VPNNetwork   `json:"vpn_network"`
+}
+
+// StatusCounts counts the checks by level.
+type StatusCounts struct {
+	Ok   int `json:"ok"`
+	Warn int `json:"warn"`
+	Bad  int `json:"bad"`
+	Info int `json:"info"`
+}
+
+// StatusCheck is one check: its group, its level (ok, warn, bad or info) and its text.
+type StatusCheck struct {
+	Group string `json:"group"`
+	Level string `json:"level"`
+	Text  string `json:"text"`
+}
+
+// VPNNetwork is the VPN network: Connected and Free are null when OpenVPN cannot say.
+type VPNNetwork struct {
+	CIDR      string `json:"cidr"`
+	PoolSize  int    `json:"pool_size"`
+	Connected *int   `json:"connected"`
+	Free      *int   `json:"free"`
+}
+
+// The node and the engine of every session, event and usage record: one each today.
+const (
+	NodeLocal     = "local"
+	EngineOpenVPN = "openvpn"
+)
+
+// AuditListParams are audit.list's filters, each "" or 0 for any, and a page.
+type AuditListParams struct {
+	Person  string `json:"person,omitempty"`
+	Verb    string `json:"verb,omitempty"`
+	Code    string `json:"code,omitempty"`
+	Channel string `json:"channel,omitempty"`
+	Since   int64  `json:"since,omitempty"`
+	Until   int64  `json:"until,omitempty"`
+	Page    int    `json:"page,omitempty"`
+	PerPage int    `json:"per_page,omitempty"`
+}
+
+// AuditEntry is one request: caller, channel, person, the role at that time, verb, target, result and time. Never
+// a link or a token. Code is "" for ok.
+type AuditEntry struct {
+	ID        string `json:"id"`
+	Time      int64  `json:"time"`
+	Caller    string `json:"caller"`
+	Channel   string `json:"channel"`
+	Person    string `json:"person,omitempty"`
+	Role      string `json:"role,omitempty"`
+	Verb      string `json:"verb"`
+	Target    string `json:"target,omitempty"`
+	Status    Status `json:"status"`
+	Code      string `json:"code,omitempty"`
+	RequestID string `json:"request_id,omitempty"`
+}
+
+// Ban is an address the panel's sign-in banned, read-only here (G34 holds it).
+type Ban struct {
+	Channel string `json:"channel"`
+	Address string `json:"address"`
+	Until   int64  `json:"until"`
+	Bans    int    `json:"bans"`
+}
+
+// Audit is audit.list's result, the latest first, with the addresses banned now.
+type Audit struct {
+	Entries []AuditEntry `json:"entries"`
+	Total   int          `json:"total"`
+	Page    int          `json:"page"`
+	Pages   int          `json:"pages"`
+	Bans    []Ban        `json:"bans"`
+}
+
+// IDParams name one object by ID: audit.get, jobs.get and others.
+type IDParams struct {
+	ID string `json:"id"`
+}
+
+// EventsSinceParams are events.since's: the events after the cursor Since (0 for the oldest kept), at most Limit.
+type EventsSinceParams struct {
+	Since uint64 `json:"since"`
+	Limit int    `json:"limit,omitempty"`
+}
+
+// Event is one event: a connection, a disconnection, a rollback, a role change... Seq is its cursor.
+type Event struct {
+	Seq     uint64 `json:"seq"`
+	Time    int64  `json:"time"`
+	Kind    string `json:"kind"`
+	Node    string `json:"node"`
+	Engine  string `json:"engine"`
+	User    string `json:"user,omitempty"`
+	Profile string `json:"profile,omitempty"`
+	Detail  string `json:"detail,omitempty"`
+}
+
+// Events is events.since's result. Next is the cursor to ask from next time.
+type Events struct {
+	Events []Event `json:"events"`
+	Next   uint64  `json:"next"`
+}
+
+// SessionsListParams are sessions.list's: one user's, or one profile's, or every session the caller reaches.
+type SessionsListParams struct {
+	User    string `json:"user,omitempty"`
+	Profile string `json:"profile,omitempty"`
+}
+
+// VPNSession is one connection to OpenVPN. Address is the client's real address, shown only: behind a relay every
+// client has the relay's, so no decision depends on it (H9).
+type VPNSession struct {
+	ID         string `json:"id"`
+	User       string `json:"user"`
+	Profile    string `json:"profile"`
+	Node       string `json:"node"`
+	Engine     string `json:"engine"`
+	Transport  string `json:"transport"`
+	Address    string `json:"address"`
+	VPNAddress string `json:"vpn_address"`
+	Since      int64  `json:"since"`
+	BytesIn    uint64 `json:"bytes_in"`
+	BytesOut   uint64 `json:"bytes_out"`
+}
+
+// VPNSessions is sessions.list's result.
+type VPNSessions struct {
+	Sessions []VPNSession `json:"sessions"`
+}
+
+// SessionsEndParams are sessions.end's.
+type SessionsEndParams struct {
+	Session string `json:"session"`
+}
+
+// SharesCreateParams are shares.create's: a link for one profile, with its transport, living Lifetime seconds, 0
+// for the server's own share lifetime.
+type SharesCreateParams struct {
+	ProfileRef
+	Transport string `json:"transport"`
+	Lifetime  int64  `json:"lifetime,omitempty"`
+}
+
+// Share is one share link of a profile. URL and QR are shown once, by shares.create, and never written to a log;
+// shares.list has neither.
+type Share struct {
+	ID        string `json:"id"`
+	User      string `json:"user"`
+	Profile   string `json:"profile"`
+	Transport string `json:"transport"`
+	Created   int64  `json:"created"`
+	Expires   int64  `json:"expires"`
+	URL       string `json:"url,omitempty"`
+	QRSVG     string `json:"qr_svg,omitempty"`
+}
+
+// SharesListParams are shares.list's: one user's, or one profile's, or every share the caller reaches.
+type SharesListParams struct {
+	User    string `json:"user,omitempty"`
+	Profile string `json:"profile,omitempty"`
+}
+
+// Shares is shares.list's result: the links that still work.
+type Shares struct {
+	Shares []Share `json:"shares"`
+}
+
+// SharesEndParams are shares.end's.
+type SharesEndParams struct {
+	Share string `json:"share"`
+}
+
+// Job states.
+const (
+	JobQueued  = "queued"
+	JobRunning = "running"
+	JobDone    = "done"
+	JobFailed  = "failed"
+)
+
+// Job is one long-running job (G15): a refresh, a backup, a restore step, an update. Output is its last lines,
+// never a token or a link's address. Percent is null when not known; Error and Code are a failed job's.
+type Job struct {
+	ID      string   `json:"id"`
+	Kind    string   `json:"kind"`
+	State   string   `json:"state"`
+	Step    int      `json:"step"`
+	Steps   int      `json:"steps"`
+	Percent *int     `json:"percent"`
+	Output  []string `json:"output"`
+	Started int64    `json:"started"`
+	Ended   int64    `json:"ended,omitempty"`
+	Result  string   `json:"result,omitempty"`
+	Error   string   `json:"error,omitempty"`
+	Code    string   `json:"code,omitempty"`
+}
+
+// JobsListParams are jobs.list's: a state, or "" for all.
+type JobsListParams struct {
+	State string `json:"state,omitempty"`
+}
+
+// Jobs is jobs.list's result, the latest first.
+type Jobs struct {
+	Jobs []Job `json:"jobs"`
+}
+
+// SettingValue is a setting's value, as text, or as a list for a list setting.
+type SettingValue struct {
+	Key    string   `json:"key"`
+	Value  string   `json:"value,omitempty"`
+	Values []string `json:"values,omitempty"`
+}
+
+// SettingsPlanParams are settings.plan's: the new values only. The old ones are the core's to read.
+type SettingsPlanParams struct {
+	Changes []SettingValue `json:"changes"`
+}
+
+// SettingsChange is one line of a plan: where it changes (server.conf, nat or firewall), the field, and its old
+// and new values.
+type SettingsChange struct {
+	Where string `json:"where"`
+	Field string `json:"field"`
+	Old   string `json:"old"`
+	New   string `json:"new"`
+}
+
+// SettingsPlan is settings.plan's result: what changes and its effects, and the plan's ID, good until Expires.
+type SettingsPlan struct {
+	Plan           string           `json:"plan"`
+	Expires        int64            `json:"expires"`
+	Changes        []SettingsChange `json:"changes"`
+	SessionsCut    int              `json:"sessions_cut"`
+	ResendProfiles bool             `json:"resend_profiles"`
+}
+
+// SettingsPlanRef names one plan of settings.
+type SettingsPlanRef struct {
+	Plan string `json:"plan"`
+}
+
+// Applied is settings.apply's result: without settings.confirm by Deadline, a timer rolls the change back.
+type Applied struct {
+	Plan     string `json:"plan"`
+	Deadline int64  `json:"deadline"`
+}
+
+// Pending is the change waiting for confirmation, with the seconds left.
+type Pending struct {
+	Plan     string           `json:"plan"`
+	Deadline int64            `json:"deadline"`
+	Left     int              `json:"left"`
+	Changes  []SettingsChange `json:"changes"`
+}
+
+// SettingsPending is settings.pending's result: null when nothing waits.
+type SettingsPending struct {
+	Pending *Pending `json:"pending"`
+}
+
+// Setting groups (G16, G17): 2 is applied at once, 3 goes through plan, apply and confirm.
+const (
+	GroupAtOnce  = 2
+	GroupConfirm = 3
+)
+
+// Setting is one option of Settings: its value, group, whether OpenVPN restarts, its rule, and its scope, global
+// or per node.
+type Setting struct {
+	SettingValue
+	Group   int    `json:"group"`
+	Restart bool   `json:"restart"`
+	Kind    string `json:"kind"`
+	// Choices are the allowed values of a choice; Min and Max bound a number; Pattern is the rule of a text.
+	Choices []string `json:"choices,omitempty"`
+	Min     *int64   `json:"min,omitempty"`
+	Max     *int64   `json:"max,omitempty"`
+	Pattern string   `json:"pattern,omitempty"`
+	Scope   string   `json:"scope"`
+}
+
+// Settings is settings.get's result, and settings.set's for the settings it changed. Endpoints are the server's
+// addresses of G4, read-only.
+type Settings struct {
+	Settings  []Setting `json:"settings"`
+	Endpoints []string  `json:"endpoints,omitempty"`
+}
+
+// SettingsSetParams are settings.set's: group 2 only; a group 3 key is refused.
+type SettingsSetParams struct {
+	Changes []SettingValue `json:"changes"`
+}
+
+// NameList is one name list of DNS on this server: its last refresh and its size.
+type NameList struct {
+	ID        string `json:"id"`
+	Kind      string `json:"kind"`
+	Refreshed int64  `json:"refreshed"`
+	Size      int    `json:"size"`
+}
+
+// NameLists is dns.lists's result.
+type NameLists struct {
+	Lists []NameList `json:"lists"`
+}
+
+// DNSRefreshParams are dns.refresh's: the lists to refresh, none for all.
+type DNSRefreshParams struct {
+	Lists []string `json:"lists,omitempty"`
+}
+
+// Backup is one backup on the server, always encrypted.
+type Backup struct {
+	ID      string `json:"id"`
+	Created int64  `json:"created"`
+	Size    int64  `json:"size"`
+	SHA256  string `json:"sha256"`
+}
+
+// Backups is backup.list's result, the latest first.
+type Backups struct {
+	Backups []Backup `json:"backups"`
+}
+
+// BackupRef names one backup.
+type BackupRef struct {
+	Backup string `json:"backup"`
+}
+
+// Download is backup.download's result: the encrypted backup, never a decrypted one, by a download ID that the
+// way in serves once until Expires. No path is ever given or taken.
+type Download struct {
+	Backup   string `json:"backup"`
+	Download string `json:"download"`
+	Size     int64  `json:"size"`
+	SHA256   string `json:"sha256"`
+	Expires  int64  `json:"expires"`
+}
+
+// BackupSetKeyParams are backup.set_key's: the public key backups are encrypted to. The private key never reaches
+// the server. The request's Recheck carries the password again.
+type BackupSetKeyParams struct {
+	PublicKey string `json:"public_key"`
+}
+
+// BackupKey is backup.set_key's result.
+type BackupKey struct {
+	Fingerprint string `json:"fingerprint"`
+	Changed     int64  `json:"changed"`
+}
+
+// RestoreUploadParams are restore.upload's: the ID of darban-pki.tar as the way in received it.
+type RestoreUploadParams struct {
+	Upload string `json:"upload"`
+}
+
+// RestoreRef names one restore.
+type RestoreRef struct {
+	Restore string `json:"restore"`
+}
+
+// RestoreConfirmParams are restore.preview's and restore.run's: the CA fingerprint, typed by the owner.
+type RestoreConfirmParams struct {
+	RestoreRef
+	CAFingerprint string `json:"ca_fingerprint"`
+}
+
+// RestorePreview is what a restore would put back, before anything changes. Clashes are the profiles a user of the
+// backup and another of this server would both hold: a restore with any is refused (profile_clash).
+type RestorePreview struct {
+	Restore       string   `json:"restore"`
+	Created       int64    `json:"created"`
+	Version       string   `json:"version"`
+	CAFingerprint string   `json:"ca_fingerprint"`
+	Clients       int      `json:"clients"`
+	Users         int      `json:"users"`
+	Persons       int      `json:"persons"`
+	Clashes       []string `json:"clashes"`
+}
+
+// Release is a version of Darban or of the panel that the official release offers. RaisesDataFormat: going back
+// from it to the version before is refused (data_format_newer).
+type Release struct {
+	Version          string `json:"version"`
+	Published        int64  `json:"published"`
+	RaisesDataFormat bool   `json:"raises_data_format"`
+}
+
+// Previous is the version kept on the server for going back: Possible is false when that version cannot read
+// this server's data format, and Code says why.
+type Previous struct {
+	Version  string `json:"version"`
+	Possible bool   `json:"possible"`
+	Code     string `json:"code,omitempty"`
+}
+
+// Updates is update.list's result.
+type Updates struct {
+	Current  string    `json:"current"`
+	Offered  []Release `json:"offered"`
+	Previous *Previous `json:"previous"`
+}
+
+// VersionParams are update.run's and panel.update's: a version the official release offers; never a URL.
+type VersionParams struct {
+	Version string `json:"version"`
+}
+
+// CRLFixed is crl.fix's result: the blocklist published again.
+type CRLFixed struct {
+	Revoked    int   `json:"revoked"`
+	NextUpdate int64 `json:"next_update"`
+}
+
+// UsageServerParams are usage.server's: hourly, for the last Hours hours, at most 24.
+type UsageServerParams struct {
+	Hours int `json:"hours,omitempty"`
+}
+
+// UsagePoint is the bytes of one period, download and upload together.
+type UsagePoint struct {
+	Start int64  `json:"start"`
+	Bytes uint64 `json:"bytes"`
+}
+
+// ServerUsage is usage.server's result.
+type ServerUsage struct {
+	Node  string       `json:"node"`
+	Hours []UsagePoint `json:"hours"`
+}
+
+// UsageUserParams are usage.user's: one user, daily for the last Days days, at most 30.
+type UsageUserParams struct {
+	User string `json:"user"`
+	Days int    `json:"days,omitempty"`
+}
+
+// ProfileUsage is one profile's bytes on one node in a period.
+type ProfileUsage struct {
+	Profile string `json:"profile"`
+	Node    string `json:"node"`
+	Bytes   uint64 `json:"bytes"`
+}
+
+// UsageDay is one day of a user's usage, split by profile.
+type UsageDay struct {
+	Start    int64          `json:"start"`
+	Profiles []ProfileUsage `json:"profiles"`
+}
+
+// UserUsage is usage.user's result: what counts against the volume in this period, the limit (0 for none), the
+// period's start, and the days.
+type UserUsage struct {
+	User        string     `json:"user"`
+	Used        uint64     `json:"used"`
+	Volume      uint64     `json:"volume"`
+	Reset       string     `json:"reset"`
+	PeriodStart int64      `json:"period_start"`
+	Days        []UsageDay `json:"days"`
+}
+
+// Address states of the VPN network's map.
+const (
+	AddressFree      = "free"
+	AddressAssigned  = "assigned"
+	AddressConnected = "connected"
+)
+
+// Address is one address of the VPN network.
+type Address struct {
+	Address string `json:"address"`
+	State   string `json:"state"`
+	User    string `json:"user,omitempty"`
+	Profile string `json:"profile,omitempty"`
+}
+
+// Addresses is overview.addresses's result: the map of the VPN network, and how many are free.
+type Addresses struct {
+	CIDR      string    `json:"cidr"`
+	Free      int       `json:"free"`
+	Addresses []Address `json:"addresses"`
+}
+
+// Attention kinds.
+const (
+	AttentionUserExpiring    = "user_expiring"
+	AttentionUserVolume      = "user_volume"
+	AttentionSettingsPending = "settings_pending"
+	AttentionCRLEnding       = "crl_ending"
+	AttentionCertEnding      = "certificate_ending"
+	AttentionJobFailed       = "job_failed"
+	AttentionListStale       = "list_stale"
+	AttentionFirstPassword   = "first_password"
+)
+
+// AttentionItem is one entry of "needs attention": its kind, the object it is about, and when, in seconds since the
+// epoch (an end, a failure, a last refresh).
+type AttentionItem struct {
+	Kind   string `json:"kind"`
+	Object string `json:"object,omitempty"`
+	Time   int64  `json:"time,omitempty"`
+}
+
+// Attention is overview.attention's result.
+type Attention struct {
+	Items []AttentionItem `json:"items"`
+}
+
+// Health is overview.health's result: the data for one sentence about the server. Problems are codes of the table,
+// or the groups of the checks that are bad.
+type Health struct {
+	State         string   `json:"state"`
+	OpenVPN       bool     `json:"openvpn"`
+	LinkService   bool     `json:"link_service"`
+	Sessions      int      `json:"sessions"`
+	FreeAddresses int      `json:"free_addresses"`
+	Problems      []string `json:"problems"`
+}

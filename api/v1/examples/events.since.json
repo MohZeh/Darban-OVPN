@@ -1,0 +1,41 @@
+{
+  "request": {
+    "verb": "events.since",
+    "request_id": "r-events.since",
+    "session": {
+      "token": "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu",
+      "channel": "vpn",
+      "address": "10.8.0.2"
+    },
+    "params": {
+      "since": 1041,
+      "limit": 100
+    }
+  },
+  "response": {
+    "request_id": "r-events.since",
+    "status": "ok",
+    "result": {
+      "events": [
+        {
+          "seq": 1042,
+          "time": 1796083200,
+          "kind": "connected",
+          "node": "local",
+          "engine": "openvpn",
+          "user": "6f1c2a9e4b7d40e8a3c5f0b2d9e81a47",
+          "profile": "k7m2p9xq4tw8n3ra"
+        },
+        {
+          "seq": 1043,
+          "time": 1796083260,
+          "kind": "settings_rolled_back",
+          "node": "local",
+          "engine": "openvpn",
+          "detail": "port"
+        }
+      ],
+      "next": 1043
+    }
+  }
+}

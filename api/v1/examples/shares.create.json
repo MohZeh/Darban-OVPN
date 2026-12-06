@@ -1,0 +1,31 @@
+{
+  "request": {
+    "verb": "shares.create",
+    "request_id": "r-shares.create",
+    "session": {
+      "token": "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu",
+      "channel": "vpn",
+      "address": "10.8.0.2"
+    },
+    "params": {
+      "user": "6f1c2a9e4b7d40e8a3c5f0b2d9e81a47",
+      "profile": "k7m2p9xq4tw8n3ra",
+      "transport": "tcp",
+      "lifetime": 86400
+    }
+  },
+  "response": {
+    "request_id": "r-shares.create",
+    "status": "ok",
+    "result": {
+      "id": "p4w9t2kx8m3qz6rb",
+      "user": "6f1c2a9e4b7d40e8a3c5f0b2d9e81a47",
+      "profile": "k7m2p9xq4tw8n3ra",
+      "transport": "tcp",
+      "created": 1796083200,
+      "expires": 1796169600,
+      "url": "https://vpn.example.com:8443/s/p4w9t2kx8m3qz6rb#Xq3kT9vLm2",
+      "qr_svg": "\u003csvg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 29 29\"\u003e\u003c/svg\u003e"
+    }
+  }
+}

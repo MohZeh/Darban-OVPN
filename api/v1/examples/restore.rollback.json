@@ -1,0 +1,21 @@
+{
+  "request": {
+    "verb": "restore.rollback",
+    "request_id": "r-restore.rollback",
+    "session": {
+      "token": "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu",
+      "channel": "vpn",
+      "address": "10.8.0.2"
+    },
+    "params": {
+      "restore": "r5e7a9c1b3d54f6a8c0e2b4d6f8a0c2e"
+    }
+  },
+  "response": {
+    "request_id": "r-restore.rollback",
+    "status": "ok",
+    "result": {
+      "job": "2c4e6a8b0d1f43e5a7c9b1d3f5e7a9c2"
+    }
+  }
+}

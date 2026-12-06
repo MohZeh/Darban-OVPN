@@ -1,0 +1,32 @@
+{
+  "request": {
+    "verb": "jobs.get",
+    "request_id": "r-jobs.get",
+    "session": {
+      "token": "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu",
+      "channel": "vpn",
+      "address": "10.8.0.2"
+    },
+    "params": {
+      "id": "2c4e6a8b0d1f43e5a7c9b1d3f5e7a9c2"
+    }
+  },
+  "response": {
+    "request_id": "r-jobs.get",
+    "status": "ok",
+    "result": {
+      "id": "2c4e6a8b0d1f43e5a7c9b1d3f5e7a9c2",
+      "kind": "backup.now",
+      "state": "done",
+      "step": 3,
+      "steps": 3,
+      "percent": 100,
+      "output": [
+        "Backup written"
+      ],
+      "started": 1796083200,
+      "ended": 1796083212,
+      "result": "a1b2c3d4"
+    }
+  }
+}

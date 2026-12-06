@@ -1,0 +1,22 @@
+{
+  "request": {
+    "verb": "persons.set_role",
+    "request_id": "r-persons.set_role",
+    "session": {
+      "token": "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu",
+      "channel": "vpn",
+      "address": "10.8.0.2"
+    },
+    "params": {
+      "person": "0b8e4f2a6c1d49e7b3a5f8c2d6e04b19",
+      "role": "operator"
+    }
+  },
+  "response": {
+    "request_id": "r-persons.set_role",
+    "status": "failed",
+    "error": "last_owner",
+    "code": "DRB-PERS-201",
+    "detail": "the last owner cannot be demoted"
+  }
+}

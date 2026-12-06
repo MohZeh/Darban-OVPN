@@ -1,0 +1,26 @@
+{
+  "request": {
+    "verb": "hello",
+    "request_id": "r-hello",
+    "session": {
+      "token": "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu",
+      "channel": "vpn",
+      "address": "10.8.0.2"
+    },
+    "params": {}
+  },
+  "response": {
+    "request_id": "r-hello",
+    "status": "ok",
+    "result": {
+      "api": "v1",
+      "version": "1.1.0",
+      "verbs": [
+        "hello",
+        "status",
+        "users.list",
+        "whoami"
+      ]
+    }
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "request": {
+    "verb": "shares.list",
+    "request_id": "r-shares.list",
+    "session": {
+      "token": "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu",
+      "channel": "vpn",
+      "address": "10.8.0.2"
+    },
+    "params": {
+      "profile": "k7m2p9xq4tw8n3ra"
+    }
+  },
+  "response": {
+    "request_id": "r-shares.list",
+    "status": "ok",
+    "result": {
+      "shares": [
+        {
+          "id": "p4w9t2kx8m3qz6rb",
+          "user": "6f1c2a9e4b7d40e8a3c5f0b2d9e81a47",
+          "profile": "k7m2p9xq4tw8n3ra",
+          "transport": "tcp",
+          "created": 1796083200,
+          "expires": 1796169600
+        }
+      ]
+    }
+  }
+}

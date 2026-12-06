@@ -1,0 +1,336 @@
+package v1
+
+// Users, profiles and plans: G7, G10, G20, G23 (#111, #114, #130, #133). The shape of a user is that of
+// internal/users. A profile's ID is the common name of its certificate (G5); there is no other.
+
+// User statuses.
+const (
+	UserActive    = "active"
+	UserSuspended = "suspended"
+)
+
+// Volume resets and the starts of a duration, as internal/users has them.
+const (
+	ResetNever = "never"
+	Reset30    = "30d"
+	StartFirst = "first"
+	StartAt    = "at"
+)
+
+// User is one user: what the owner sells or gives. Volume is in bytes and Duration in days, 0 for no limit.
+type User struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Owner    string `json:"owner,omitempty"`
+	Engine   string `json:"engine"`
+	Status   string `json:"status"`
+	Version  uint64 `json:"version"`
+	Created  int64  `json:"created"`
+	Plan     string `json:"plan,omitempty"`
+	Volume   uint64 `json:"volume"`
+	Reset    string `json:"reset"`
+	Duration int    `json:"duration"`
+	Start    string `json:"start"`
+	// Started is the start of the duration, once known, in seconds since the epoch.
+	Started  int64     `json:"started,omitempty"`
+	Profiles []Profile `json:"profiles"`
+}
+
+// Profile statuses.
+const (
+	ProfileActive  = "active"
+	ProfileRevoked = "revoked"
+	ProfileRemoved = "removed"
+)
+
+// Profile is one device's certificate, under one user.
+type Profile struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Engine string `json:"engine"`
+	CAID   string `json:"ca_id,omitempty"`
+	Status string `json:"status"`
+	// Created and Revoked are in seconds since the epoch; Revoked is 0 while the profile is active.
+	Created int64 `json:"created"`
+	Revoked int64 `json:"revoked,omitempty"`
+}
+
+// UserRef names one user. IfVersion, when not 0, is a precondition the core checks under its lock: the change is
+// refused with version_conflict when the user's version is no longer this one. It is never taken as the user's
+// state.
+type UserRef struct {
+	User      string `json:"user"`
+	IfVersion uint64 `json:"if_version,omitempty"`
+}
+
+// UsersListParams are users.list's: a search (a user's ID, part of a name in any case, a profile's ID or a share's
+// ID), a status, and a page from 1; PerPage 0 is 50, at most 500.
+type UsersListParams struct {
+	Search  string `json:"search,omitempty"`
+	Status  string `json:"status,omitempty"`
+	Page    int    `json:"page,omitempty"`
+	PerPage int    `json:"per_page,omitempty"`
+}
+
+// UsersPage is users.list's result. Damaged are the IDs of users whose files cannot be read, listed only for a
+// caller who reaches every user.
+type UsersPage struct {
+	Users   []User   `json:"users"`
+	Total   int      `json:"total"`
+	Page    int      `json:"page"`
+	Pages   int      `json:"pages"`
+	Damaged []string `json:"damaged,omitempty"`
+}
+
+// NewProfile is one profile of users.create or profiles.add: the core issues its certificate. Name "" is the next
+// of P1, P2...
+type NewProfile struct {
+	Name string `json:"name,omitempty"`
+}
+
+// UsersCreateParams are users.create's. Owner is "" or the person, an agent or a buyer, whose user it is. Plan is
+// "" or a base plan whose values the user starts with; a value given here wins over the plan's.
+type UsersCreateParams struct {
+	Name     string       `json:"name"`
+	Owner    string       `json:"owner,omitempty"`
+	Plan     string       `json:"plan,omitempty"`
+	Profiles []NewProfile `json:"profiles,omitempty"`
+	Volume   *uint64      `json:"volume,omitempty"`
+	Duration *int         `json:"duration,omitempty"`
+	Reset    string       `json:"reset,omitempty"`
+	Start    string       `json:"start,omitempty"`
+}
+
+// UsersRenameParams are users.rename's.
+type UsersRenameParams struct {
+	UserRef
+	Name string `json:"name"`
+}
+
+// UsersSetVolumeParams are users.set_volume's: the volume in bytes, 0 for no limit.
+type UsersSetVolumeParams struct {
+	UserRef
+	Volume uint64 `json:"volume"`
+}
+
+// UsersSetDurationParams are users.set_duration's: the duration in days, 0 for no limit.
+type UsersSetDurationParams struct {
+	UserRef
+	Duration int `json:"duration"`
+}
+
+// UsersSetStartParams are users.set_start's: StartFirst, or StartAt with At in seconds since the epoch.
+type UsersSetStartParams struct {
+	UserRef
+	Start string `json:"start"`
+	At    int64  `json:"at,omitempty"`
+}
+
+// UsersSetResetParams are users.set_reset's: ResetNever or Reset30.
+type UsersSetResetParams struct {
+	UserRef
+	Reset string `json:"reset"`
+}
+
+// UsersAddDaysParams are users.add_days's.
+type UsersAddDaysParams struct {
+	UserRef
+	Days int `json:"days"`
+}
+
+// UsersAddVolumeParams are users.add_volume's: bytes added to the volume.
+type UsersAddVolumeParams struct {
+	UserRef
+	Volume uint64 `json:"volume"`
+}
+
+// UsersRenewParams are users.renew's (G10): from a base plan, or with values; a renewal resets the volume counter.
+type UsersRenewParams struct {
+	UserRef
+	Plan     string  `json:"plan,omitempty"`
+	Volume   *uint64 `json:"volume,omitempty"`
+	Duration *int    `json:"duration,omitempty"`
+	Reset    string  `json:"reset,omitempty"`
+	Start    string  `json:"start,omitempty"`
+}
+
+// UsersExpiringParams are users.expiring's: what ends within Days days, 0 for the server's own warning.
+type UsersExpiringParams struct {
+	Days int `json:"days,omitempty"`
+}
+
+// Expiring is users.expiring's result, soonest first, as darban expiring --json.
+type Expiring struct {
+	Days         int              `json:"days"`
+	Certificates []CertificateEnd `json:"certificates"`
+	Users        []UserEnd        `json:"users"`
+}
+
+// CertificateEnd is a certificate that ends soon or has ended.
+type CertificateEnd struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Expires  int64  `json:"expires"`
+	DaysLeft int64  `json:"days_left"`
+}
+
+// UserEnd is a user whose duration ends soon or has ended.
+type UserEnd struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Duration int    `json:"duration"`
+	Ends     int64  `json:"ends"`
+	DaysLeft int64  `json:"days_left"`
+	Ended    bool   `json:"ended"`
+}
+
+// ProfileRef names one profile of one user.
+type ProfileRef struct {
+	User    string `json:"user"`
+	Profile string `json:"profile"`
+}
+
+// ProfilesRenameParams are profiles.rename's.
+type ProfilesRenameParams struct {
+	ProfileRef
+	Name string `json:"name"`
+}
+
+// ProfilesAddParams are profiles.add's: a new certificate under the user.
+type ProfilesAddParams struct {
+	User string `json:"user"`
+	NewProfile
+}
+
+// Transports of a profile or a share (T1, T2).
+const (
+	TransportUDP = "udp"
+	TransportTCP = "tcp"
+)
+
+// ProfilesDownloadParams are profiles.download's: the profile's file for one transport, "" for the server's own.
+type ProfilesDownloadParams struct {
+	ProfileRef
+	Transport string `json:"transport,omitempty"`
+}
+
+// ProfileFile is profiles.download's result: the .ovpn file, whole. A suspended, expired or revoked user gets none
+// (H4).
+type ProfileFile struct {
+	Profile   string `json:"profile"`
+	Name      string `json:"name"`
+	Transport string `json:"transport"`
+	File      string `json:"file"`
+}
+
+// Plan kinds.
+const (
+	PlanBase  = "base"
+	PlanAddon = "addon"
+)
+
+// Plan is one plan kept in the core. Volume in bytes and Duration in days: what a base plan gives, 0 for no limit;
+// what an add-on adds. Reset and Start are a base plan's only. Cost is in the agents' units (G23).
+type Plan struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Kind     string `json:"kind"`
+	Version  uint64 `json:"version"`
+	Created  int64  `json:"created"`
+	Volume   uint64 `json:"volume"`
+	Duration int    `json:"duration"`
+	Reset    string `json:"reset,omitempty"`
+	Start    string `json:"start,omitempty"`
+	Profiles int    `json:"profiles"`
+	Cost     int    `json:"cost,omitempty"`
+}
+
+// PlansListParams are plans.list's: a kind, or "" for both.
+type PlansListParams struct {
+	Kind string `json:"kind,omitempty"`
+}
+
+// Plans is plans.list's result. An agent sees only the plans opened for them.
+type Plans struct {
+	Plans []Plan `json:"plans"`
+}
+
+// PlanRef names one plan.
+type PlanRef struct {
+	Plan      string `json:"plan"`
+	IfVersion uint64 `json:"if_version,omitempty"`
+}
+
+// PlansCreateParams are plans.create's.
+type PlansCreateParams struct {
+	Name     string `json:"name"`
+	Kind     string `json:"kind"`
+	Volume   uint64 `json:"volume"`
+	Duration int    `json:"duration"`
+	Reset    string `json:"reset,omitempty"`
+	Start    string `json:"start,omitempty"`
+	Profiles int    `json:"profiles"`
+	Cost     int    `json:"cost,omitempty"`
+}
+
+// PlansUpdateParams are plans.update's: each value given replaces the plan's; one left out stays.
+type PlansUpdateParams struct {
+	PlanRef
+	Name     *string `json:"name,omitempty"`
+	Volume   *uint64 `json:"volume,omitempty"`
+	Duration *int    `json:"duration,omitempty"`
+	Reset    *string `json:"reset,omitempty"`
+	Start    *string `json:"start,omitempty"`
+	Profiles *int    `json:"profiles,omitempty"`
+	Cost     *int    `json:"cost,omitempty"`
+}
+
+// Removed is the result of a verb that removes one object: its ID.
+type Removed struct {
+	ID string `json:"id"`
+}
+
+// GroupParams are those of a group action (G10): at most 50 users, under one lock.
+type GroupParams struct {
+	Users []string `json:"users"`
+}
+
+// GroupAddDaysParams are groups.add_days's.
+type GroupAddDaysParams struct {
+	GroupParams
+	Days int `json:"days"`
+}
+
+// GroupAddVolumeParams are groups.add_volume's.
+type GroupAddVolumeParams struct {
+	GroupParams
+	Volume uint64 `json:"volume"`
+}
+
+// GroupResult is a group action's result: one entry for each user, in the order asked. When some users failed, the
+// response is partial and its Partial names them too.
+type GroupResult struct {
+	Users []GroupItem `json:"users"`
+}
+
+// GroupItem is one user of a group action: ok, or failed with a code of the table.
+type GroupItem struct {
+	User   string `json:"user"`
+	Status Status `json:"status"`
+	Error  string `json:"error,omitempty"`
+	Code   string `json:"code,omitempty"`
+}
+
+// UsersAddonParams are users.addon's (G23): an add-on plan on a user, which costs an agent its units.
+type UsersAddonParams struct {
+	UserRef
+	Plan string `json:"plan"`
+}
+
+// Addon is users.addon's result: the user, the cost taken, and the agent's balance after it; Balance is null when
+// no agent paid.
+type Addon struct {
+	User    User `json:"user"`
+	Cost    int  `json:"cost"`
+	Balance *int `json:"balance"`
+}

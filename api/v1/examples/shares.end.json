@@ -1,0 +1,21 @@
+{
+  "request": {
+    "verb": "shares.end",
+    "request_id": "r-shares.end",
+    "session": {
+      "token": "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu",
+      "channel": "vpn",
+      "address": "10.8.0.2"
+    },
+    "params": {
+      "share": "p4w9t2kx8m3qz6rb"
+    }
+  },
+  "response": {
+    "request_id": "r-shares.end",
+    "status": "ok",
+    "result": {
+      "id": "p4w9t2kx8m3qz6rb"
+    }
+  }
+}

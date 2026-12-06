@@ -1,0 +1,21 @@
+{
+  "request": {
+    "verb": "restore.upload",
+    "request_id": "r-restore.upload",
+    "session": {
+      "token": "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu",
+      "channel": "vpn",
+      "address": "10.8.0.2"
+    },
+    "params": {
+      "upload": "u9c1e3a5b7d94f0a2c4e6b8d0f2a4c6e"
+    }
+  },
+  "response": {
+    "request_id": "r-restore.upload",
+    "status": "ok",
+    "result": {
+      "restore": "r5e7a9c1b3d54f6a8c0e2b4d6f8a0c2e"
+    }
+  }
+}
