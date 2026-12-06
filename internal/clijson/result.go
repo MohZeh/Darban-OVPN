@@ -88,14 +88,16 @@ func Result(r io.Reader, w io.Writer, command, status string, exit int, reason s
 	if err := scanner.Err(); err != nil {
 		return err
 	}
-	if status == "partial" {
-		found := false
-		for _, rec := range doc.Records {
-			found = found || rec.Kind == "partial"
-		}
-		if !found {
-			return fmt.Errorf("a partial result has no partial record")
-		}
+	found := false
+	for _, rec := range doc.Records {
+		found = found || rec.Kind == "partial"
+	}
+	if status == "partial" && !found {
+		return fmt.Errorf("a partial result has no partial record")
+	}
+	if status != "partial" && found {
+		// Something left undone is never reported as done or as nothing changed.
+		return fmt.Errorf("a partial record does not go with status %s", status)
 	}
 	return Write(w, doc)
 }
