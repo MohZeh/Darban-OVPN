@@ -190,10 +190,13 @@ const (
 	JobRunning = "running"
 	JobDone    = "done"
 	JobFailed  = "failed"
+	// JobInterrupted is a job that was queued or running when the server restarted, or its process ended before it
+	// could say how it ended. It is never done: what it did is not known (G15).
+	JobInterrupted = "interrupted"
 )
 
-// Job is one long-running job (G15): a refresh, a backup, a restore step, an update. Output is its last lines,
-// never a token or a link's address. Percent is null when not known; Error and Code are a failed job's.
+// Job is one long-running job (G15): a refresh, a backup, a restore, an update. State is queued, running, done, failed
+// or interrupted. Output is its last lines, never a token or a link's address. Percent is null when not known; Error and Code are a failed job's.
 type Job struct {
 	ID      string   `json:"id"`
 	Kind    string   `json:"kind"`

@@ -113,7 +113,7 @@ var Errors = []ErrorDef{
 	{"unknown_verb", "DRB-CORE-102", "no verb has this name", []string{"internal/identity.ErrUnknownVerb"}},
 	{"invalid", "DRB-CORE-103", "a value of the params is refused",
 		[]string{"internal/identity.ErrInvalid", "ACT_INVALID (40), reason invalid"}},
-	{"busy", "DRB-CORE-201", "another heavy job runs; one at a time", []string{"reserved (G15)"}},
+	{"busy", "DRB-CORE-201", "another heavy job runs; one at a time", []string{"internal/jobs.ErrBusy"}},
 	{"conflict", "DRB-CORE-202", "a name matches more than one object; nothing was changed",
 		[]string{"ACT_CONFLICT (41), reason conflict"}},
 	{"unavailable", "DRB-CORE-203", "this server cannot do it now, or cannot say; nothing was changed",

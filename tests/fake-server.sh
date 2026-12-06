@@ -246,7 +246,7 @@ sed -e "s#^OUT_DIR=.*#OUT_DIR=$E/clients#" -e "s#^LINK_DIR=.*#LINK_DIR=$E/links#
     -e "s#^PORT_SHARE_DIR=.*#PORT_SHARE_DIR=$E/run/darban-port-share#" -e "s#^PORT_SHARE_TMPFILES=.*#PORT_SHARE_TMPFILES=$E/tmpfiles/darban-port-share.conf#" \
     -e "s#^CONNTRACK_DIR=.*#CONNTRACK_DIR=$E/conntrack#" -e "s#^CONNTRACK_STAT=.*#CONNTRACK_STAT=$E/conntrack-stat#"     -e "s#^PKI_BACKUP_DIR=.*#PKI_BACKUP_DIR=$E/pki-backups#" -e "s#^RESTORE_WARN=.*#RESTORE_WARN=$E/varlib/restore-unverified#" -e "s#^RESTORE_EXTRAS=.*#RESTORE_EXTRAS=$E/varlib/restore-extras#" \
     -e "s#^SERVER_ID_FILE=.*#SERVER_ID_FILE=$E/varlib/server-id#" -e "s#^IDENTITY_FILE=.*#IDENTITY_FILE=$E/varlib/identity.json#" \
-    -e "s#^USERS_DIR=.*#USERS_DIR=$E/varlib/users#" \
+    -e "s#^USERS_DIR=.*#USERS_DIR=$E/varlib/users#" -e "s#^JOBS_DIR=.*#JOBS_DIR=$E/varlib/jobs#" \
     -e 's#^EVENT_MAX=.*#EVENT_MAX=${TEST_EVENT_MAX:-500}#' \
     "$SRC/lib/darban/paths.sh" > "$E/lib/modules/paths.sh"
 # The screens keep their folder. The event_run_id stand-in is a function, not a path: it goes into the module that

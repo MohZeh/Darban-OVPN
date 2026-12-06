@@ -9525,6 +9525,36 @@ test_locks_nest_in_one_order_and_never_twice() {
     ! grep -Eq 'darban_lock|/run/darban\.lock' "$REPO"/internal/linkd/*.go; rc_is 'the link service takes only the lock of the link files' 0 "$?"
     # ca_lock takes the lock once in a process; a second call while it is held changes nothing.
     grep -q 'if (( CA_LOCKED )); then return 0; fi' "$REPO/lib/darban/core.sh"; rc_is 'ca_lock takes the lock only when it is not held' 0 "$?"
+    # G15, docs/design/jobs.md: the order is written once, the setup lock first, then the job lock and the run lock of a job,
+    # the CA lock, the users' and identity locks, and the lock of the link files last.
+    local doc=$REPO/docs/design/jobs.md prev=0 line token
+    for token in '`darban_setup_lock`' '`.start.lock`' '`<ID>.run`' '`ca_lock`' '`$USERS_DIR.lock`' '`links_locked`'; do
+        line=$(awk -v t="$token" '/^## The order of the locks/ {on=1} on && index($0, t) {print NR; exit}' "$doc")
+        [[ -n $line ]] && (( line > prev )); rc_is "the order of the locks names $token after the one before it" 0 "$?"
+        prev=${line:-0}
+    done
+    # The runner of a job takes none of the manager's locks itself: its action takes them, inside the run lock, and
+    # the end of an update job, which replaces the files the generation check of ca_lock reads, takes none at all.
+    for fn in job_start job_run job_step job_do job_update job_body; do
+        body=$(awk -v f="$fn" 'index($0, f "() {") == 1 {on=1} on {print} on && /^}/ {exit}' "$REPO/lib/darban/jobs.sh" | grep -v '^[[:space:]]*#')
+        [[ -n $body ]] && ! grep -Eq 'ca_lock|darban_lock|darban_setup_lock|links_locked|with_link_lock|events_lock|restore_locked' <<<"$body"
+        rc_is "$fn takes no lock of the manager" 0 "$?"
+    done
+    # A job waits for no person: nothing in its module asks or pauses.
+    ! grep -v '^[[:space:]]*#' "$REPO/lib/darban/jobs.sh" | grep -Eq '\b(ask|confirm_choice|choose_one|prompt_valid|pause)\b'
+    rc_is 'a job asks nobody' 0 "$?"
+    # The run lock of a job is taken without waiting, and only tried by a reader; the job lock is the only one darban-core
+    # waits for besides the state file's, and neither is the manager's.
+    grep -q 'flock -n "\$JOB_RUN_FD"' "$REPO/lib/darban/jobs.sh"; rc_is 'the run lock is taken without waiting' 0 "$?"
+    [[ $(grep -c 'LOCK_NB' "$REPO/internal/jobs/lock_linux.go") == 1 ]]; rc_is 'and only tried by a reader of the job' 0 "$?"
+    ! grep -Eq 'darban\.lock|darban-setup\.lock|users\.lock|identity' "$REPO"/internal/jobs/*.go; rc_is 'darban-core job takes no lock of the manager' 0 "$?"
+    # The setup and the restore: the installer takes the setup lock, then the CA lock; the manager, a restore and a job
+    # never take the setup lock.
+    local setup_line lock_line
+    setup_line=$(grep -n '^darban_setup_lock || exit 1' "$REPO/setup/install.sh" | head -n 1 | cut -d: -f1)
+    lock_line=$(grep -n 'darban_lock 60' "$REPO/setup/install.sh" | head -n 1 | cut -d: -f1)
+    [[ -n $setup_line && -n $lock_line ]] && (( setup_line < lock_line )); rc_is 'the installer takes the setup lock before the CA lock' 0 "$?"
+    ! grep -q 'darban_setup_lock' "$REPO"/lib/darban/*.sh; rc_is 'no part of the manager takes the setup lock' 0 "$?"
 }
 
 test_install_replaces_the_files_under_the_lock() {
@@ -9658,6 +9688,177 @@ test_g4_endpoint_list() {
     in_manager endpoint_list vpn.example.com >/dev/null; rc_is 'a port out of range is refused' 1 "$?"
     printf '# nothing\n' >"$E/cfg/endpoints"
     in_manager endpoint_list vpn.example.com >/dev/null; rc_is 'a stored list without a row is refused' 1 "$?"
+}
+
+# ---------- G15: long-running jobs ----------
+job_core_t() { "$E/lib/darban-core" job "$1" --dir "$E/varlib/jobs" "${@:2}"; }
+job_id_of() { sed -n 's/.*Started job \([0-9a-f]\{32\}\).*/\1/p' <<<"$1"; }
+job_with() {
+    # job_with <override> <ID> <kind>: runs a job's process in a manager where the action of the kind is the function
+    # <override>, defined here: what the action says, as it would say it, and how it ends.
+    bash -c 'source <(sed "\$d" "$E/manager.sh"); set +eu; load_config; eval "$1"; job_run "$2" "$3"' _ "$1" "$2" "$3" 2>&1 </dev/null
+}
+test_g15_a_job_starts_in_its_own_unit_and_its_state_outlives_its_caller() {
+    local out id rc
+    out=$(mgr job start geo.refresh); rc=$?
+    rc_is 'a job is started' 0 "$rc"
+    id=$(job_id_of "$out")
+    [[ $id =~ ^[0-9a-f]{32}$ ]]; rc_is 'its ID is 32 hexadecimal digits' 0 "$?"
+    has 'it is a transient unit of its own' "--unit=darban-job-$id" "$(cat "$STUB_LOG")"
+    has 'the unit runs darban job run' "job run $id geo.refresh" "$(cat "$STUB_LOG")"
+    has 'it waits to run' '"state":"queued"' "$(mgr job get "$id" --json)"
+    out=$(bash "$E/manager.sh" job run "$id" geo.refresh 2>&1 </dev/null); rc=$?
+    rc_is 'its process ends well' 0 "$rc"
+    # Another process, after the first is gone.
+    out=$(mgr job get "$id" --json); rc=$?
+    rc_is 'it is read by another process' 0 "$rc"
+    has 'as done' '"state":"done"' "$out"
+    has 'of the kind it was started as' '"kind":"geo.refresh"' "$out"
+    has 'with its last lines' 'No country is blocked' "$out"
+    has 'step 1 of 1, and the percent known at the end' '"step":1,"steps":1,"percent":100' "$out"
+    has 'the document says which it is' '"kind":"job"' "$out"
+    [[ $(job_core_t get --id "$id" | awk -F '\t' '$1 == "actor" {print $2}') == "${SUDO_USER:-root}" ]]; rc_is 'the actor is the user that ran sudo, or root' 0 "$?"
+    ok_if 'its file is private' test "$(stat -c %a "$E/varlib/jobs/$id.json")" = 600
+    has 'the list has it' "$id" "$(mgr job list)"
+    has 'and the list by state' "$id" "$(mgr job list --state "done")"
+    lacks 'not under another state' "$id" "$(mgr job list --state failed)"
+    out=$(bash "$E/manager.sh" job run "$id" geo.refresh 2>&1 </dev/null); rc_not0 'a job that ended is not run again' "$?"
+}
+test_g15_a_job_that_was_running_at_a_boot_is_interrupted_never_done() {
+    local id out
+    id=$(job_core_t new --kind backup.now --actor root --gen '' --steps 1)
+    job_core_t begin --id "$id"
+    # Nothing holds the run file of the job, as after a boot: its process is gone and never said how it ended.
+    out=$(mgr job get "$id" --json)
+    has 'it is interrupted' '"state":"interrupted"' "$out"
+    lacks 'not done' '"state":"done"' "$out"
+    has 'with the time it ended' '"ended":' "$out"
+    has 'and the list says so' "$id" "$(mgr job list --state interrupted)"
+    # Interrupted for good: a late word from nobody changes nothing, and the next job may start.
+    job_core_t finish --id "$id" --text 'done after all'
+    has 'it stays interrupted' '"state":"interrupted"' "$(mgr job get "$id" --json)"
+    mgr job start geo.refresh >/dev/null; rc_is 'the next job starts' 0 "$?"
+}
+test_g15_a_second_job_gets_busy() {
+    local out rc id
+    out=$(mgr job start geo.refresh); rc_is 'the first job starts' 0 "$?"
+    id=$(job_id_of "$out")
+    out=$(mgr job start backup.now); rc=$?
+    rc_is 'a second is refused' 1 "$rc"
+    has 'as busy, in words' 'Another job is running' "$out"
+    out=$(mgr job start dns.refresh --json); rc=$?
+    rc_is 'with --json too' 1 "$rc"
+    has 'the reason is busy' '"reason":"busy"' "$out"
+    has 'the status failed' '"status":"failed"' "$out"
+    [[ $(job_core_t list | wc -l) == 1 ]]; rc_is 'no second job was made' 0 "$?"
+    bash "$E/manager.sh" job run "$id" geo.refresh >/dev/null 2>&1 </dev/null
+    out=$(mgr job start dns.refresh --json); rc=$?
+    rc_is 'when the first has ended, one starts' 0 "$rc"
+    has 'its document is a result' '"command":"job start"' "$out"
+    has 'with the record of the job' '"what":"dns.refresh"' "$out"
+}
+test_g15_a_job_never_shows_a_token_or_a_link_address() {
+    local out id token
+    token=$(printf 'ab%.0s' {1..32})
+    id=$(job_id_of "$(mgr job start geo.refresh)")
+    out=$(job_with 'act_update_lists() { info "Link: https://vpn.example.com:8443/'"$token"'"; say "token='"$token"'"; say "plain '"$token"' word"; say "http://203.0.113.7/x"; say "fine line"; }' "$id" geo.refresh)
+    out=$(mgr job get "$id" --json)
+    has 'the job is done' '"state":"done"' "$out"
+    has 'a line that is fine is kept' 'fine line' "$out"
+    has 'a link is said to be one' '[link]' "$out"
+    lacks 'no token' "$token" "$out"
+    lacks 'no address of a link' 'https://' "$out"
+    lacks 'nor any other address' '203.0.113.7' "$out"
+    out=$(mgr job get "$id")
+    lacks 'nor in what a person reads' "$token" "$out"
+}
+test_g15_a_failed_job_says_why_with_a_code() {
+    local id out
+    id=$(job_id_of "$(mgr job start backup.now)")
+    out=$(job_with 'act_backup_now() { fail "Nothing was made: the disk is full."; return "$ACT_UNAVAILABLE"; }' "$id" backup.now); rc_is 'its process fails' 1 "$?"
+    out=$(mgr job get "$id" --json)
+    has 'the job failed' '"state":"failed"' "$out"
+    has 'with the code of api/v1' '"code":"unavailable"' "$out"
+    has 'and its last line as the reason' 'the disk is full' "$out"
+    mgr job start geo.refresh >/dev/null; rc_is 'the next job starts' 0 "$?"
+}
+test_g15_an_update_job_finishes_after_darban_core_is_replaced() {
+    local id out rc gen_manager=$E/manager-gen.sh
+    # A manager with a generation, as an install makes it, and the installed one with the same.
+    printf "DARBAN_GEN='g1:0'\n" >"$E/sbin/darban"
+    sed "s/^DARBAN_GEN=''\$/DARBAN_GEN='g1:0'/" "$E/manager.sh" >"$gen_manager"
+    grep -q "^DARBAN_GEN='g1:0'" "$gen_manager"; rc_is 'the manager has a generation' 0 "$?"
+    cp "$E/lib/darban-core" "$E/darban-core.orig"
+    # The update replaces darban-core and the generation, each by one rename, as an install does.
+    cat >"$E/lib/get.sh" <<GET
+#!/usr/bin/env bash
+printf '#!/usr/bin/env bash\necho "\$*" >>$E/core-calls\nexec $E/darban-core.orig "\$@"\n' >$E/lib/.darban-core.new
+chmod 755 $E/lib/.darban-core.new
+mv -f $E/lib/.darban-core.new $E/lib/darban-core
+printf "DARBAN_GEN='g2:0'\n" >$E/sbin/.darban.new
+mv -f $E/sbin/.darban.new $E/sbin/darban
+GET
+    out=$(bash "$gen_manager" job start update.run 9.9.9 2>&1 </dev/null); rc=$?
+    rc_is 'the update job starts' 0 "$rc"
+    id=$(job_id_of "$out")
+    [[ $(job_core_t get --id "$id" --json | grep -o '"id"' | wc -l) == 1 ]]; rc_is 'it is one job' 0 "$?"
+    out=$(bash "$gen_manager" job run "$id" update.run 9.9.9 2>&1 </dev/null); rc=$?
+    rc_is 'its process ends well, though its files were replaced' 0 "$rc"
+    lacks 'the generation check did not refuse it' 'Darban was updated' "$out"
+    ok_if 'darban-core was replaced' grep -q 'darban-core.orig' "$E/lib/darban-core"
+    ok_if 'the new darban-core wrote how the job ended' grep -q '^job finish ' "$E/core-calls"
+    out=$(mgr job get "$id" --json)
+    has 'the job is done' '"state":"done"' "$out"
+    has 'with the version it installed' 'updated 9.9.9' "$out"
+    # The check is there: a lock taken by a process of the old generation is refused.
+    out=$(bash -c 'source <(sed "\$d" "$1"); set +eu; ca_lock' _ "$gen_manager" 2>&1 </dev/null); rc=$?
+    rc_not0 'an old process cannot take the CA lock' "$rc"
+    has 'and is told to start again' 'Darban was updated' "$out"
+}
+test_g15_a_restore_job_is_the_restore_with_its_journal() {
+    local out id fp rc
+    template_server
+    backup_key_set
+    menu '1\nbob\n0\n' >/dev/null
+    (cd "$E" && opened_backup "$E/backup.tar")
+    fp=$(ca_fp)
+    out=$(mgr restore "$E/backup.tar" --ca-fingerprint "$fp" --confirmed); rc=$?
+    rc_is 'the confirmation of a job is refused anywhere else' 2 "$rc"
+    has 'and says what takes it' 'darban job start restore.run' "$out"
+    mgr job start restore.run "$E/backup.tar" >/dev/null; rc_is 'a restore job needs the fingerprint' 2 "$?"
+    mgr job start restore.run "$E/backup.tar" --ca-fingerprint abc >/dev/null; rc_is 'and a fingerprint' 2 "$?"
+    mgr job start restore.run backup.tar --ca-fingerprint "$fp" >/dev/null; rc_is 'and a full path' 2 "$?"
+    out=$(mgr job start restore.run "$E/backup.tar" --ca-fingerprint "$fp"); rc_is 'the job starts' 0 "$?"
+    id=$(job_id_of "$out")
+    has 'with four steps' '"steps":4' "$(mgr job get "$id" --json)"
+    out=$(bash "$E/manager.sh" job run "$id" restore.run "$E/backup.tar" --ca-fingerprint "$fp" 2>&1 </dev/null); rc=$?
+    rc_is 'the restore job ends well' 0 "$rc"
+    out=$(mgr job get "$id" --json)
+    has 'it is done' '"state":"done"' "$out"
+    has 'at step 4 of 4' '"step":4,"steps":4' "$out"
+    has 'with the restore of the backup as its result' 'restored ' "$out"
+    ok_if 'no journal is left' test ! -e "$E/varlib/restore.journal"
+    ok_if 'what the restore replaced is kept, as for any restore' test -n "$(find "$E/pki-backups" -maxdepth 1 -name 'pre-restore-*' | head -n 1)"
+}
+test_g15_the_commands_of_a_job_are_checked_before_anything_is_made() {
+    local out
+    out=$(mgr job start nothing); rc_is 'a kind that is not one' 2 "$?"
+    has 'is said' 'No such kind of job' "$out"
+    mgr job start geo.refresh now >/dev/null; rc_is 'an argument a kind does not take' 2 "$?"
+    mgr job start update.run 1.2 >/dev/null; rc_is 'a version that is not one' 2 "$?"
+    mgr job start >/dev/null; rc_is 'no kind' 2 "$?"
+    mgr job list --state sleeping >/dev/null; rc_is 'a state that is not one' 2 "$?"
+    mgr job get ffffffffffffffffffffffffffffffff >/dev/null; rc_is 'a job that is not there' 1 "$?"
+    out=$(mgr job get ffffffffffffffffffffffffffffffff --json); rc_is 'also as JSON' 1 "$?"
+    has 'with the reason not_found' '"reason":"not_found"' "$out"
+    mgr job get '../x' >/dev/null; rc_is 'an ID that is not an ID' 1 "$?"
+    has 'no job is nothing' 'No job.' "$(mgr job list)"
+    has 'and an empty list as JSON' '"jobs":[]' "$(mgr job list --json)"
+    [[ ! -e $E/varlib/jobs/.start.lock ]] || [[ -z $(job_core_t list) ]]; rc_is 'nothing was made by those' 0 "$?"
+    mgr job run ffffffffffffffffffffffffffffffff geo.refresh >/dev/null; rc_not0 'a job that was never made is not run' "$?"
+    FAIL_SYSTEMD_RUN=1 mgr job start geo.refresh >/dev/null; rc_is 'a unit that cannot start fails the job at once' 1 "$?"
+    has 'and it is failed, not left waiting' '"state":"failed"' "$(mgr job list --json)"
+    mgr job start geo.refresh >/dev/null; rc_is 'so the next one is not busy' 0 "$?"
 }
 
 # RUN_TESTS_EXTRA=<file>: more tests, for Lint's checks of this runner itself.

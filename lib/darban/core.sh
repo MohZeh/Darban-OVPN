@@ -65,6 +65,8 @@ ca_lock() {
     # are: the file is read again here, with this process's own changes kept on top (config_reread).
     # The lock is refused too when the tool was updated, or put back, since this process started: its files are the
     # ones it sourced, and an open menu must not run old code on a server the new version has changed (N30-08).
+    # An update job (lib/darban/jobs.sh) replaces the files of its own process. It takes no lock after that: how it ended
+    # is written by darban-core, so this check cannot refuse it (docs/design/jobs.md).
     if (( CA_LOCKED )); then return 0; fi
     darban_lock || return 1
     if darban_generation_stale "$SBIN_DIR/darban" "${DARBAN_GEN-}"; then

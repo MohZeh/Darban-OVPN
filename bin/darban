@@ -76,6 +76,8 @@ source /usr/local/lib/darban/modules/names.sh
 source /usr/local/lib/darban/modules/backup.sh
 # shellcheck source=lib/darban/restore.sh
 source /usr/local/lib/darban/modules/restore.sh
+# shellcheck source=lib/darban/jobs.sh
+source /usr/local/lib/darban/modules/jobs.sh
 # shellcheck source=lib/darban/screens/frame.sh
 source /usr/local/lib/darban/modules/screens/frame.sh
 # shellcheck source=lib/darban/screens/clients.sh
@@ -112,6 +114,7 @@ Commands:
   remove-all remove this tool, OpenVPN, the CA and all profiles (only after server-setup)
   restore    restore the CA from an opened backup: restore <file.tar> --ca-fingerprint <SHA-256>
              (or --ca-from <profile.ovpn>); --resume or --rollback a restore that stopped; --acknowledge
+  job        long-running jobs: job start KIND | get ID | list (darban job --help); one runs at a time
   persons    the persons of the web panel: persons list | add-owner [--setup-link] | reset-password ID
              | reset-2fa ID
   user       users without the menu: user create | rename | add-days | add-volume (darban user --help)
@@ -155,6 +158,14 @@ main() {
                 load_config
                 run_action geo_daily
                 exit "$ACTION_RC" ;;
+            # Long-running jobs (lib/darban/jobs.sh). "job run" is what systemd-run starts for a job; it needs nothing of
+            # the menu, and must work while a restore is unfinished, as the jobs that finish it do.
+            job)
+                darban_require_root || exit 1
+                shift
+                load_config
+                job_command "$@" || exit $?
+                exit 0 ;;
             # It takes the rest of the line as its own.
             restore) cmd=restore; shift; RESTORE_ARGS=("$@"); break ;;
             # Root's own commands on the identity directory, which need nothing of the server or the menu.

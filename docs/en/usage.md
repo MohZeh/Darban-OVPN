@@ -142,6 +142,18 @@ Add `--json` to any of these, and to `list` and `status`, for one JSON document 
 
 **Exit status.** `0` it did what was asked. `1` it failed: nothing was changed, or it could not finish; the reason is printed (`reason` in JSON: `invalid`, `conflict`, `not_found`, `unavailable` or `error`). `2` a mistake in the command, such as a missing argument or no `--yes`: nothing was read and nothing was changed. `3` it is done in part: for example the certificate of a new user is issued, but the user was not made. The record of kind `partial` says what is left, and the text says it too; the exit status is never 0 then. `status` keeps its own: `1` when a check is bad, in text and in JSON.
 
+## Long-running jobs
+
+Refreshing the lists of countries or of names, a backup, getting a certificate for the link page, an update and a restore take longer than one command. They run as jobs, in a unit of their own, so they go on when the one who started them is gone, and the update can replace the tool that started it. One job runs at a time: a second is refused as busy.
+
+```bash
+sudo darban job start KIND [ARGUMENT]...    # prints the ID of the job
+sudo darban job get ID                      # kind, state, step N of M, the last lines, the result
+sudo darban job list [--state STATE]
+```
+
+`KIND` is `geo.refresh`, `dns.refresh`, `backup.now`, `cert.get`, `update.run [VERSION]`, `restore.run FILE --ca-fingerprint SHA256 [--accept-unverified]`, `restore.resume` or `restore.rollback`. A job is `queued`, `running`, `done`, `failed` or `interrupted`; a job that was running when the server restarted is `interrupted`, never `done`. The last lines of output never hold a link's address or a token. `--json` gives the document of `start` (kind `result`), `get` (kind `job`) or `list` (kind `jobs`). The exit status of `start` is 0 when the job started, 1 when it did not (the reason `busy` when another job runs), 2 for a mistake in the command.
+
 ## All commands
 
 ```bash
@@ -153,6 +165,7 @@ sudo darban list --json    # the same as JSON (status --json, expiring --json to
 sudo darban user ...       # users without the menu (see above)
 sudo darban profile ...    # their profiles without the menu
 sudo darban expiring       # what expires soon
+sudo darban job ...        # long-running jobs (see above)
 sudo darban connected      # clients connected right now
 sudo darban status         # diagnostics checklist
 sudo darban repair-crl     # publish a fresh blocklist and finish a revocation

@@ -246,9 +246,12 @@ act_update_name_lists() {
     # act_update_name_lists [daily]: a new copy of each list on. The daily job makes Iranian sites abroad again only
     # once a week, since it asks the upstream DNS for every name of Iran. 1: a list was not updated, and its last
     # copy stays in use.
-    local list failed=0 date age summary=''
+    local list failed=0 date age summary='' number=0 total=0
     if [[ -z $NAME_LISTS ]]; then info 'No name list is on. Item 6 turns them on.'; return 0; fi
+    for list in $NAME_LISTS; do total=$((total + 1)); done
     for list in $NAME_LISTS; do
+        number=$((number + 1))
+        job_step "$number" "$total"
         if [[ ${1:-} == daily && $list == abroad ]]; then
             date=$(name_list_value abroad date)
             age=$(( ($(date -u +%s) - $(date -u -d "${date:-1970-01-01}" +%s 2>/dev/null || echo 0)) / 86400 ))
