@@ -42,7 +42,8 @@ engine_issue() {
     fi
 }
 engine_revoke() {
-    # engine_revoke <name> <serial>: revoked in the CA, then a CRL that lists it, published (lib/darban/pki.sh).
+    # engine_revoke <name> <serial>: revoked in the CA, then a CRL that lists it, published (lib/darban/pki.sh). 1: not
+    # revoked; ACT_PARTIAL: revoked in the CA, but the CRL that lists it was not published.
     revoke_and_publish "$@"
 }
 

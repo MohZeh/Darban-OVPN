@@ -74,6 +74,8 @@ generate_and_publish_crl() {
     backup_auto 'CRL published'
 }
 revoke_and_publish() {
+    # revoke_and_publish <name> <serial>: 1 when the CA did not revoke it; ACT_PARTIAL when the CA did, but no CRL that
+    # lists it was published, so OpenVPN can still accept it (B4-05): never "not revoked".
     local name=$1 client_serial=$2
     info "Revoking the certificate${S_ELL}"
     run_easyrsa revoke "$name" || { fail 'Easy-RSA revoke failed. Review the CA index before any retry.'; return 1; }
@@ -89,7 +91,7 @@ revoke_and_publish() {
         urgent "$name is revoked in the CA, but OpenVPN can still accept it. Do NOT assume it is blocked."
         info "After fixing the cause, finish this revocation: Maintenance $S_CRUMB 2, or: sudo darban repair-crl"
         audit "CRL not published after revoking: $name"
-        return 1
+        return "$ACT_PARTIAL"
     }
 }
 scr_repair_crl() {

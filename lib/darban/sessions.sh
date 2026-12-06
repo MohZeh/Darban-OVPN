@@ -93,3 +93,10 @@ mgmt_available() {
     [[ $port == unix ]] && return 0
     [[ $addr == 127.0.0.1 || $addr == localhost || $addr == ::1 ]] && [[ $port =~ ^[0-9]+$ ]]
 }
+mgmt_is_tcp() {
+    # True when the one management line of server.conf is a TCP port on localhost: every local process, of any user,
+    # can then send OpenVPN commands. A unix socket lets only root in.
+    local spec
+    spec=$(awk '$1=="management" {n++; s=$3} END {if(n==1) print s}' "$DARBAN_SERVER_CONF" 2>/dev/null)
+    [[ $spec =~ ^[0-9]+$ ]]
+}

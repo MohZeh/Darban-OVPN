@@ -7517,7 +7517,7 @@ test_commands_without_the_menu() {
     # G7: darban user and darban profile do what menu 2 does, as the same actions, with no question. The exit status is
     # 0 when it is done, 1 when it failed, 2 for a mistake in the command, 3 when it is done in part (N30-13). A name
     # that two users have is never taken for one of them, and a name with a line break never reaches a file.
-    local out rc id user lena omid tablet tab2 plan count files
+    local out rc id user lena omid tablet tab2 tab3 plan count files
     template_server
     out=$(mgr user create Kian); rc=$?
     rc_is 'user create makes a user' 0 "$rc"
@@ -7627,6 +7627,16 @@ test_commands_without_the_menu() {
     out=$(mgr profile remove "$id" --yes); rc_is 'an active profile is revoked and removed, found by its ID alone' 0 "$?"
     rc_is 'its certificate is revoked' R "$(state_row "$id")"
 
+    # B4-05: the CA revoked it and the CRL was not published. That is partial, never "not revoked".
+    mgr profile add Kian third >/dev/null
+    tab3=$(cn_of 'Kian third')
+    out=$(FAIL_GENCRL=1 bash "$E/manager.sh" profile revoke "$tab3" --yes --json 2>/dev/null </dev/null); rc=$?
+    rc_is 'a revoke without its CRL is partial, exit 3' 3 "$rc"
+    [[ $(json_at 'd["status"]' <<<"$out") == partial ]]; rc_is 'the JSON says partial, never failed' 0 "$?"
+    [[ $(json_at '[r["fields"]["what"] for r in d["records"] if r["kind"] == "partial"][0]' <<<"$out") == crl ]]; rc_is 'with the record partial crl' 0 "$?"
+    rc_is 'the CA did revoke it' R "$(state_row "$tab3")"
+    out=$(mgr repair-crl); rc_is 'the repair finishes it' 0 "$?"
+
     # The JSON of the lists.
     out=$(cli_stdout list --json); rc=$?
     rc_is 'list --json succeeds' 0 "$rc"
@@ -7639,6 +7649,13 @@ test_commands_without_the_menu() {
     [[ $(json_at 'd["kind"]' <<<"$out") == status && $(json_at 'len(d["checks"]) == sum(d["counts"].values())' <<<"$out") == True ]]; rc_is 'status --json has each check once' 0 "$?"
     [[ $(json_at 'd["vpn_network"]["cidr"] + " " + str(d["vpn_network"]["pool_size"])' <<<"$out") == '10.8.0.0/24 253' ]]; rc_is 'and the VPN network, with its addresses' 0 "$?"
     [[ $(json_at 'd["vpn_network"]["free"] is None or d["vpn_network"]["free"] == 253 - d["vpn_network"]["connected"]' <<<"$out") == True ]]; rc_is 'and the free ones are what the connected leave' 0 "$?"
+    # One path to the management interface: Diagnostics warns when it is a TCP port instead of a unix socket.
+    cp "$SERVER_CONF" "$E/server.conf.keep"
+    sed -i '/^management /d' "$SERVER_CONF"
+    printf 'management 127.0.0.1 7505\n' >> "$SERVER_CONF"
+    has 'a TCP management interface is warned about' 'Management interface: a TCP port on localhost' "$(mgr status)"
+    cp "$E/server.conf.keep" "$SERVER_CONF"
+    lacks 'a unix socket is not' 'Management interface: a TCP port' "$(mgr status)"
     out=$(mgr expiring); rc_is 'expiring succeeds' 0 "$?"
     has 'and says when nothing is near' 'Nothing expires within 30 days.' "$out"
     out=$(mgr expiring --days 36500)

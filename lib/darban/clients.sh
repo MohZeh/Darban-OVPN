@@ -664,7 +664,9 @@ act_client_revoke() {
     # revoke_preconditions. Records: revoked <name> <serial>, and open_session <name> when only a restart of OpenVPN
     # would end its session now, and partial links <name> <detail> when it is revoked but its links are not all gone.
     # ACT_CONFLICT: the client changed since the serials were read, and nothing was revoked; 1: it was not revoked;
-    # ACT_PARTIAL: it is revoked, but some of its links are still open, and the repair of Maintenance removes them.
+    # ACT_PARTIAL: it is revoked, but some of its links are still open, and the repair of Maintenance removes them; or
+    # the CA revoked it and the CRL that lists it was not published, with the record partial crl <name> (B4-05): the
+    # same repair finishes it. A program never reads that as "not revoked".
     local name=$1 client_serial=${2:-} db_serial=${3:-} path rc=0 links_left=0 issuer mine
     ca_lock || return 1
     if [[ -z $client_serial ]]; then
@@ -691,6 +693,10 @@ act_client_revoke() {
     remove_links_for "$name" || links_left=1
     if (( rc != 0 )); then
         if (( links_left )); then warn 'Its open links could not be removed either; the same repair removes them.'; fi
+        if (( rc == ACT_PARTIAL )); then
+            record partial crl "$name" 'it is revoked in the CA, but the CRL was not published, so OpenVPN can still accept it: sudo darban repair-crl'
+            return "$ACT_PARTIAL"
+        fi
         return 1
     fi
     record revoked "$name" "$(darban_norm_serial "$client_serial")"

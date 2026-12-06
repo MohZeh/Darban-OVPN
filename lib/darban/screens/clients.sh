@@ -149,6 +149,8 @@ scr_revoke_client() {
     confirm_choice "Revoke $label permanently?" 'No, keep this client' "Revoke $label" danger "$label" || { cancelled; return 0; }
     capture_records data act_client_revoke "$name" "$client_serial" "$db_serial" || rc=$?
     if (( rc != 0 && rc != ACT_PARTIAL )); then return "$rc"; fi
+    # Revoked in the CA, without a CRL: the action has said so, urgently, and how to finish it.
+    if [[ $'\n'$data == *$'\n'partial$'\t'crl$'\t'* ]]; then return 1; fi
     if [[ $'\n'$data$'\n' == *$'\n'open_session$'\t'* ]]; then restart_for_revoked "$name"; fi
     say
     if (( rc == ACT_PARTIAL )); then
