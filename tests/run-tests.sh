@@ -9449,7 +9449,7 @@ test_locks_nest_in_one_order_and_never_twice() {
     [[ -z $bad ]]; rc_is "nothing run under the lock of the link files takes the CA lock${bad:+:$bad}" 0 "$?"
     ! grep -Eq 'darban_lock|/run/darban\.lock' "$REPO"/internal/linkd/*.go; rc_is 'the link service takes only the lock of the link files' 0 "$?"
     # ca_lock takes the lock once in a process; a second call while it is held changes nothing.
-    grep -q 'if (( ! CA_LOCKED )); then darban_lock' "$REPO/lib/darban/core.sh"; rc_is 'ca_lock takes the lock only when it is not held' 0 "$?"
+    grep -q 'if (( CA_LOCKED )); then return 0; fi' "$REPO/lib/darban/core.sh"; rc_is 'ca_lock takes the lock only when it is not held' 0 "$?"
 }
 
 test_install_replaces_the_files_under_the_lock() {

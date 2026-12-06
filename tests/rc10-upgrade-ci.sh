@@ -114,7 +114,7 @@ echo 'PASS: a file rc.10 kept gets its whole time after the update, and its firs
 # B4-01: rc.10 reads data format 1 only, and the update marked the server with the format of this code, so going back
 # is refused before anything changes; the stored copy stays.
 [[ $(cat /var/lib/darban/data-format) == "$(awk -F= '$1 == "DARBAN_DATA_FORMAT" {print $2; exit}' lib/common.sh)" ]]
-printf '9\n4\n0\n0\n' | darban | tee "$LOG/restore-refused.log"
+printf '9\n4\n0\n0\n' | darban 2>&1 | tee "$LOG/restore-refused.log"
 grep -F 'Going back to v1.0.0-rc.10 is not possible.' "$LOG/restore-refused.log" >/dev/null
 grep -F 'would lose the names of clients, and the users and their profiles' "$LOG/restore-refused.log" >/dev/null
 [[ $(darban version) != 1.0.0-rc.10 && -d $(find /var/backups/darban -mindepth 1 -maxdepth 1 -type d | head -n 1) ]]
