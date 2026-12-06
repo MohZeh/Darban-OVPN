@@ -1,10 +1,12 @@
 package geo
 
 import (
-	"encoding/binary"
+	"context"
+	"errors"
+	"fmt"
 	"io"
-	"math/rand/v2"
 	"net"
+	"net/netip"
 	"sort"
 	"sync"
 	"time"
@@ -12,83 +14,29 @@ import (
 
 const queryTimeout = 2 * time.Second
 
-// lookup asks a DNS server over UDP for the IPv4 addresses of a name. It reports false when the name does not exist
-// or the server did not answer well, and true with the addresses, which may be none, otherwise.
-func lookup(name, server, port string) ([]uint32, bool) {
-	ident := uint16(rand.UintN(65536))
-	packet := make([]byte, 12, 12+len(name)+6)
-	binary.BigEndian.PutUint16(packet[0:], ident)
-	binary.BigEndian.PutUint16(packet[2:], 0x0100)
-	binary.BigEndian.PutUint16(packet[4:], 1)
-	start := 0
-	for i := 0; i <= len(name); i++ {
-		if i == len(name) || name[i] == '.' {
-			packet = append(packet, byte(i-start))
-			packet = append(packet, name[start:i]...)
-			start = i + 1
-		}
+// lookup asks the DNS server for the IPv4 addresses of a name with the standard resolver, which retries a truncated
+// answer over TCP. answered is true when the server really answered: with addresses, or with the fact that the name
+// has none (not found). It is false for a timeout, a failing server or any other error, which say nothing of the name.
+func lookup(name, server, port, family string) (found []netip.Addr, answered bool) {
+	dialer := net.Dialer{}
+	resolver := &net.Resolver{
+		PreferGo: true,
+		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return dialer.DialContext(ctx, network, net.JoinHostPort(server, port))
+		},
 	}
-	packet = append(packet, 0, 0, 1, 0, 1)
-	conn, err := net.Dial("udp4", net.JoinHostPort(server, port))
-	if err != nil {
-		return nil, false
+	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
+	defer cancel()
+	// The trailing dot makes the name absolute, so no search domain of this machine is added to it.
+	found, err := resolver.LookupNetIP(ctx, family, name+".")
+	if err == nil {
+		return found, true
 	}
-	defer conn.Close()
-	conn.SetDeadline(time.Now().Add(queryTimeout))
-	if _, err := conn.Write(packet); err != nil {
-		return nil, false
+	var failure *net.DNSError
+	if errors.As(err, &failure) && failure.IsNotFound {
+		return nil, true
 	}
-	data := make([]byte, 4096)
-	n, err := conn.Read(data)
-	if err != nil {
-		return nil, false
-	}
-	return answers(data[:n], ident)
-}
-
-// answers reads the IPv4 addresses of a DNS response to a question of this identifier.
-func answers(data []byte, ident uint16) ([]uint32, bool) {
-	if len(data) < 12 || binary.BigEndian.Uint16(data[0:]) != ident {
-		return nil, false
-	}
-	flags := binary.BigEndian.Uint16(data[2:])
-	questions := int(binary.BigEndian.Uint16(data[4:]))
-	count := int(binary.BigEndian.Uint16(data[6:]))
-	if flags&0x8000 == 0 || flags&0xF != 0 {
-		return nil, false
-	}
-	skipName := func(at int) int {
-		for at < len(data) {
-			length := int(data[at])
-			if length == 0 {
-				return at + 1
-			}
-			if length&0xC0 == 0xC0 {
-				return at + 2
-			}
-			at += length + 1
-		}
-		return len(data)
-	}
-	at := 12
-	for i := 0; i < questions; i++ {
-		at = skipName(at) + 4
-	}
-	found := []uint32{}
-	for i := 0; i < count; i++ {
-		at = skipName(at)
-		if at+10 > len(data) {
-			break
-		}
-		kind := binary.BigEndian.Uint16(data[at:])
-		size := int(binary.BigEndian.Uint16(data[at+8:]))
-		at += 10
-		if kind == 1 && size == 4 && at+4 <= len(data) {
-			found = append(found, binary.BigEndian.Uint32(data[at:]))
-		}
-		at += size
-	}
-	return found, true
+	return nil, false
 }
 
 // AbroadOptions are the options of Abroad.
@@ -114,7 +62,9 @@ func Abroad(o AbroadOptions, stdout io.Writer) error {
 		return refuse("the list of addresses of the country is not here")
 	}
 	sort.Slice(ranges, func(i, j int) bool { return ranges[i].Addr < ranges[j].Addr })
-	inside := func(address uint32) bool {
+	inside := func(ip netip.Addr) bool {
+		v4 := ip.As4()
+		address := uint32(v4[0])<<24 | uint32(v4[1])<<16 | uint32(v4[2])<<8 | uint32(v4[3])
 		at := sort.Search(len(ranges), func(i int) bool { return ranges[i].Addr > address }) - 1
 		return at >= 0 && address <= ranges[at].last()
 	}
@@ -127,7 +77,13 @@ func Abroad(o AbroadOptions, stdout io.Writer) error {
 		return err
 	}
 	names := sortedNames(set)
-	results := make([][]uint32, len(names))
+	// A name that does not answer today keeps its place from the last list, so an unstable DNS cannot empty it. A last
+	// list that exists but cannot be read stops everything: nothing is written on top of it.
+	last, err := ReadNames(o.Out)
+	if err != nil {
+		return fmt.Errorf("the last list could not be read, so it was not replaced: %w", err)
+	}
+	results := make([][]netip.Addr, len(names))
 	ok := make([]bool, len(names))
 	var wait sync.WaitGroup
 	work := make(chan int)
@@ -136,7 +92,7 @@ func Abroad(o AbroadOptions, stdout io.Writer) error {
 		go func() {
 			defer wait.Done()
 			for k := range work {
-				results[k], ok[k] = lookup(names[k], o.Server, o.Port)
+				results[k], ok[k] = lookup(names[k], o.Server, o.Port, "ip4")
 			}
 		}()
 	}
@@ -148,10 +104,16 @@ func Abroad(o AbroadOptions, stdout io.Writer) error {
 	answered := 0
 	away := map[string]bool{}
 	for k, name := range names {
-		if !ok[k] || len(results[k]) == 0 {
+		if !ok[k] {
+			if last[name] {
+				away[name] = true
+			}
 			continue
 		}
 		answered++
+		if len(results[k]) == 0 {
+			continue
+		}
 		outside := true
 		for _, address := range results[k] {
 			if inside(address) {
