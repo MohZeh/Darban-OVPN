@@ -515,8 +515,6 @@ act_restore_rollback() {
     if [[ $(journal_value saved_dns) == yes ]] \
         && ! dns_restore_back "$(journal_value stage)" "$(journal_value unbound_state)" "$(journal_value resolvconf_state)"; then
         failed+="${failed:+, }DNS on this server, which is not as it was before the restore: ${DNS_RB_WHY:-its files, the zone of blocked names and the flag that sends DNS here were not put back.}"
-        # A partial result, named by its part: the journal stays, and the next rollback tries this step again.
-        record rollback_partial dns "${DNS_RB_WHY:-files}" 2>/dev/null || true
     fi
     if ! restore_nat; then failed+="${failed:+, }the NAT rules"; fi
     if ! restore_unit_as_before; then failed+="${failed:+, }OpenVPN as it was (active $(journal_value unit_active), enabled at boot $(journal_value unit_enabled))"; fi

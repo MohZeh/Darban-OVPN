@@ -455,7 +455,8 @@ dns_restore_back() {
         file=$(dns_restore_path "$item")
         if [[ -f $1/dns.$item ]]; then
             temp=''
-            if install -d -m 755 "${file%/*}" && temp=$(mktemp "${file%/*}/.darban-back.XXXXXXXX")                 && cp -a -- "$1/dns.$item" "$temp" && { sync -- "$temp" 2>/dev/null || sync; } && mv -f -- "$temp" "$file"; then
+            if install -d -m 755 "${file%/*}" && temp=$(mktemp "${file%/*}/.darban-back.XXXXXXXX") \
+                && cp -a -- "$1/dns.$item" "$temp" && { sync -- "$temp" 2>/dev/null || sync; } && mv -f -- "$temp" "$file"; then
                 sync -- "${file%/*}" 2>/dev/null || true
             else
                 [[ -z $temp ]] || rm -f -- "$temp"
