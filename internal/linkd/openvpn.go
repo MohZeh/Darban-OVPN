@@ -3,10 +3,8 @@
 package linkd
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
-	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -15,12 +13,12 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/MohZeh/Darban-OVPN/internal/mgmt"
 )
 
 // What OpenVPN's port-share writes in each file: the address of the client it hands over, as [AF_INET]a.b.c.d:port.
 var sharedRE = regexp.MustCompile(`^\[AF_INET6?\]([0-9A-Fa-f.:]{2,45}):[0-9]{1,5}$`)
-
-var localAddresses = []string{"127.0.0.1", "localhost", "::1"}
 
 func confWords(serverConf string) ([][]string, bool) {
 	data, err := os.ReadFile(serverConf)
@@ -57,9 +55,6 @@ func eventsOn(serverConf, script string) bool {
 	return true
 }
 
-// management is the management interface of server.conf: a unix socket, or a TCP port on localhost.
-type management struct{ network, address string }
-
 func isDigits(s string) bool {
 	if s == "" {
 		return false
@@ -72,67 +67,19 @@ func isDigits(s string) bool {
 	return true
 }
 
-func managementAddress(serverConf string) *management {
-	words, ok := confWords(serverConf)
-	if !ok {
-		return nil
-	}
-	var lines [][]string
-	for _, w := range words {
-		if len(w) > 0 && w[0] == "management" {
-			lines = append(lines, w)
-		}
-	}
-	if len(lines) != 1 || len(lines[0]) != 3 {
-		return nil
-	}
-	address, port := lines[0][1], lines[0][2]
-	if port == "unix" {
-		if !filepath.IsAbs(address) {
-			address = filepath.Join(filepath.Dir(serverConf), address)
-		}
-		return &management{"unix", address}
-	}
-	for _, local := range localAddresses {
-		if address == local && isDigits(port) {
-			return &management{"tcp", net.JoinHostPort(address, port)}
-		}
-	}
-	return nil
-}
-
 // connectedClients maps each connected client name to when its newest session began, or is nil when OpenVPN
-// cannot say.
-func connectedClients(m *management, timeout time.Duration) map[string]int64 {
+// cannot say. It asks through darban's management package, under the lock every other caller takes.
+func connectedClients(m *mgmt.Endpoint, timeout time.Duration) map[string]int64 {
 	if m == nil {
 		return nil
 	}
-	conn, err := net.DialTimeout(m.network, m.address, timeout)
+	lines, err := mgmt.Exchange(m, "status 3", timeout)
 	if err != nil {
 		return nil
 	}
-	defer conn.Close()
-	conn.SetDeadline(time.Now().Add(timeout))
-	if _, err := conn.Write([]byte("status 3\n")); err != nil {
-		return nil
-	}
-	var reply []byte
-	buf := make([]byte, 65536)
-	for !bytes.Contains(reply, []byte("\nEND")) {
-		n, err := conn.Read(buf)
-		reply = append(reply, buf[:n]...)
-		if err != nil {
-			break
-		}
-	}
-	// Quit only after the reply: OpenVPN drops the answer to a command that arrives together with it.
-	conn.Write([]byte("quit\n"))
-	if !bytes.Contains(reply, []byte("\nEND")) {
-		return nil
-	}
 	since := map[string]int64{}
-	for _, line := range strings.Split(string(reply), "\n") {
-		fields := strings.Split(strings.TrimRight(line, "\r"), "\t")
+	for _, line := range lines {
+		fields := strings.Split(line, "	")
 		if len(fields) > 8 && fields[0] == "CLIENT_LIST" && isDigits(fields[8]) {
 			began, err := strconv.ParseInt(fields[8], 10, 64)
 			if err != nil {

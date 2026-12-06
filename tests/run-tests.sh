@@ -941,7 +941,7 @@ if [[ " $* " == *" -s "* ]]; then
       *" purge "*) on=0; for a; do if (( on )); then echo "Remv $a"; fi; [[ $a == purge ]] && on=1; done; if [[ -n ${REMV_EXTRA:-} ]]; then echo "Remv $REMV_EXTRA"; fi ;;
       *" remove "*) on=0; for a; do if (( on )); then echo "Remv $a"; fi; [[ $a == remove ]] && on=1; done; if [[ -n ${REMV_EXTRA_REMOVE:-} ]]; then echo "Remv $REMV_EXTRA_REMOVE"; fi ;;
       *" autoremove "*) for a in ${AUTOREMOVE:-}; do echo "Remv $a"; done ;;
-      *" install openvpn "*) for a in openvpn easy-rsa socat nftables liblzo2-2; do echo "Inst $a"; done; if [[ -n ${APT_UPGRADE:-} ]]; then echo "Inst dep-$APT_UPGRADE [1.0] (2.0 Ubuntu [amd64])"; fi ;;
+      *" install openvpn "*) for a in openvpn easy-rsa nftables liblzo2-2; do echo "Inst $a"; done; if [[ -n ${APT_UPGRADE:-} ]]; then echo "Inst dep-$APT_UPGRADE [1.0] (2.0 Ubuntu [amd64])"; fi ;;
       *" install certbot "*) echo 'Inst certbot'; echo 'Inst python3-certbot' ;;
       *) printf '%s\n' ${APT_PLAN:-Inst linux-image-virtual-hwe-24.04 Inst linux-modules-7.0.0-42-generic} | awk 'NR%2==1 {a=$0; next} {print a, $0}'; if [[ -n ${APT_UPGRADE:-} ]]; then echo "Inst $APT_UPGRADE [1.0] (2.0 Ubuntu [amd64])"; fi ;;
     esac
@@ -1004,7 +1004,7 @@ test_server_setup_builds_a_server_the_manager_accepts() {
     has 'it names the kernel it will install' 'linux-image-virtual-hwe-24.04' "$out"
     has 'the plan warns nothing is hidden' 'adds the OpenVPN project apt repository' "$out"
     grep -q 'build.openvpn.net/debian/openvpn/stable noble main' "$SETUP_ROOT/sources/openvpn.list"; rc_is 'the stable OpenVPN channel is used' 0 "$?"
-    grep -q -- '-y -q --no-install-recommends install openvpn easy-rsa socat nftables linux-image-virtual-hwe-24.04' "$STUB_LOG"; rc_is 'recommended packages are not installed' 0 "$?"
+    grep -q -- '-y -q --no-install-recommends install openvpn easy-rsa nftables linux-image-virtual-hwe-24.04' "$STUB_LOG"; rc_is 'recommended packages are not installed' 0 "$?"
     if grep -q 'linux-headers\|linux-firmware\|linux-modules-extra' "$STUB_LOG"; then result 0 'no headers, firmware or extra modules are requested'; else result 1 'no headers, firmware or extra modules are requested'; fi
     grep -q 'masquerade' "$E/cfg/nat.nft"; rc_is 'NAT rule written' 0 "$?"
     grep -q 'oifname "eth0"' "$E/cfg/nat.nft"; rc_is 'NAT uses the default interface' 0 "$?"
@@ -1495,7 +1495,7 @@ test_server_setup_keeps_an_existing_setup_safe() {
     out=$(KERNEL_PRESENT=1 setup_run --port 21194 --yes); rc=$?
     rc_is 'an installed kernel is fine' 0 "$rc"
     has 'it says so' 'is already installed' "$out"
-    grep -q 'install openvpn easy-rsa socat nftables$' "$STUB_LOG"; rc_is 'the kernel is not installed again' 0 "$?"
+    grep -q 'install openvpn easy-rsa nftables$' "$STUB_LOG"; rc_is 'the kernel is not installed again' 0 "$?"
 }
 
 install_removal_scripts() {
@@ -1547,9 +1547,9 @@ test_remove_everything_removes_only_what_setup_added() {
     out=$(printf '1\n1\nremove-everything\n' | bash "$E/manager.sh" remove-all 2>&1); rc=$?
     rc_is 'full removal finishes' 0 "$rc"
     log=$(cat "$STUB_LOG")
-    has 'the setup packages are purged' '-y -q purge easy-rsa openvpn socat' "$log"
+    has 'the setup packages are purged' '-y -q purge easy-rsa openvpn' "$log"
     lacks 'a package that was already there stays' 'purge easy-rsa nftables' "$log"
-    lacks 'a package that was already there stays (any order)' 'socat nftables' "$log"
+    ok_if 'a package that was already there stays (any order)' test -z "$(grep -E -- ' purge .*nftables' <<<"$log")"
     if grep -q 'autoremove$' <<<"$(grep -v -- ' -s ' <<<"$log")"; then result 0 'real autoremove is never run'; else result 1 'real autoremove is never run'; fi
     lacks 'the kernel stays unless asked' 'purge linux-' "$log"
     for path in "$PKI" "$E/server" "$E/clients" "$E/cfg" "$SETUP_ROOT/sources/openvpn.list" "$SETUP_ROOT/keyrings/key.asc" "$SETUP_ROOT/sysctl/darban.conf" "$SETUP_ROOT/modules/darban.conf" "$SETUP_ROOT/units/nat.service" "$E/fake-sbin/darban" "$E/fake-units/darban-crl.timer" "$E/tool-backups" "$E/libexec/darban-ovpn-event" "$E/varlib/clients" "$E/fake-units/darban-events.path"; do
@@ -3642,13 +3642,22 @@ test_status_exit_code_follows_the_checklist() {
 test_management_is_only_reported_when_it_works() {
     local out
     sed -i '/^management /d' "$SERVER_CONF"
-    printf 'management /run/test.sock unix\n' >> "$SERVER_CONF"
-    printf '#!/usr/bin/env bash\n' > "$E/bin/socat"; chmod +x "$E/bin/socat"
-    has 'with socat it is available' 'single-client disconnect available' "$(mgr status)"
-    rm "$E/bin/socat"
-    if ! command -v socat >/dev/null; then
-        has 'without socat it is not' 'Management interface: not configured' "$(mgr status)"
-    fi
+    printf 'management /run/test.sock unix
+' >> "$SERVER_CONF"
+    has 'a local socket line is available' 'single-client disconnect available' "$(mgr status)"
+    sed -i '/^management /d' "$SERVER_CONF"
+    printf 'management 127.0.0.1 7505
+' >> "$SERVER_CONF"
+    has 'TCP on localhost is available' 'single-client disconnect available' "$(mgr status)"
+    sed -i '/^management /d' "$SERVER_CONF"
+    printf 'management 192.0.2.5 7505
+' >> "$SERVER_CONF"
+    has 'TCP on another address is not' 'Management interface: not configured' "$(mgr status)"
+    sed -i '/^management /d' "$SERVER_CONF"
+    printf 'management /run/a.sock unix
+management /run/b.sock unix
+' >> "$SERVER_CONF"
+    has 'two management lines are not' 'Management interface: not configured' "$(mgr status)"
 }
 
 test_disconnect_advice_is_not_an_open_port() {
@@ -4139,24 +4148,64 @@ test_next_steps_after_a_new_setup() {
 }
 
 mgmt_stub() {
-    # A management interface that answers with the file $E/mgmt-reply. In it, @id:NAME@ is the ID of the client
-    # called NAME, found when it answers: a client made in the test has a random ID (#110).
-    python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])' "$E/mgmt.sock"
+    # A management interface that really listens and answers with the file $E/mgmt-reply, as OpenVPN does: a banner,
+    # then the reply to the one command, one connection at a time. In the file, @id:NAME@ is the ID of the client
+    # called NAME, found when it answers: a client made in the test has a random ID (#110). It ends by itself when
+    # its socket is gone or replaced.
+    cat > "$E/mgmt-stub.py" <<'PY'
+import os, re, socket, subprocess, sys
+path, reply, core, ledger = sys.argv[1:5]
+if os.path.exists(path):
+    os.unlink(path)
+server = socket.socket(socket.AF_UNIX)
+server.bind(path)
+server.listen(8)
+server.settimeout(1)
+inode = os.stat(path).st_ino
+def client_id(match):
+    name = match.group(1)
+    out = subprocess.run([core, 'ledger', 'client', 'find', '--dir', ledger, '--name', name], capture_output=True, text=True).stdout
+    for line in out.splitlines():
+        fields = line.split('	')
+        if fields[0] == 'id' and len(fields) > 1:
+            return fields[1]
+    return name
+while True:
+    try:
+        if os.stat(path).st_ino != inode:
+            break
+    except OSError:
+        break
+    try:
+        conn, _ = server.accept()
+    except socket.timeout:
+        continue
+    except OSError:
+        break
+    with conn:
+        conn.settimeout(3)
+        try:
+            conn.sendall(b">INFO:OpenVPN Management Interface Version 5 -- type 'help' for more info
+")
+            if conn.recv(1024).startswith(b'quit'):
+                continue
+            with open(reply) as handle:
+                text = re.sub(r'@id:([^@]+)@', client_id, handle.read())
+            conn.sendall(text.replace('
+', '
+').encode())
+            conn.recv(1024)
+        except OSError:
+            pass
+PY
+    printf 'TITLE	OpenVPN
+END
+' > "$E/mgmt-reply"
     sed -i '/^management /d' "$SERVER_CONF"
-    printf 'management %s unix\n' "$E/mgmt.sock" >> "$SERVER_CONF"
-    cat > "$E/bin/socat" <<'STUB'
-#!/usr/bin/env bash
-cat >/dev/null
-reply=$(cat "$E/mgmt-reply")
-while [[ $reply =~ @id:([^@]+)@ ]]; do
-    name=${BASH_REMATCH[1]}
-    id=$("$E/lib/darban-core" ledger client find --dir "$E/varlib/clients" --name "$name" 2>/dev/null | awk -F '\t' '$1 == "id" {print $2; exit}')
-    reply=${reply//"@id:$name@"/${id:-$name}}
-done
-printf '%s\n' "$reply"
-STUB
-    chmod +x "$E/bin/socat"
-    printf 'TITLE\tOpenVPN\nEND\n' > "$E/mgmt-reply"
+    printf 'management %s unix
+' "$E/mgmt.sock" >> "$SERVER_CONF"
+    python3 -I "$E/mgmt-stub.py" "$E/mgmt.sock" "$E/mgmt-reply" "$E/lib/darban-core" "$E/varlib/clients" >/dev/null 2>&1 </dev/null &
+    for _ in {1..50}; do [[ -S $E/mgmt.sock ]] && break; sleep 0.1; done
 }
 
 test_connected_clients() {

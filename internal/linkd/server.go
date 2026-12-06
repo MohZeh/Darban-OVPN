@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/MohZeh/Darban-OVPN/internal/mgmt"
 )
 
 const (
@@ -60,7 +62,7 @@ type server struct {
 	listener net.Listener
 	// With port-share: the folder of OpenVPN's files, which give the real address of a connection it hands over.
 	portShareDir string
-	mgmt         *management
+	mgmt         *mgmt.Endpoint
 	serving      string
 	out          io.Writer
 

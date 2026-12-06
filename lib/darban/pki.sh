@@ -37,7 +37,7 @@ act_session_end() {
         0) ok "Active session of $name disconnected (other users were not affected)."; audit "session disconnected: $name"; return 0 ;;
         3) ok "$name has no active VPN session."; return 0 ;;
         1) warn 'The management interface did not confirm the disconnect.' ;;
-        *) info "Single-client disconnect is unavailable. To enable it, add this to server.conf and install socat: management /run/openvpn-server/darban.sock unix" ;;
+        *) info "Single-client disconnect is unavailable. To enable it, add this to server.conf: management /run/openvpn-server/darban.sock unix" ;;
     esac
     return "$ACT_PARTIAL"
 }

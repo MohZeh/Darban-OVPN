@@ -2,45 +2,13 @@
 # OpenVPN's management interface: who is connected now, and ending a session.
 # A part of bin/darban, which sources it after lib/darban/paths.sh and lib/darban/config.sh.
 
-mgmt_send() {
-    # mgmt_send <command> [seconds] [last line]: prints the reply of a password-less management interface on a unix
-    # socket or localhost TCP. Returns 2 = no usable interface, 1 = failed. OpenVPN drops the reply to a
-    # command that arrives together with "quit", so quit has to wait until the reply has gone out: <seconds>, or on a
-    # unix socket, when <last line> is given, until a line of the reply starts with it, if that comes sooner.
-    local command=$1 wait=${2:-0.3} last=${3:-} spec addr port extra out rc=0
-    spec=$(awk '$1=="management" {n++; s=$2 "\t" $3 "\t" $4} END {if(n==1) print s}' "$DARBAN_SERVER_CONF")
-    [[ -n $spec ]] || return 2
-    IFS=$'\t' read -r addr port extra <<<"$spec"
-    [[ -z $extra ]] || return 2
-    if [[ $port == unix ]]; then
-        addr=$(darban_conf_path "$addr")
-        command -v socat >/dev/null && [[ -S $addr ]] || return 2
-        if [[ -n $last ]]; then
-            out=$(mktemp) || return 1
-            { printf '%s\n' "$command"; mgmt_reply_wait "$out" "$wait" "$last"; printf 'quit\n'; } | timeout "$MGMT_TIMEOUT" socat -t 2 - "UNIX-CONNECT:$addr" 2>/dev/null >"$out" || rc=1
-            if (( rc == 0 )); then cat -- "$out" || rc=1; fi
-            rm -f -- "$out"
-            return "$rc"
-        fi
-        { printf '%s\n' "$command"; sleep "$wait"; printf 'quit\n'; } | timeout "$MGMT_TIMEOUT" socat -t 2 - "UNIX-CONNECT:$addr" 2>/dev/null || return 1
-    else
-        [[ $addr == 127.0.0.1 || $addr == localhost || $addr == ::1 ]] && [[ $port =~ ^[0-9]+$ ]] || return 2
-        timeout "$MGMT_TIMEOUT" bash -c 'exec 3<>"/dev/tcp/$1/$2" && printf "%s\n" "$3" >&3 && sleep "$4" && printf "quit\n" >&3 && cat <&3' _ "$addr" "$port" "$command" "$wait" 2>/dev/null || return 1
-    fi
-}
-mgmt_reply_wait() {
-    # mgmt_reply_wait <file> <seconds> <last line>: returns when the file holds a line that starts with <last line>, or
-    # when <seconds> have passed, whichever comes first. Always 0: the reply itself says whether it is complete.
-    local whole=${2%%.*} part=0 end text
-    if [[ $2 == *.* ]]; then part=${2#*.}000000; part=${part:0:6}; fi
-    if [[ ! $whole =~ ^[0-9]*$ || ! $part =~ ^[0-9]+$ ]]; then sleep "$2" || true; return 0; fi
-    end=$(( ${EPOCHREALTIME//[!0-9]/} + 10#${whole:-0} * 1000000 + 10#$part ))
-    while (( ${EPOCHREALTIME//[!0-9]/} < end )); do
-        text=$(<"$1") || text=''
-        if [[ $'\n'$text == *$'\n'"$3"* ]]; then return 0; fi
-        sleep 0.01 || return 0
-    done
-    return 0
+mgmt_core() {
+    # mgmt_core <available|status|kill> [options]: darban-core mgmt on server.conf. The core speaks the protocol to the
+    # end of the reply under one deadline, and holds a lock, so the menu, the five-minute check and the link service
+    # never use the interface at once. Its status: 0 done, 1 failed, 2 no usable interface (one local management line:
+    # a unix socket, or TCP on localhost), 3 kill: no such session, 4 busy.
+    [[ -x $DARBAN_CORE ]] || return 1
+    "$DARBAN_CORE" mgmt "$1" --conf "$DARBAN_SERVER_CONF" --timeout "$MGMT_TIMEOUT" "${@:2}"
 }
 connected_rows() {
     # One line per connected client, tab-separated: name, address, connected since, since as epoch, bytes received,
@@ -49,8 +17,7 @@ connected_rows() {
     # prefix and its port, and the transport is udp or tcp, or empty when there is no prefix, as with older OpenVPN.
     # The address is for display only: behind a relay every client has the relay's address.
     local reply
-    # The reply of "status 3" ends with END: quit goes as soon as it has come.
-    reply=$(mgmt_send 'status 3' 0.3 END) || return 1
+    reply=$(mgmt_core status 2>/dev/null) || return 1
     awk -F '\t' '$1=="CLIENT_LIST" && $2!="" && $2!="UNDEF" {
         a = $3; t = ""
         if (match(a, /^(udp[46]?|tcp[46]?(-server)?):/)) { t = substr(a, 1, 3); a = substr(a, RLENGTH + 1) }
@@ -104,34 +71,18 @@ wait_for_connection() {
     pause
 }
 mgmt_kill_client() {
-    # Disconnect one CN. Returns 0 = killed, 3 = no such session, 2 = no usable interface, 1 = failed.
-    local name=$1 reply rc=0
-    reply=$(mgmt_send "kill $name" 1) || rc=$?
-    (( rc == 0 )) || return "$rc"
-    [[ $reply == *"SUCCESS: common name '$name' found"* ]] && return 0
-    [[ $reply == *"ERROR: common name '$name' not found"* ]] && return 3
-    printf '%s\n' "$reply" >&2 || true
-    return 1
+    # Disconnect one CN. Returns 0 = killed, 3 = no such session, 2 = no usable interface, 1 = failed or busy.
+    local rc=0
+    mgmt_core kill --name "$1" >/dev/null 2>&1 || rc=$?
+    case $rc in 0|2|3) return "$rc" ;; *) return 1 ;; esac
 }
 link_sees_connections() {
     # Connection events end a link at the first connection. Without them, the five-minute check asks the management
-    # interface, as root; the link service cannot reach it. One local management line is enough, with the socat that
-    # setup installs.
-    local spec addr port extra
+    # interface, as root; the link service cannot reach it. One local management line is enough.
     if events_lines_on && events_units_installed; then return 0; fi
-    spec=$(awk '$1=="management" {n++; s=$2 "\t" $3 "\t" $4} END {if(n==1) print s}' "$DARBAN_SERVER_CONF" 2>/dev/null)
-    [[ -n $spec ]] || return 1
-    IFS=$'\t' read -r addr port extra <<<"$spec"
-    [[ -z $extra ]] || return 1
-    [[ $port == unix || ( ( $addr == 127.0.0.1 || $addr == localhost || $addr == ::1 ) && $port =~ ^[0-9]+$ ) ]]
+    mgmt_available
 }
 mgmt_available() {
-    # True only when mgmt_kill_client could really use it.
-    local spec addr port extra
-    spec=$(awk '$1=="management" {n++; s=$2 "\t" $3 "\t" $4} END {if(n==1) print s}' "$DARBAN_SERVER_CONF" 2>/dev/null)
-    [[ -n $spec ]] || return 1
-    IFS=$'\t' read -r addr port extra <<<"$spec"
-    [[ -z $extra ]] || return 1
-    if [[ $port == unix ]]; then command -v socat >/dev/null; return; fi
-    [[ $addr == 127.0.0.1 || $addr == localhost || $addr == ::1 ]] && [[ $port =~ ^[0-9]+$ ]]
+    # True only when mgmt_kill_client could really use it: one local management line in server.conf.
+    mgmt_core available 2>/dev/null
 }

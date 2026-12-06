@@ -379,7 +379,7 @@ show_plan() {
     fi
     say
     bullet 'Only IPv4 goes through the VPN. A client with its own IPv6 connection still uses it directly for IPv6.'
-    bullet 'adds the OpenVPN project apt repository (stable channel) and installs openvpn, easy-rsa, socat, nftables'
+    bullet 'adds the OpenVPN project apt repository (stable channel) and installs openvpn, easy-rsa, nftables'
     if links_can_be_trusted; then bullet 'installs certbot, so temporary links can get a trusted certificate from Let'"'"'s Encrypt at once'; fi
     if in_container; then
         bullet 'this is a container, so it uses the host kernel; no kernel is installed and DCO depends on the host'
@@ -446,17 +446,17 @@ write_apt_list() {
 install_packages() {
     local version pkg planned
     timed 'apt update' apt_run -qq update
-    planned=$(apt_run -s --no-install-recommends install openvpn easy-rsa socat nftables | new_packages) ||
+    planned=$(apt_run -s --no-install-recommends install openvpn easy-rsa nftables | new_packages) ||
         die 'apt cannot install the OpenVPN packages.'
     for pkg in $planned; do
         case $pkg in
-            openvpn|easy-rsa|socat|nftables)
+            openvpn|easy-rsa|nftables)
                 dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q 'install ok installed' || printf 'package %s\n' "$pkg" >>"$MARKER" ;;
             *) printf 'dep %s\n' "$pkg" >>"$MARKER" ;;
         esac
     done
     # shellcheck disable=SC2086  # an empty KERNEL_INSTALL must add no argument
-    timed 'apt install' apt_run -y -q --no-install-recommends install openvpn easy-rsa socat nftables $KERNEL_INSTALL
+    timed 'apt install' apt_run -y -q --no-install-recommends install openvpn easy-rsa nftables $KERNEL_INSTALL
     version=$(openvpn --version | awk 'NR==1 {print $2}')
     case $version in
         2.[7-9]*|[3-9].*) ok "OpenVPN $version installed." ;;

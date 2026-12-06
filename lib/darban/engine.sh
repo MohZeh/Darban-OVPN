@@ -49,7 +49,7 @@ engine_revoke() {
 # ---------- sessions ----------
 engine_sessions_available() { mgmt_available; }
 # What the server needs before it can say who is connected, for the words of a screen.
-engine_sessions_need() { printf 'a local management interface in server.conf, and socat'; }
+engine_sessions_need() { printf 'a local management interface in server.conf'; }
 engine_sessions() {
     # One line per connected client, tab-separated: name, address, connected since, since as epoch, bytes received,
     # bytes sent, transport (connected_rows, lib/darban/sessions.sh). Fails when the server cannot answer.

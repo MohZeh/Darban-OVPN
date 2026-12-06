@@ -38,6 +38,7 @@ import (
 	"github.com/MohZeh/Darban-OVPN/internal/identity"
 	"github.com/MohZeh/Darban-OVPN/internal/ledger"
 	"github.com/MohZeh/Darban-OVPN/internal/linkd"
+	"github.com/MohZeh/Darban-OVPN/internal/mgmt"
 	"github.com/MohZeh/Darban-OVPN/internal/records"
 	"github.com/MohZeh/Darban-OVPN/internal/users"
 )
@@ -49,6 +50,7 @@ const usage = `Usage:
   darban-core json < RECORDS
   darban-core geo COMMAND [options]
   darban-core linkd [options]
+  darban-core mgmt COMMAND [options]
   darban-core backup COMMAND [options]
   darban-core ledger COMMAND [options]
   darban-core ca COMMAND [options]
@@ -83,7 +85,7 @@ Options:
 
 json turns the records of an action (lib/darban/core.sh, record) on standard input into a JSON array, one object a
 record. A record of a kind it does not know, or with the wrong number of fields, fails it, and nothing is written.
-` + geo.Usage + linkd.Usage + backup.Usage + ledger.Usage + cafile.Usage + certcheck.Usage + identity.Usage + users.Usage + auth.Usage
+` + geo.Usage + linkd.Usage + mgmt.Usage + backup.Usage + ledger.Usage + cafile.Usage + certcheck.Usage + identity.Usage + users.Usage + auth.Usage
 
 // stdin is where --online -, json, ledger events, a certificate for cert info and a password for persons read.
 var stdin io.Reader = os.Stdin
@@ -121,6 +123,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return geo.Run(args[1:], stdout, stderr)
 	case "linkd":
 		return linkd.Run(args[1:], stdout, stderr)
+	case "mgmt":
+		return mgmt.Run(args[1:], stdout, stderr)
 	case "backup":
 		return backup.Run(args[1:], stdout, stderr)
 	case "ledger":

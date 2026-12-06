@@ -18,6 +18,8 @@ import (
 	"strconv"
 	"syscall"
 	"time"
+
+	"github.com/MohZeh/Darban-OVPN/internal/mgmt"
 )
 
 var errUsage = errors.New("usage")
@@ -98,7 +100,7 @@ func start(o options, out io.Writer) (*server, error) {
 	}
 	s.tls = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: s.certs.get}
 	if !eventsOn(o.serverConf, o.eventScript) {
-		s.mgmt = managementAddress(o.serverConf)
+		s.mgmt = mgmt.FromConf(o.serverConf)
 	}
 	return s, nil
 }
