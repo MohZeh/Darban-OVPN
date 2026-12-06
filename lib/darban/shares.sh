@@ -500,18 +500,16 @@ share_serial() {
     # share_serial <profile> <name>: the serial of the certificate in the profile, normalized, when it parses, this
     # CA issued it and it is for <name>. Its dates are not checked, so an expired certificate is still known.
     # Anything else prints nothing and returns 1: the share is "unknown".
-    local cert facts serial cn
+    local cert
     [[ -f $1 && ! -L $1 ]] || return 1
     cert=$(awk '/^<\/cert>\r?$/ {f=0} f {print} /^<cert>\r?$/ {f=1}' "$1" 2>/dev/null) || return 1
     [[ -n $cert ]] || return 1
-    facts=$(openssl x509 -noout -serial -subject -nameopt multiline <<<"$cert" 2>/dev/null) || return 1
-    serial=$(awk -F= '$1=="serial" {print $2; exit}' <<<"$facts")
-    serial=$(darban_norm_serial "$serial") || return 1
+    # One reading: the serial, the common names, and whether this CA signed it, whatever its dates.
+    darban_cert_facts - --ca "$DARBAN_PKI/ca.crt" --no-check-time <<<"$cert" || return 1
     # Exactly one common name, and it must be the name the share is filed under.
-    cn=$(awk '$1=="commonName" {n++; sub(/^[^=]*= /, ""); v=$0} END {if (n == 1) print v}' <<<"$facts")
-    [[ -n $cn && $cn == "$2" ]] || return 1
-    openssl verify -no_check_time -CAfile "$DARBAN_PKI/ca.crt" <<<"$cert" >/dev/null 2>&1 || return 1
-    printf '%s\n' "$serial"
+    [[ $DCF_CNS == 1 && $DCF_CN == "$2" ]] || return 1
+    [[ $DCF_CHAIN == yes ]] || return 1
+    printf '%s\n' "$DCF_SERIAL"
 }
 share_rows() {
     # share_rows: one line per share, "<state>\t<kind>\t<name>\t<file>". kind: link (file is its .meta), server
@@ -730,7 +728,7 @@ link_more_info() {
     kv Firewall "TCP $(link_public_port) must be open in your provider firewall"
     if [[ -n $LINK_MORE_NOTE ]]; then
         warn 'This server has no trusted certificate, so the browser shows a warning for this link. The note tells the person what to do.'
-        info "Certificate fingerprint: $(openssl x509 -in "$LINK_CERT" -noout -fingerprint -sha256 | sed 's/^.*=//')"
+        info "Certificate fingerprint: $(cert_fingerprint "$LINK_CERT")"
     fi
     if [[ -n $PROFILE_PASSWORD ]]; then
         info 'In OpenVPN Connect, the person can turn on "Save private key password" when importing, so it is asked only once.'

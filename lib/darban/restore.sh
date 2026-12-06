@@ -632,7 +632,7 @@ scr_restore_from() {
     # The CA the backup must hold comes from outside the backup: a profile on a device, or the fingerprint noted.
     if [[ -n $from ]]; then
         [[ -f $from ]] || { fail "$from is not a file."; return 1; }
-        want=$(awk '/^<ca>\r?$/ {f=1; next} /^<\/ca>\r?$/ {f=0} f' "$from" | openssl x509 -noout -fingerprint -sha256 2>/dev/null | sed 's/^[^=]*=//')
+        want=$(awk '/^<ca>\r?$/ {f=1; next} /^<\/ca>\r?$/ {f=0} f' "$from" | cert_fingerprint - 2>/dev/null) || want=''
         [[ -n $want ]] || { fail "$from has no <ca> block this tool can read."; return 1; }
     fi
     if ! want=$(fingerprint_hex "$want"); then
@@ -652,11 +652,11 @@ scr_restore_from() {
     valid=$(sed -n 's/^valid=//p' <<<"$facts"); revoked=$(sed -n 's/^revoked=//p' <<<"$facts")
     [[ $got == "$want" ]] || { restore_refuse 'the CA in the backup is not the CA you named. A backup of another CA, or one changed by someone, is never restored.'; return 1; }
     local files=$stage/files
-    if ! cmp -s <(openssl x509 -in "$files/pki/ca.crt" -noout -pubkey 2>/dev/null) <(openssl pkey -in "$files/pki/private/ca.key" -pubout 2>/dev/null); then
+    if [[ $(darban_cert_key_state "$files/pki/ca.crt" "$files/pki/private/ca.key" 2>/dev/null) != match ]]; then
         restore_refuse 'the CA private key in the backup does not belong to its CA certificate.'; return 1
     fi
-    if ! openssl verify -CAfile "$files/pki/ca.crt" "$files/server/server.crt" >/dev/null 2>&1 \
-        || ! cmp -s <(openssl x509 -in "$files/server/server.crt" -noout -pubkey 2>/dev/null) <(openssl pkey -in "$files/server/server.key" -pubout 2>/dev/null); then
+    if ! darban_cert_facts "$files/server/server.crt" --ca "$files/pki/ca.crt" || [[ $DCF_CHAIN != yes ]] \
+        || [[ $(darban_cert_key_state "$files/server/server.crt" "$files/server/server.key" 2>/dev/null) != match ]]; then
         restore_refuse 'the server certificate in the backup is not valid from its CA, or does not match its key.'; return 1
     fi
     ( DARBAN_PKI=$files/pki; darban_index_rows ) >/dev/null 2>&1 || { restore_refuse 'the CA index in the backup cannot be read.'; return 1; }
@@ -667,7 +667,7 @@ scr_restore_from() {
     now=$(date -u +%s)
     if [[ ! -s $files/pki/crl.pem ]]; then
         crl_state='The backup has no CRL; a new one is made with the restored CA.'; RESTORE_NEW_CRL=1
-    elif ! openssl crl -in "$files/pki/crl.pem" -noout 2>/dev/null; then
+    elif ! darban_crl_facts "$files/pki/crl.pem"; then
         crl_state='The CRL in the backup cannot be read; a new one is made with the restored CA.'; RESTORE_NEW_CRL=1
     elif ! ( DARBAN_PKI=$files/pki; darban_crl_signature_ok "$files/pki/crl.pem" ); then
         restore_refuse 'the CRL in the backup is not signed by its CA.'; return 1

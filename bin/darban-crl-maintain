@@ -50,7 +50,7 @@ now=$(date -u +%s)
 threshold=$((now + 60*86400))
 if darban_verify_crl "$DARBAN_CRL"; then
     expiry=$(darban_crl_expiry_epoch "$DARBAN_CRL")
-    printf 'CRL is signed, current, and covers all revoked certificates. Expiry: %s\n' "$(openssl crl -in "$DARBAN_CRL" -noout -nextupdate)"
+    printf 'CRL is signed, current, and covers all revoked certificates. Expiry: %s\n' "$(date -u -d "@$expiry" '+%b %e %H:%M:%S %Y GMT')"
 else
     expiry=0
     darban_error 'Current CRL requires urgent repair.'
@@ -74,4 +74,4 @@ darban_verify_crl "$DARBAN_PKI/crl.pem" || { darban_error 'Generated CRL invalid
 new_expiry=$(darban_crl_expiry_epoch "$DARBAN_PKI/crl.pem")
 (( new_expiry > threshold )) || { darban_error 'Generated CRL has less than 60 days validity; publication blocked.'; exit 1; }
 darban_publish_crl "$DARBAN_PKI/crl.pem"
-printf 'CRL published safely. %s\n' "$(openssl crl -in "$DARBAN_CRL" -noout -nextupdate)"
+printf 'CRL published safely. Expiry: %s\n' "$(date -u -d "@$(darban_crl_expiry_epoch "$DARBAN_CRL")" '+%b %e %H:%M:%S %Y GMT')"

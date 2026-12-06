@@ -109,11 +109,7 @@ menu_action() {
 }
 
 # ---------- dates ----------
-cert_end_epoch() {
-    local line
-    line=$(openssl x509 -in "$1" -noout -enddate 2>/dev/null) || return 1
-    date -u -d "${line#notAfter=}" +%s
-}
+cert_end_epoch() { darban_cert_facts "$1" && printf '%s\n' "$DCF_NOT_AFTER"; }
 days_until() { printf '%d\n' $(( ($1 - $(date -u +%s)) / 86400 )); }
 describe_expiry() {
     # "2029-02-05 (820 days)" / "2026-10-01 (EXPIRED)"

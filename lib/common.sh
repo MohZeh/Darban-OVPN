@@ -415,29 +415,75 @@ darban_conf_path() {
     # openvpn-server@.service runs in the server directory, so relative paths resolve there.
     if [[ $1 == /* ]]; then printf '%s\n' "$1"; else printf '%s\n' "$DARBAN_SERVER_DIR/$1"; fi
 }
+darban_cert_facts() {
+    # darban_cert_facts <file, or - for standard input> [option of darban-core cert info]...: what darban-core reads of
+    # the first certificate of the file with crypto/x509, in one call. It fills DCF_ and fails, saying nothing, when
+    # the file cannot be read or holds no certificate: never an answer that looks valid. DCF_NOT_BEFORE and
+    # DCF_NOT_AFTER are epochs, DCF_START_DATE and DCF_END_DATE are YYYY-MM-DD in UTC, DCF_SERIAL is as
+    # darban_norm_serial gives it, DCF_FINGERPRINT as openssl prints it, DCF_SERVERAUTH is yes when its extended key
+    # usage names a TLS server, DCF_TLSSERVER yes when it may serve TLS at all, DCF_CNS is the number of its common
+    # names, DCF_CN the first, DCF_ISSUER its issuer. What an option asks for fills DCF_CHECKEND (--end-within),
+    # DCF_HOST (--host, --ip), DCF_KEY (--key), DCF_TRUST (--roots), DCF_CHAIN (--ca) and DCF_NAMES (--names).
+    local out kind f1 f2 f3 f4 f5 f6 f7 f8 f9 f10
+    DCF_NOT_BEFORE='' DCF_NOT_AFTER='' DCF_START_DATE='' DCF_END_DATE='' DCF_SERIAL='' DCF_FINGERPRINT='' DCF_SERVERAUTH=''
+    DCF_TLSSERVER='' DCF_CNS='' DCF_CN='' DCF_ISSUER='' DCF_CHECKEND='' DCF_HOST='' DCF_KEY='' DCF_TRUST='' DCF_CHAIN='' DCF_NAMES=''
+    [[ -x $DARBAN_CORE ]] || return 1
+    out=$("$DARBAN_CORE" cert info --file "$1" "${@:2}" 2>/dev/null) || return 1
+    while IFS=$'\t' read -r kind f1 f2 f3 f4 f5 f6 f7 f8 f9 f10; do
+        case $kind in
+            cert) DCF_NOT_BEFORE=$f1 DCF_NOT_AFTER=$f2 DCF_START_DATE=$f3 DCF_END_DATE=$f4 DCF_SERIAL=$f5 DCF_FINGERPRINT=$f6
+                  DCF_SERVERAUTH=$f7 DCF_TLSSERVER=$f8 DCF_CNS=$f9 DCF_CN=$f10 ;;
+            issuer) DCF_ISSUER=$f1 ;;
+            checkend) DCF_CHECKEND=$f1 ;;
+            host) DCF_HOST=$f1 ;;
+            key) DCF_KEY=$f1 ;;
+            trust) DCF_TRUST=$f1 ;;
+            chain) DCF_CHAIN=$f1 ;;
+            san) DCF_NAMES+="${DCF_NAMES:+, }$f2" ;;
+        esac
+    done <<<"$out"
+    [[ -n $DCF_NOT_AFTER ]]
+}
 darban_server_cert_pem() {
-    # The certificate OpenVPN actually serves: the 'cert' file, or an inline <cert> block.
+    # The certificate OpenVPN actually serves: the 'cert' file, or an inline <cert> block. Its text as it is; whoever
+    # reads it, darban-core cert, takes the first certificate of it.
     local path rc=0
     path=$(darban_conf_single cert) || rc=$?
     if (( rc == 0 )); then
-        openssl x509 -in "$(darban_conf_path "$path")" -outform PEM 2>/dev/null
+        cat -- "$(darban_conf_path "$path")" 2>/dev/null
     elif (( rc == 1 )); then
-        awk '/^[[:space:]]*<cert>/ {b=1; next} /^[[:space:]]*<\/cert>/ {b=0} b' "$DARBAN_SERVER_CONF" |
-          openssl x509 -outform PEM 2>/dev/null
+        awk '/^[[:space:]]*<cert>/ {b=1; next} /^[[:space:]]*<\/cert>/ {b=0} b' "$DARBAN_SERVER_CONF"
     else
         return 1
     fi
 }
+darban_server_cert_facts() {
+    # darban_cert_facts of the certificate OpenVPN serves. Run in the caller's shell, not in
+    # a pipeline: the answer is in DCF_.
+    darban_cert_facts - < <(darban_server_cert_pem)
+}
+darban_server_cert_end_epoch() { darban_server_cert_facts && printf '%s\n' "$DCF_NOT_AFTER"; }
 darban_server_serial() {
-    local serial
-    serial=$(darban_server_cert_pem | openssl x509 -noout -serial 2>/dev/null) || return 1
-    darban_norm_serial "${serial#serial=}"
+    darban_server_cert_facts || return 1
+    printf '%s\n' "$DCF_SERIAL"
 }
 darban_cert_is_client_only() {
     # False for unreadable certificates and for any certificate usable as a TLS server.
-    local text
-    text=$(openssl x509 -in "$1" -noout -text 2>/dev/null) || return 1
-    [[ $text != *'TLS Web Server Authentication'* ]]
+    darban_cert_facts "$1" && [[ $DCF_SERVERAUTH == no ]]
+}
+darban_cert_key_state() {
+    # darban_cert_key_state <certificate> <private key>: match, mismatch, or invalid, which is a key that needs a
+    # password or that cannot be read. Fails when the certificate cannot be read. darban-core reads the keys of the
+    # kinds Easy-RSA and certbot make; a kind it does not read, openssl is asked, as before.
+    local cert_pub key_pub
+    darban_cert_facts "$1" --key "$2" || return 1
+    case $DCF_KEY in
+        match|mismatch) printf '%s\n' "$DCF_KEY"; return 0 ;;
+        encrypted) printf 'invalid\n'; return 0 ;;
+    esac
+    cert_pub=$(openssl x509 -in "$1" -noout -pubkey 2>/dev/null) || return 1
+    key_pub=$(openssl pkey -in "$2" -passin pass: -pubout 2>/dev/null) || { printf 'invalid\n'; return 0; }
+    if [[ -n $cert_pub && $cert_pub == "$key_pub" ]]; then printf 'match\n'; else printf 'mismatch\n'; fi
 }
 darban_preflight() { darban_preflight_files && darban_ca_key_check; }
 darban_preflight_files() {
@@ -451,15 +497,15 @@ darban_preflight_files() {
     }
 }
 darban_ca_key_check() {
-    # The timer cannot unlock a password-protected CA. This also verifies the key parses.
-    openssl pkey -in "$DARBAN_PKI/private/ca.key" -passin pass: -noout >/dev/null 2>&1 || {
-        darban_error 'CA key is encrypted or invalid. Unattended CRL maintenance is not available.'; return 1;
-    }
-    # Ensure the existing CA private key really belongs to the existing CA certificate.
-    local key_public cert_public
-    key_public=$(openssl pkey -in "$DARBAN_PKI/private/ca.key" -passin pass: -pubout -outform DER 2>/dev/null | openssl dgst -sha256) || return 1
-    cert_public=$(openssl x509 -in "$DARBAN_PKI/ca.crt" -pubkey -noout 2>/dev/null | openssl pkey -pubin -outform DER 2>/dev/null | openssl dgst -sha256) || return 1
-    [[ $key_public == "$cert_public" ]] || { darban_error 'CA private key and CA certificate do not match.'; return 1; }
+    # The timer cannot unlock a password-protected CA. This also verifies the key parses, and that the existing CA
+    # private key really belongs to the existing CA certificate.
+    local state
+    state=$(darban_cert_key_state "$DARBAN_PKI/ca.crt" "$DARBAN_PKI/private/ca.key") || return 1
+    case $state in
+        match) ;;
+        mismatch) darban_error 'CA private key and CA certificate do not match.'; return 1 ;;
+        *) darban_error 'CA key is encrypted or invalid. Unattended CRL maintenance is not available.'; return 1 ;;
+    esac
 }
 darban_crl_configured() {
     # Confirm the effective directive points to the one expected CRL file.
@@ -471,17 +517,28 @@ darban_crl_configured() {
         END {exit !(n==1 && !bad)}
     ' "$DARBAN_SERVER_CONF"
 }
+darban_crl_facts() {
+    # darban_crl_facts <crl> [--ca <CA file>] [--serials]: what darban-core cert crl reads of a CRL, in one call. Fails,
+    # saying nothing, on a file that is no CRL. It fills DCR_LAST and DCR_NEXT (epochs; DCR_NEXT is - for a CRL that
+    # names no next update), DCR_SIGNATURE (ok or bad against the CA file, none without one) and, with --serials,
+    # DCR_SERIALS, one a line, as darban_norm_serial gives them.
+    local out kind f1 f2 f3 nl=$'\n'
+    DCR_LAST='' DCR_NEXT='' DCR_SIGNATURE='' DCR_SERIALS=''
+    [[ -x $DARBAN_CORE ]] || return 1
+    out=$("$DARBAN_CORE" cert crl --file "$1" "${@:2}" 2>/dev/null) || return 1
+    while IFS=$'\t' read -r kind f1 f2 f3; do
+        case $kind in
+            crl) DCR_LAST=$f1 DCR_NEXT=$f2 DCR_SIGNATURE=$f3 ;;
+            serial) DCR_SERIALS+="${DCR_SERIALS:+$nl}$f1" ;;
+        esac
+    done <<<"$out"
+    [[ -n $DCR_LAST ]]
+}
 darban_crl_expiry_epoch() {
-    local line
-    line=$(openssl crl -in "$1" -noout -nextupdate 2>/dev/null) || return 1
-    [[ $line == nextUpdate=* ]] || return 1
-    date -u -d "${line#nextUpdate=}" +%s
+    darban_crl_facts "$1" && [[ $DCR_NEXT =~ ^[0-9]+$ ]] && printf '%s\n' "$DCR_NEXT"
 }
 darban_crl_this_epoch() {
-    local line
-    line=$(openssl crl -in "$1" -noout -lastupdate 2>/dev/null) || return 1
-    [[ $line == lastUpdate=* ]] || return 1
-    date -u -d "${line#lastUpdate=}" +%s
+    darban_crl_facts "$1" && printf '%s\n' "$DCR_LAST"
 }
 darban_index_expiry_epoch() {
     # OpenSSL CA index records use ASN.1 UTCTime or GeneralizedTime.
@@ -500,8 +557,8 @@ darban_index_expiry_epoch() {
     date -u -d "$year-$month-$day $hour:$minute:$second UTC" +%s
 }
 darban_crl_serials() {
-    openssl crl -in "$1" -noout -text 2>/dev/null | \
-      awk '/^[[:space:]]*Serial Number:/ {print $3}'
+    darban_crl_facts "$1" --serials || return 1
+    [[ -z $DCR_SERIALS ]] || printf '%s\n' "$DCR_SERIALS"
 }
 darban_crl_has_serial() {
     local file=$1 sought current
@@ -514,11 +571,8 @@ darban_crl_has_serial() {
 }
 darban_crl_signature_ok() {
     # Only a CRL really signed by this CA counts as evidence of what was revoked; its dates may have passed.
-    # Before OpenSSL 3.3, a bad signature can still exit 0. Require the positive verification message too.
-    local verification
     [[ -s $1 ]] || return 1
-    verification=$(LC_ALL=C openssl crl -in "$1" -noout -verify -CAfile "$DARBAN_PKI/ca.crt" -no-CApath -no-CAstore 2>&1) || return 1
-    [[ $verification == 'verify OK' ]]
+    darban_crl_facts "$1" --ca "$DARBAN_PKI/ca.crt" && [[ $DCR_SIGNATURE == ok ]]
 }
 darban_index_rows() {
     # Prints state<TAB>expiry<TAB>serial for each CA record. Fails on an unreadable or malformed database;
@@ -596,9 +650,12 @@ darban_rollback_hint() {
 darban_verify_crl() {
     local file=$1 now exp start server_serial
     [[ -s $file ]] || { darban_error "CRL missing: $file"; return 1; }
-    darban_crl_signature_ok "$file" || { darban_error 'CRL signature verification failed.'; return 1; }
-    exp=$(darban_crl_expiry_epoch "$file") || { darban_error 'Unreadable CRL nextUpdate.'; return 1; }
-    start=$(darban_crl_this_epoch "$file") || { darban_error 'Unreadable CRL lastUpdate.'; return 1; }
+    # Without darban-core nothing of the CRL can be read, so it is never called complete.
+    [[ -x $DARBAN_CORE ]] || { darban_error "$DARBAN_CORE is missing, so the CRL cannot be compared with the CA database. Install the tool again."; return 1; }
+    # One reading of the CRL: its signature, then its two dates.
+    { darban_crl_facts "$file" --ca "$DARBAN_PKI/ca.crt" && [[ $DCR_SIGNATURE == ok ]]; } || { darban_error 'CRL signature verification failed.'; return 1; }
+    [[ $DCR_NEXT =~ ^[0-9]+$ ]] || { darban_error 'Unreadable CRL nextUpdate.'; return 1; }
+    exp=$DCR_NEXT start=$DCR_LAST
     now=$(date -u +%s)
     (( exp > now && start <= now + 300 && start < exp )) || {
         darban_error 'CRL is expired, not yet valid, or has an inconsistent validity window.'; return 1;
@@ -609,7 +666,6 @@ darban_verify_crl() {
     # two in one reading of each (internal/caindex, CheckCRL), where loops here took minutes with thousands of
     # revoked clients; it names an unreadable index before the server certificate, with the words used here before.
     server_serial=$(darban_server_serial 2>/dev/null) || server_serial=''
-    [[ -x $DARBAN_CORE ]] || { darban_error "$DARBAN_CORE is missing, so the CRL cannot be compared with the CA database. Install the tool again."; return 1; }
     "$DARBAN_CORE" index --pki "$DARBAN_PKI" --view crl --crl "$file" --now "$now" --server-serial "$server_serial" >/dev/null
 }
 darban_publish_crl() {

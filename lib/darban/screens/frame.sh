@@ -41,7 +41,7 @@ status_block() {
         if systemctl is-failed --quiet darban-crl.service 2>/dev/null; then printf '%s\n' "Last automatic CRL run FAILED $S_ARROW Maintenance $S_CRUMB 1"; fi
         if ! systemctl is-active --quiet darban-crl.timer 2>/dev/null; then printf '%s\n' "CRL renewal timer is not active $S_ARROW Maintenance $S_CRUMB 1"; fi
         if e=$(cert_end_epoch "$DARBAN_PKI/ca.crt") && (( $(days_until "$e") <= EXPIRY_WARN_DAYS )); then printf '%s\n' "CA certificate expires $(date -u -d "@$e" +%Y-%m-%d)"; fi
-        if e=$(darban_server_cert_pem | openssl x509 -noout -enddate 2>/dev/null) && e=$(date -u -d "${e#notAfter=}" +%s) && (( $(days_until "$e") <= EXPIRY_WARN_DAYS )); then printf '%s\n' "Server certificate expires $(date -u -d "@$e" +%Y-%m-%d); it is not renewed automatically"; fi
+        if e=$(darban_server_cert_end_epoch) && (( $(days_until "$e") <= EXPIRY_WARN_DAYS )); then printf '%s\n' "Server certificate expires $(date -u -d "@$e" +%Y-%m-%d); it is not renewed automatically"; fi
         printf '%s\n' "${CONFIG_ISSUES[@]}"
     } | while IFS= read -r alert; do
         if [[ -n $alert ]]; then printf '  %s%s %s%s\n' "$C_YELLOW" "$S_WARN" "$(with_action "$alert")" "$C_RESET"; fi
