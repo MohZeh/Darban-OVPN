@@ -7696,10 +7696,12 @@ test_persons_from_ssh_and_in_the_backup() {
     (cd "$E" && opened_backup "$E/backup.tar")
     before=$(cat "$E/varlib/identity.json")
     printf 'Reza\n' | bash "$E/manager.sh" persons add-owner --setup-link >/dev/null 2>&1
+    printf '{"version": 1, "sessions": []}\n' >"$E/varlib/sessions.json"
     fp=$(ca_fp)
     out=$(printf '2\n' | bash "$E/manager.sh" restore "$E/backup.tar" --ca-fingerprint "$fp" 2>&1); rc_is 'the restore succeeds' 0 "$?"
     [[ $(cat "$E/varlib/identity.json") == "$before" ]]; rc_is 'and puts the identity directory of the backup back' 0 "$?"
     ok_if 'the one it replaced is kept' test -s "$(find "$E/pki-backups" -path '*pre-restore-*/darban/identity' | head -n1)"
+    ok_if 'and every panel session ends (B4-04)' test ! -e "$E/varlib/sessions.json"
 
     printf '{\n' >"$E/varlib/identity.json"
     out=$(mgr persons list); rc_is 'a damaged directory stops the command' 1 "$?"

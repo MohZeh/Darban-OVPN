@@ -204,6 +204,12 @@ restore_locked() {
 }
 # The identity directory's lock (internal/identity), and the users' (internal/users).
 restore_identity_locked() { restore_locked "$IDENTITY_FILE.lock" "$@"; }
+restore_end_sessions() {
+    # B4-04: the panel's sessions (internal/auth) are never in a backup. An identity directory a restore puts in place,
+    # or puts back, ends them all, under their own lock, so no session outlives a change of its person.
+    local sessions=${IDENTITY_FILE%/*}/sessions.json
+    restore_locked "$sessions.lock" rm -f -- "$sessions"
+}
 restore_users_locked() { restore_locked "$USERS_DIR.lock" "$@"; }
 restore_user_file() { [[ $1 =~ ^([0-9a-f]{32}\.json|plans\.json)$ ]]; }
 restore_put_users() {
@@ -276,7 +282,7 @@ restore_commit() {
             fi
         fi
         if [[ $file == identity ]]; then
-            restore_identity_locked restore_put_file "$stage/files/darban/$file" "$live" || return 1
+            restore_identity_locked restore_put_file "$stage/files/darban/$file" "$live" && restore_end_sessions || return 1
         else
             restore_put_file "$stage/files/darban/$file" "$live" || return 1
         fi
@@ -493,6 +499,7 @@ act_restore_rollback() {
         live=$(restore_kept_path "$file")
         if [[ $file == identity ]]; then
             restore_identity_locked restore_put_back "$file" "$live" || true
+            restore_end_sessions || true
         else
             restore_put_back "$file" "$live"
         fi

@@ -104,7 +104,9 @@ the result. G8b writes them to the audit log through the service's `Record` hook
 `sessions.json` and the attempts files are not backed up. A restored token would bring back a session that was
 ended, and the attempts only matter for minutes or hours. Every use of a session checks the person against the
 directory as it is now, so a session never outlives a restore that removed or disabled its person, and a role
-restored is the role checked.
+restored is the role checked. Beyond that, a restore that puts an identity directory in place (or puts the old one
+back when it is undone) removes `sessions.json` under its lock, so every panel session ends and each person signs in
+again (B4-04).
 
 ## Root over SSH
 
