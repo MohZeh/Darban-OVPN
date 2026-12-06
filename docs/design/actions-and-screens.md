@@ -90,6 +90,13 @@ Nothing in them asks, and none writes JSON. The rules, which N30-13 of the exter
   (`darban-core cli result`). The records of the commands are `user <ID> created|renamed`, `member <user> <profile>
   added|renamed|removed`, `limit <user> <what> <value>` and `partial`, besides those above.
 
+## Jobs
+
+`darban job start KIND` runs an `act_` function as a long-running job in its own transient unit, `darban-job-<ID>`
+(`lib/darban/jobs.sh`, `internal/jobs`, G15). The action does not know it is one: it writes its records and messages as
+always, and `job_step <n> <of>` tells the job where it is. `docs/design/jobs.md` has the contract of a job and the order
+of the locks.
+
 ## What is split
 
 Every screen but the setup of a server, uninstalling this tool, and Remove everything:

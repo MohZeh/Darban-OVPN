@@ -1,0 +1,97 @@
+# Jobs and the order of the locks
+
+Long work, such as refreshing the lists, a backup, a restore, getting a certificate or an update, takes longer than one
+request, and an update replaces the files of the tool that runs it. The core keeps it as a **job**: the caller starts
+it, gets an ID, and reads its state with `jobs.get` and `jobs.list` (api/v1) later, from the same process or from another,
+whatever restarted in between. G15 (#122) builds the runner and its command line, `darban job`; the verbs of the machine
+interface are wired to it in G8b and G8c.
+
+## The kinds
+
+| Kind | Runs | Steps |
+|---|---|---|
+| `geo.refresh` | `act_update_lists`: the list of each blocked country | one for each country |
+| `dns.refresh` | `act_update_name_lists`: each name list that is on | one for each list |
+| `backup.now` | `act_backup_now` | 1 |
+| `cert.get` | `act_link_cert_set <address> letsencrypt` | 1 |
+| `update.run [version]` | `act_update_install`, for the latest release when no version is given | 1 |
+| `restore.run FILE --ca-fingerprint SHA256 [--accept-unverified]` | `scr_restore_from`, as `darban restore` runs it | 4: the backup is checked, the new folders are staged, the swaps and the commit, the cleanup |
+| `restore.resume`, `restore.rollback` | `act_restore_resume`, `act_restore_rollback` | 1 |
+
+A job runs an existing `act_` function. It is not a copy of its logic: the menu, the commands and the jobs share one.
+The restore job is the restore of `darban restore`, with its checks, its journal (`restore.journal`) and its rollback;
+the only difference is that nobody is asked, so `scr_restore_from` takes `--confirmed` and `--accept-unverified`, which
+it refuses unless it runs as a job. The one who starts the job has said yes, and a restore that cannot know what was
+revoked after the backup is refused unless they said so too.
+
+## The contract
+
+1. **Every job has an ID, an actor and a generation.** The ID is 32 hexadecimal digits. The actor is the user that ran
+   `sudo`, or `root`. The generation is `DARBAN_GEN` of the process that started it: the install it started under.
+   All three are in the job's file (`internal/jobs`).
+2. **Its state is durable and whole.** It is one file in `/var/lib/darban/jobs`, `<ID>.json`, mode 0600 in a folder of
+   mode 0700. Only `darban-core job` writes it, each time by writing and syncing a temporary file in the same folder and
+   renaming it over the old one, so a reader never meets half a file. The file has a `format` number; a later
+   `darban-core` reads every format up to its own. The last 30 lines of output are kept, and the last 100 finished jobs.
+3. **A job that was running when the server restarted is `interrupted`, never `done`.** This is decided at the first
+   read, not at boot. The process that runs a job holds an exclusive `flock` on `<ID>.run` from before it says `running`
+   until it has said how the job ended. Whoever reads a job that is `queued` or `running` tries that lock without waiting:
+   when it is not held, the process is gone, and the job is written as `interrupted` with the time. After a boot nothing
+   holds any lock, so every job that was going is found so by the first `job get` or `job list` that meets it. Reading at
+   first use was chosen over a boot unit because it needs no unit that could itself fail to run, and because it covers a job
+   whose process was killed or crashed on a server that never rebooted. A `queued` job whose process has not taken the lock
+   within 60 seconds, the time `systemd-run` needs, is interrupted too. A job that has ended is never changed again.
+4. **Update and restore jobs.**
+   - An update job replaces `darban-core` and every file of the tool, while its own process runs. It is finished all the
+     same: the shell that runs it has read its functions already, a file replaced by a rename leaves the old one to
+     whoever has it open, and how the job ended is written by `darban-core job finish`, which finds the new binary at the
+     same path and reads the same file format. The generation check of `ca_lock` (N30-08, #198) refuses a process whose
+     files were replaced under it, so that an open menu does not run old code on new data. It cannot refuse the update
+     job, since nothing the job does after the files are replaced takes the CA lock: `act_update_install` does not take it
+     (`install.sh` takes the lock itself, in its own process, at the new generation), and `job_run` ends with
+     `darban-core job finish` or `fail`, which take only the job's own lock. A test replaces the generation and the binary
+     in the middle of a job and reads `done` afterwards, and the lock-order test says the runner never mentions `ca_lock`.
+   - A restore job is the restore that exists, with its journal. A restore that stops half way leaves its journal, and
+     `restore.resume` and `restore.rollback` are jobs of the same code as `darban restore --resume` and `--rollback`.
+5. **The order of the locks is one, written below, and is checked by `test_locks_nest_in_one_order_and_never_twice`.**
+
+## The order of the locks
+
+Taken in this order, never the other way round, and never twice in a process:
+
+1. **The setup lock**, `darban_setup_lock` (`/run/darban-setup.lock`, file descriptor 8): held by `server-setup.sh` and
+   `install.sh` from their start to their end. A job and a restore never take it.
+2. **The job lock**, `.start.lock` in the jobs folder: held by `darban-core job new` only while it looks for a running
+   job and writes the new one. It is given back before the new job's process exists, so no job holds it.
+   Inside it, `darban-core` may take the lock of one job's state file, `<ID>.lock`, which it holds only for one read and
+   one write, and waits for nothing else while it holds it.
+3. **The run lock of the job**, `<ID>.run`: held by the process of a job for its whole life, as the mark that it is
+   alive. It is taken without waiting (`flock -n`), by the job's own process once, and a reader only tries it, so nothing
+   ever waits for it and it can be in no cycle. Everything the job's action takes comes after it.
+4. **The CA lock**, `ca_lock` (`darban_lock`, `/run/darban.lock`, file descriptor 9): the lock of every change to the CA,
+   the settings and the server files. `install.sh` holds it while it replaces the files, and gives it back before it
+   runs `darban restore --resume`, which takes it itself. A restore takes it in `act_restore_apply`,
+   `act_restore_resume` and `act_restore_rollback` and keeps it through the whole restore, with its journal as the
+   mark of an unfinished one. While a journal is there, no other process takes it (`darban_lock` refuses), but the restore.
+5. **The users' lock and the identity lock** (`$USERS_DIR.lock`, `$IDENTITY_FILE.lock`): taken by `darban-core` around each
+   write of the users, their profiles, the plans and the persons, and by a restore (`restore_locked`) around what it puts
+   back. Always inside the CA lock, or by a command that needs none.
+6. **The lock of the link files**, `links_locked` (`$LINK_DIR/.lock`): the innermost. The link service takes it and
+   nothing else, and nothing run under it takes any lock above.
+
+A job never holds a lock while waiting for a person: its process asks nobody, and what it runs reaches no prompt (the
+check of `scripts/check-modules.py` covers the `act_` functions; `scr_restore_from` takes its answers as options).
+The only thing a job holds for its whole life is its run lock, which nobody waits for.
+
+## Reading a job
+
+`darban job get ID [--json]` and `darban job list [--state S] [--json]` read it; `--json` is the document of
+`jobs.get` and `jobs.list` of api/v1: the kind, the state (`queued`, `running`, `done`, `failed` or `interrupted`), the
+step N of M and the percent when it is known (a job of several steps knows the part that is behind it), the last lines of
+output, the result, and the error with its code. A line of output is cleaned before it is kept: without colours, without
+the address of a link or of anything else that has a scheme, and without a word of 40 characters or more, which a link's
+token is, or a value that follows `token=`, `password=` and the like. A failed job's code is one of api/v1's names:
+`invalid`, `conflict`, `not_found`, `unavailable` or `internal`.
+
+One job runs at a time. A second `darban job start` while one is `queued` or `running` is refused as `busy` (the code
+`DRB-CORE-201`), with exit status 1 and, with `--json`, the reason `busy`.

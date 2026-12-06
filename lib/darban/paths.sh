@@ -34,6 +34,8 @@ IDENTITY_FILE=/var/lib/darban/identity.json
 # The users and their profiles, a file for each user, and the plans: a client of the menu is a user with one profile.
 # Only darban-core users reads and writes them (internal/users); they are in each backup, as users/.
 USERS_DIR=/var/lib/darban/users
+# The long-running jobs (G15): a file for each job, which only darban-core job reads and writes (internal/jobs).
+JOBS_DIR=/var/lib/darban/jobs
 # The lists of Settings > Blocked destinations: the ranges of each country, and of Iranian CDNs, made each day from
 # public GeoIP data. A folder; darban-core geo adds the names of the files.
 GEO_SOURCE=https://raw.githubusercontent.com/Chocolate4U/Iran-v2ray-rules/release/

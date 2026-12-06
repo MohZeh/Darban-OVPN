@@ -629,13 +629,20 @@ restore_refuse() {
 }
 scr_restore_from() {
     # darban restore <tar> --ca-fingerprint <sha256> | --ca-from <profile.ovpn>
-    local file='' want='' from='' stage id facts got created host version valid revoked crl_state='' unverified=no
+    # --confirmed and --accept-unverified are a job's (darban job start restore.run, lib/darban/jobs.sh): it asks nobody,
+    # so the one who started it has said yes to the restore, and to an unverified one with --accept-unverified. The
+    # checks, the journal and the steps are these. Nothing else takes them.
+    local file='' want='' from='' stage id facts got created host version valid revoked crl_state='' unverified=no confirmed=0 accepted=0
     local now next line tree history restored_host mine
     local -a stale=()
     while (( $# )); do
         case $1 in
             --ca-fingerprint) want=${2:-}; shift 2 || shift ;;
             --ca-from) from=${2:-}; shift 2 || shift ;;
+            --confirmed|--accept-unverified)
+                if [[ -z ${DARBAN_JOB_ID:-} ]]; then fail "$1 is for a job: sudo darban job start restore.run"; return 2; fi
+                if [[ $1 == --confirmed ]]; then confirmed=1; else accepted=1; fi
+                shift ;;
             -*) fail "Unknown option: $1"; return 2 ;;
             *) file=$1; shift ;;
         esac
@@ -646,6 +653,7 @@ scr_restore_from() {
         return 2
     fi
     [[ -f $file && ! -L $file ]] || { fail "$file is not a file."; return 1; }
+    job_step 1 4
     [[ ! -e $DARBAN_RESTORE_JOURNAL ]] || { fail 'A restore is unfinished. Finish it: sudo darban restore --resume, or undo it: sudo darban restore --rollback'; return 1; }
     # The CA the backup must hold comes from outside the backup: a profile on a device, or the fingerprint noted.
     if [[ -n $from ]]; then
@@ -739,9 +747,16 @@ scr_restore_from() {
             info 'This server has no CA index or blocklist of the same CA, so a client revoked, or a certificate issued, after the backup cannot be known.'
         fi
         info 'Such a certificate would connect after the restore, and this tool could not list or revoke it. After the restore, revoke, and issue again, any client you are not sure of. Diagnostics warn until you acknowledge it.'
-        if ! ask "To restore anyway, type the server name of the backup, ${host:-server} (Enter = cancel): " || [[ $REPLY != "${host:-server}" ]]; then
+        if (( confirmed )); then
+            if (( ! accepted )); then
+                restore_refuse 'this restore cannot know what was revoked or issued after the backup, and the job was not told to accept that: start it again with --accept-unverified.'
+                return 1
+            fi
+        elif ! ask "To restore anyway, type the server name of the backup, ${host:-server} (Enter = cancel): " || [[ $REPLY != "${host:-server}" ]]; then
             rm -rf -- "$stage"; cancelled; return 0
         fi
+    elif (( confirmed )); then
+        :
     elif ! confirm_choice "Restore the backup of ${created:-unknown time}?" 'No, keep this server as it is' 'Restore it' caution restore; then
         rm -rf -- "$stage"; cancelled; return 0
     fi
@@ -775,6 +790,7 @@ act_restore_apply() {
         ca_unlock
         fail "Not restored: ${RESTORE_WHY:-the new folders could not be made}."; info 'Nothing on this server was changed.'; return 1
     fi
+    job_step 2 4
     critical_begin
     journal_write "id=$id" "created=${created:-unknown}" "stage=$stage" "unverified=$unverified" \
         "unit_enabled=$([[ $(systemctl is-enabled "$DARBAN_UNIT" 2>/dev/null) == enabled ]] && echo yes || echo no)" \
@@ -790,12 +806,14 @@ act_restore_apply() {
     for tree in pki server; do
         restore_swap_tree "$tree" "$id" || { critical_end; urgent "The restore stopped: $RESTORE_WHY"; return 1; }
     done
+    job_step 3 4
     if ! restore_commit; then
         urgent "The restore did not finish: $RESTORE_WHY. Undoing it:"
         critical_end
         act_restore_rollback || true
         return 1
     fi
+    job_step 4 4
     if ! restore_cleanup; then
         critical_end
         ca_unlock

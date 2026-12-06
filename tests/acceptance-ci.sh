@@ -1308,7 +1308,7 @@ echo 'PASS: a new darban-core that fails, or is cut short, leaves the installed 
 
 # A real update and the way back. The new version is this one under another number, its darban-core built for it.
 next=$(mktemp -d)
-cp -r setup bin lib systemd VERSION scripts go.mod cmd internal "$next/"
+cp -r setup bin lib systemd VERSION scripts go.mod cmd internal api "$next/"
 sed -i 's/^DARBAN_VERSION=.*/DARBAN_VERSION=9.9.9/' "$next/bin/darban"
 echo 9.9.9 > "$next/VERSION"
 bash "$next/scripts/build-core.sh" "$ARCH" >/dev/null
