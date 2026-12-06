@@ -176,6 +176,24 @@ sudo darban job list [--state STATE]
 
 `KIND` یکی از این‌هاست: `geo.refresh`، ‏`dns.refresh`، ‏`backup.now`، ‏`cert.get`، ‏`update.run [VERSION]`، ‏`restore.run FILE --ca-fingerprint SHA256 [--accept-unverified]`، ‏`restore.resume` یا `restore.rollback`. وضعیت job یکی از `queued`، ‏`running`، ‏`done`، ‏`failed` یا `interrupted` است؛ jobای که هنگام راه‌اندازی دوبارهٔ سرور در حال اجرا بود `interrupted` می‌شود، هرگز `done` نمی‌شود. آخرین خط‌های خروجی هیچ‌وقت نشانی لینک یا توکن ندارند. با `--json` سند `start` (از نوع `result`)، ‏`get` (از نوع `job`) یا `list` (از نوع `jobs`) چاپ می‌شود. کد خروج `start` برابر `0` است وقتی job شروع شد، `1` وقتی نشد (با دلیل `busy` وقتی job دیگری اجرا می‌شود)، و `2` برای اشتباه در دستور.
 
+## تغییری که فقط با تأیید می‌ماند
+
+پورت، مسیر ترافیک، DNS فرستاده‌شده به کاربرها، شبکهٔ VPN، رمزها، keepalive و جزئیات لاگ، `server.conf` و فایل NAT را عوض می‌کنند و OpenVPN را دوباره راه می‌اندازند. ممکن است OpenVPN بالا بیاید و باز هم دسترسی شما قطع شود، مثلاً وقتی فایروال سرویس‌دهنده پورت تازه را می‌بندد. با `darban settings` چنین تغییری فقط وقتی می‌ماند که آن را تأیید کنید: طرح (plan) نشان می‌دهد چه عوض می‌شود، `apply` آن را اعمال می‌کند، و اگر `confirm` تا ۱۲۰ ثانیه نیاید، تنظیمات قبلی خودبه‌خود برمی‌گردند، حتی پس از راه‌اندازی دوبارهٔ سرور.
+
+</div>
+
+```bash
+sudo darban settings plan KEY=VALUE...    # what changes; prints the ID of the plan
+sudo darban settings apply PLAN           # puts it in place; confirm within 120 seconds
+sudo darban settings confirm PLAN         # keeps it
+sudo darban settings pending              # the change that waits, and the seconds left
+sudo darban settings rollback             # gives it up now
+```
+
+<div dir="rtl">
+
+`KEY` یکی از این‌هاست: `port`، ‏`routing` ‏(`full` یا `split`)، ‏`client_dns`، ‏`vpn_network`، ‏`data_ciphers`، ‏`keepalive` یا `verb`، مثل `vpn_network=10.9.0.0`. هر طرح ۱۰ دقیقه اعتبار دارد؛ اگر تنظیمات پس از ساختن طرح عوض شده باشند، `apply` آن را با دلیل `plan_stale` رد می‌کند. ‏`confirm` دیرهنگام پاسخ `confirm_expired` می‌گیرد و تنظیمات قبلی برگشته‌اند. تا وقتی تغییری منتظر است، هیچ چیز دیگری این تنظیمات را عوض نمی‌کند. برگرداندنی که کامل نشود همین را می‌گوید (کد خروج ۳)، تغییر را منتظر نگه می‌دارد و هر ۳۰ ثانیه دوباره تلاش می‌کند. ‏`--json` سند از نوع `result` را چاپ می‌کند.
+
 ## فهرست دستورها
 
 </div>
@@ -190,6 +208,7 @@ sudo darban user ...       # users without the menu (see above)
 sudo darban profile ...    # their profiles without the menu
 sudo darban expiring       # what expires soon
 sudo darban job ...        # long-running jobs (see above)
+sudo darban settings ...   # a change that stays only when confirmed (see above)
 sudo darban connected      # clients connected right now
 sudo darban status         # diagnostics checklist
 sudo darban repair-crl     # publish a fresh blocklist and finish a revocation

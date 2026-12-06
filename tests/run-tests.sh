@@ -9862,6 +9862,282 @@ test_g15_the_commands_of_a_job_are_checked_before_anything_is_made() {
     mgr job start geo.refresh >/dev/null; rc_is 'so the next one is not busy' 0 "$?"
 }
 
+# ---------- G16: plan, apply, and confirm or roll back ----------
+g16_plan() {
+    # g16_plan <key=value>...: makes a plan and prints its ID.
+    mgr settings plan "$@" | sed -n 's/.*Plan \([0-9a-f]\{32\}\), good for.*/\1/p'
+}
+g16_outcomes_of() { awk -F '\t' -v p="$1" '$1 == p {print $2}' "$E/varlib/settings/outcomes" 2>/dev/null; }
+g16_late() {
+    # g16_late: the deadline of the waiting change has passed, as 120 seconds without a word would make it.
+    sed -i "s/^deadline\t.*/deadline\t$(( $(date -u +%s) - 1 ))/" "$E/varlib/settings/pending/record"
+}
+g16_network() {
+    # g16_network: a server.conf with a VPN network and the NAT file of this tool, and nft that records what it loads.
+    echo 'server 10.8.0.0 255.255.255.0' >> "$SERVER_CONF"
+    printf 'table ip darban {\n    chain postrouting {\n        ip saddr 10.8.0.0/24 oifname "eth0" masquerade\n    }\n}\n' > "$E/cfg/nat.nft"
+    printf '#!/usr/bin/env bash\necho "nft $*" >> "$STUB_LOG"\nif [[ -n ${FAIL_NFT:-} ]]; then exit 1; fi\n' > "$E/bin/nft"; chmod +x "$E/bin/nft"
+}
+test_g16_a_change_not_confirmed_is_rolled_back_and_recorded() {
+    local out rc id before after line_timer line_restart
+    echo 'keepalive 10 60' >> "$SERVER_CONF"
+    before=$(sha256sum <"$SERVER_CONF")
+    out=$(mgr settings plan 'keepalive=20 120'); rc=$?
+    rc_is 'a plan is made' 0 "$rc"
+    has 'it says what changes, old and new' 'server.conf: keepalive, 10 60 to 20 120' "$out"
+    id=$(g16_plan 'keepalive=20 120')
+    [[ $id =~ ^[0-9a-f]{32}$ ]]; rc_is 'a plan has an ID of 32 hexadecimal digits' 0 "$?"
+    out=$(mgr settings plan 'keepalive=20 120' --json)
+    has 'and its JSON has the line' '"fields":{"field":"keepalive","new":"20 120","old":"10 60","where":"server.conf"}' "$out"
+    has 'and an expiry' '"expires":"' "$out"
+    [[ $before == "$(sha256sum <"$SERVER_CONF")" ]]; rc_is 'a plan changes nothing' 0 "$?"
+    : > "$STUB_LOG"
+    out=$(mgr settings apply "$id"); rc=$?
+    rc_is 'the plan is applied' 0 "$rc"
+    has 'with the deadline of its confirmation' "confirm within 120 seconds" "$out"
+    grep -q '^keepalive 20 120$' "$SERVER_CONF"; rc_is 'the new value is in server.conf' 0 "$?"
+    has 'a timer will roll it back' "--unit=darban-settings-rollback-$id" "$(cat "$STUB_LOG")"
+    has 'at 120 seconds' '--on-active=120' "$(cat "$STUB_LOG")"
+    # The record and the timer come before the first effect: the timer is armed before OpenVPN restarts.
+    line_timer=$(grep -n 'systemd-run' "$STUB_LOG" | head -n 1 | cut -d: -f1)
+    line_restart=$(grep -n 'systemctl restart openvpn-server@server.service' "$STUB_LOG" | head -n 1 | cut -d: -f1)
+    [[ -n $line_timer && -n $line_restart ]] && (( line_timer < line_restart )); rc_is 'the timer is armed before OpenVPN restarts' 0 "$?"
+    ok_if 'the change waits, on disk' test -s "$E/varlib/settings/pending/record"
+    out=$(mgr settings pending --json)
+    has 'pending says which change waits' "\"plan\":\"$id\"" "$(tr -d ' \n' <<<"$out")"
+    has 'and the seconds left' '"left":' "$(tr -d ' \n' <<<"$out")"
+    # No confirmation: the timer runs the rollback.
+    : > "$STUB_LOG"
+    out=$(mgr settings rollback "$id"); rc=$?
+    rc_is 'the timer rolls it back' 0 "$rc"
+    after=$(sha256sum <"$SERVER_CONF")
+    [[ $before == "$after" ]]; rc_is 'the old settings are back' 0 "$?"
+    has 'it says so' 'Rolled back' "$out"
+    grep -q "settings change $id was not confirmed and was rolled back" "$STUB_LOG"; rc_is 'the rollback is recorded as an event' 0 "$?"
+    [[ $(g16_outcomes_of "$id") == rolled_back ]]; rc_is 'and as its outcome' 0 "$?"
+    ok_if 'nothing waits any more' test ! -e "$E/varlib/settings/pending"
+    has 'pending says so' 'No change waits' "$(mgr settings pending)"
+    has 'the timer is stopped' "systemctl stop darban-settings-rollback-$id.timer" "$(cat "$STUB_LOG")"
+}
+test_g16_a_confirmed_change_stays() {
+    local out rc id
+    id=$(g16_plan verb=4)
+    mgr settings apply "$id" >/dev/null; rc_is 'the plan is applied' 0 "$?"
+    : > "$STUB_LOG"
+    out=$(mgr settings confirm "$id" --json); rc=$?
+    rc_is 'it is confirmed' 0 "$rc"
+    has 'as ok' '"status":"ok"' "$(tr -d ' \n' <<<"$out")"
+    has 'with its record' '"kind":"confirmed"' "$(tr -d ' \n' <<<"$out")"
+    has 'its timer is stopped' "systemctl stop darban-settings-rollback-$id.timer" "$(cat "$STUB_LOG")"
+    [[ $(g16_outcomes_of "$id") == confirmed ]]; rc_is 'its outcome is confirmed' 0 "$?"
+    # The timer fires all the same, as one stopped too late would: the change stays.
+    out=$(mgr settings rollback "$id"); rc=$?
+    rc_is 'a late timer does nothing' 0 "$rc"
+    grep -q '^verb 4$' "$SERVER_CONF"; rc_is 'the change stays' 0 "$?"
+    [[ $(g16_outcomes_of "$id") == confirmed ]]; rc_is 'and it has one outcome, confirmed' 0 "$?"
+    has 'a second confirm says it is kept already' 'confirmed already' "$(mgr settings confirm "$id")"
+}
+test_g16_a_late_confirmation_gets_confirm_expired() {
+    local out rc id before
+    before=$(sha256sum <"$SERVER_CONF")
+    id=$(g16_plan verb=5)
+    mgr settings apply "$id" >/dev/null
+    g16_late
+    out=$(mgr settings confirm "$id" --json); rc=$?
+    rc_is 'a confirm after the deadline fails' 1 "$rc"
+    has 'as confirm_expired' '"reason":"confirm_expired"' "$(tr -d ' \n' <<<"$out")"
+    [[ $before == "$(sha256sum <"$SERVER_CONF")" ]]; rc_is 'and the old settings are back' 0 "$?"
+    [[ $(g16_outcomes_of "$id") == rolled_back ]]; rc_is 'its outcome is rolled back' 0 "$?"
+    # After the timer rolled it back, a confirm is late too.
+    id=$(g16_plan verb=5)
+    mgr settings apply "$id" >/dev/null
+    mgr settings rollback "$id" >/dev/null
+    out=$(mgr settings confirm "$id" --json); rc=$?
+    rc_is 'a confirm after the rollback fails' 1 "$rc"
+    has 'as confirm_expired too' '"reason":"confirm_expired"' "$(tr -d ' \n' <<<"$out")"
+    out=$(mgr settings confirm 0123456789abcdef0123456789abcdef --json); rc=$?
+    rc_is 'a change that never was is not found' 1 "$rc"
+    has 'as not_found' '"reason":"not_found"' "$(tr -d ' \n' <<<"$out")"
+}
+test_g16_a_change_pending_at_a_reboot_is_rolled_back_at_boot() {
+    local out rc id before unit=$REPO/systemd/darban-settings-boot.service
+    before=$(sha256sum <"$SERVER_CONF")
+    id=$(g16_plan 'data_ciphers=AES-256-GCM')
+    has 'a plan of ciphers says profiles are sent again' '"resend_profiles":"true"' "$(mgr settings plan 'data_ciphers=AES-128-GCM' --json | tr -d ' \n')"
+    mgr settings apply "$id" >/dev/null
+    # A reboot: the transient timer is gone, its deadline has not passed, and the boot unit runs.
+    out=$(mgr settings rollback --boot); rc=$?
+    rc_is 'the boot unit rolls it back' 0 "$rc"
+    [[ $before == "$(sha256sum <"$SERVER_CONF")" ]]; rc_is 'the old settings are back after the boot' 0 "$?"
+    [[ $(g16_outcomes_of "$id") == rolled_back ]]; rc_is 'its outcome is rolled back' 0 "$?"
+    grep -q '^ExecStart=/usr/local/sbin/darban settings rollback --boot$' "$unit"; rc_is 'the unit runs the rollback at boot' 0 "$?"
+    grep -q '^ConditionPathExists=/var/lib/darban/settings/pending$' "$unit"; rc_is 'only when a change waits' 0 "$?"
+    grep -q '^WantedBy=multi-user.target$' "$unit"; rc_is 'at each boot' 0 "$?"
+    grep -q 'systemctl enable darban-settings-boot.service' "$REPO/setup/install.sh"; rc_is 'the install enables it' 0 "$?"
+    grep -q 'darban-settings-boot.service' "$REPO/setup/uninstall.sh"; rc_is 'and the removal takes it away' 0 "$?"
+    # A rollback at boot that cannot finish arms the timer to try again.
+    id=$(g16_plan 'data_ciphers=AES-256-GCM')
+    mgr settings apply "$id" >/dev/null
+    : > "$STUB_LOG"
+    out=$(FAIL_RESTART=1 mgr settings rollback --boot); rc=$?
+    rc_is 'a boot rollback that cannot finish is partial' 3 "$rc"
+    has 'and arms the timer again' "--unit=darban-settings-rollback-$id" "$(cat "$STUB_LOG")"
+}
+test_g16_a_confirm_racing_the_rollback_ends_once() {
+    local out rc id
+    # The rollback holds the lock first: the confirm, once it has the lock, finds the change rolled back.
+    id=$(g16_plan verb=4)
+    mgr settings apply "$id" >/dev/null
+    out=$(FLOCK_HOOK="FLOCK_HOOK= bash $E/manager.sh settings rollback $id" mgr settings confirm "$id" --json); rc=$?
+    rc_is 'a confirm that lost the race fails' 1 "$rc"
+    has 'as confirm_expired' '"reason":"confirm_expired"' "$(tr -d ' \n' <<<"$out")"
+    [[ $(g16_outcomes_of "$id") == rolled_back ]]; rc_is 'one outcome only: rolled back' 0 "$?"
+    lacks 'never also confirmed' 'verb 4' "$(cat "$SERVER_CONF")"
+    # The confirm holds the lock first: the rollback, once it has the lock, finds nothing to do.
+    id=$(g16_plan verb=4)
+    mgr settings apply "$id" >/dev/null
+    out=$(FLOCK_HOOK="FLOCK_HOOK= bash $E/manager.sh settings confirm $id" mgr settings rollback "$id"); rc=$?
+    rc_is 'a rollback that lost the race does nothing' 0 "$rc"
+    [[ $(g16_outcomes_of "$id") == confirmed ]]; rc_is 'one outcome only: confirmed' 0 "$?"
+    grep -q '^verb 4$' "$SERVER_CONF"; rc_is 'and the change stays' 0 "$?"
+    # A crash after the outcome was written and before the record went: the boot finds it ended, and rolls nothing back.
+    id=$(g16_plan verb=6)
+    mgr settings apply "$id" >/dev/null
+    printf '%s\tconfirmed\t1\n' "$id" >> "$E/varlib/settings/outcomes"
+    out=$(mgr settings rollback --boot); rc=$?
+    rc_is 'the boot after such a crash ends well' 0 "$rc"
+    grep -q '^verb 6$' "$SERVER_CONF"; rc_is 'a confirmed change is never rolled back' 0 "$?"
+    ok_if 'and its record is gone' test ! -e "$E/varlib/settings/pending"
+    # Nothing in the tool confirms by itself: the confirm is called by nothing but the command a person runs.
+    [[ $(grep -v '^[[:space:]]*#' "$REPO"/lib/darban/*.sh "$REPO/bin/darban" | grep -c 'act_settings_confirm') == 1 ]]; rc_is 'only the command confirms' 0 "$?"
+    [[ $(grep -v '^[[:space:]]*#' "$REPO/lib/darban/change.sh" | grep -c 'change_outcome_write "$id" confirmed') == 1 ]]; rc_is 'and confirmed is written in one place' 0 "$?"
+    ! grep -h '^ExecStart' "$REPO"/systemd/*.service | grep -q confirm; rc_is 'no unit confirms' 0 "$?"
+}
+test_g16_a_rollback_that_fails_keeps_the_record_and_is_partial() {
+    local out rc id
+    id=$(g16_plan verb=4)
+    mgr settings apply "$id" >/dev/null
+    out=$(FAIL_RESTART=1 mgr settings rollback "$id" --json); rc=$?
+    rc_is 'a rollback whose restart fails is partial' 3 "$rc"
+    has 'as partial' '"status":"partial"' "$(tr -d ' \n' <<<"$out")"
+    has 'with a partial record' '"kind":"partial"' "$(tr -d ' \n' <<<"$out")"
+    lacks 'never as rolled back' '"kind":"rolled_back"' "$(tr -d ' \n' <<<"$out")"
+    out=$(FAIL_RESTART=1 mgr settings rollback "$id")
+    lacks 'it never says the settings are back' 'Rolled back' "$out"
+    has 'it says they are not' 'NOT all back' "$out"
+    ok_if 'the change still waits' test -s "$E/varlib/settings/pending/record"
+    [[ -z $(g16_outcomes_of "$id") ]]; rc_is 'with no outcome' 0 "$?"
+    out=$(mgr settings rollback "$id"); rc=$?
+    rc_is 'the next try finishes' 0 "$rc"
+    lacks 'and puts the old value back' 'verb 4' "$(cat "$SERVER_CONF")"
+    # An apply whose new files do not work is rolled back at once.
+    id=$(g16_plan verb=3)
+    out=$(DARBAN_TEST_FAIL=change_put_server.conf mgr settings apply "$id"); rc=$?
+    rc_is 'an apply that does not work fails' 1 "$rc"
+    has 'and says nothing was changed' 'Nothing was changed: the previous settings are back' "$out"
+    [[ $(g16_outcomes_of "$id") == rolled_back ]]; rc_is 'it is rolled back' 0 "$?"
+    # A timer that cannot be armed: the change is not made at all.
+    id=$(g16_plan verb=3)
+    : > "$STUB_LOG"
+    out=$(FAIL_SYSTEMD_RUN=1 mgr settings apply "$id" --json); rc=$?
+    rc_is 'without its timer a change is not applied' 1 "$rc"
+    has 'as unavailable' '"reason":"unavailable"' "$(tr -d ' \n' <<<"$out")"
+    lacks 'OpenVPN did not restart' 'systemctl restart openvpn' "$(cat "$STUB_LOG")"
+    ok_if 'and nothing waits' test ! -e "$E/varlib/settings/pending"
+}
+test_g16_a_stale_plan_gets_plan_stale() {
+    local out rc id
+    id=$(g16_plan verb=5)
+    echo '# a line another session wrote' >> "$SERVER_CONF"
+    : > "$STUB_LOG"
+    out=$(mgr settings apply "$id" --json); rc=$?
+    rc_is 'a plan of files that changed is refused' 1 "$rc"
+    has 'as plan_stale' '"reason":"plan_stale"' "$(tr -d ' \n' <<<"$out")"
+    lacks 'and nothing is done' 'systemd-run' "$(cat "$STUB_LOG")"
+    lacks 'nothing is written' 'verb 5' "$(cat "$SERVER_CONF")"
+    # The settings file counts too: DNS on this server decides what a plan writes.
+    id=$(g16_plan verb=5)
+    echo 'UPDATE_CHECK=yes' >> "$E/cfg/config"
+    out=$(mgr settings apply "$id" --json); rc=$?
+    has 'a change of the settings makes it stale too' '"reason":"plan_stale"' "$(tr -d ' \n' <<<"$out")"
+    # The same content written again, with a new time, is not a change.
+    id=$(g16_plan verb=5)
+    cp -p "$SERVER_CONF" "$E/conf.copy"; cp "$E/conf.copy" "$SERVER_CONF"; touch -d '1 minute' "$SERVER_CONF"
+    mgr settings apply "$id" >/dev/null; rc_is 'the same content with a new time is not stale' 0 "$?"
+    mgr settings confirm "$id" >/dev/null
+    # A plan that is not there, or has expired.
+    out=$(mgr settings apply 0123456789abcdef0123456789abcdef --json)
+    has 'no such plan is not_found' '"reason":"not_found"' "$(tr -d ' \n' <<<"$out")"
+    id=$(g16_plan verb=2)
+    sed -i "s/^expires\t.*/expires\t1/" "$E/varlib/settings/plans/$id/plan"
+    out=$(mgr settings apply "$id" --json)
+    has 'an expired plan is not_found' '"reason":"not_found"' "$(tr -d ' \n' <<<"$out")"
+    out=$(mgr settings plan verb=9 --json); rc=$?
+    has 'a value out of range is invalid' '"reason":"invalid"' "$(tr -d ' \n' <<<"$out")"
+    out=$(mgr settings plan colour=red); rc=$?
+    rc_is 'an unknown key is a mistake in the command' 2 "$rc"
+    out=$(FAKE_BUSY_UDP=21000 mgr settings plan port=21000 --json); rc=$?
+    has 'a port another program holds is port_in_use' '"reason":"port_in_use"' "$(tr -d ' \n' <<<"$out")"
+}
+test_g16_a_new_vpn_network_moves_nat_and_comes_back_with_it() {
+    local out id before
+    g16_network
+    before=$(cat "$E/cfg/nat.nft" "$SERVER_CONF" | sha256sum)
+    out=$(mgr settings plan vpn_network=10.77.0.0 --json)
+    has 'the plan has the NAT line' '"fields":{"field":"vpn_network","new":"10.77.0.0/24","old":"10.8.0.0/24","where":"nat"}' "$out"
+    id=$(g16_plan vpn_network=10.77.0.0)
+    mgr settings apply "$id" >/dev/null; rc_is 'it is applied' 0 "$?"
+    grep -q '10.77.0.0/24' "$E/cfg/nat.nft"; rc_is 'NAT follows' 0 "$?"
+    grep -q '^server 10.77.0.0 255.255.255.0' "$SERVER_CONF"; rc_is 'and server.conf' 0 "$?"
+    : > "$STUB_LOG"
+    mgr settings rollback "$id" >/dev/null; rc_is 'it is rolled back' 0 "$?"
+    [[ $before == "$(cat "$E/cfg/nat.nft" "$SERVER_CONF" | sha256sum)" ]]; rc_is 'both files are as before' 0 "$?"
+    grep -q "^nft -f $E/cfg/nat.nft" "$STUB_LOG"; rc_is 'and the old NAT rules are loaded' 0 "$?"
+    # While a change waits, nothing else changes these files.
+    id=$(g16_plan vpn_network=10.77.0.0)
+    mgr settings apply "$id" >/dev/null
+    out=$(menu '7\n6\n5\n2\n2\n0\n0\n0\n')
+    has 'the menu does not change them' 'waits for its confirmation' "$out"
+    out=$(mgr settings plan verb=4 --json)
+    has 'nor a second plan' '"reason":"conflict"' "$(tr -d ' \n' <<<"$out")"
+    out=$(mgr settings confirm "$id")
+    has 'until it is confirmed' 'Confirmed' "$out"
+}
+test_g16_the_menu_shows_the_plan_before_it_asks() {
+    local out
+    g16_network
+    out=$(menu '7\n6\n3\n10.77.0.0\n1\n0\n0\n0\n')
+    has 'the menu shows what changes' 'What changes:' "$out"
+    has 'in server.conf' 'server.conf: server, 10.8.0.0 255.255.255.0 to 10.77.0.0 255.255.255.0' "$out"
+    has 'and in NAT' 'NAT: vpn_network, 10.8.0.0/24 to 10.77.0.0/24' "$out"
+    [[ $(grep -n 'What changes:' <<<"$out" | head -n 1 | cut -d: -f1) -lt $(grep -n 'Move the VPN to' <<<"$out" | head -n 1 | cut -d: -f1) ]]
+    rc_is 'before it asks' 0 "$?"
+    grep -q '^server 10.8.0.0 255.255.255.0' "$SERVER_CONF"; rc_is 'and a No changes nothing' 0 "$?"
+}
+test_n30_03_vpn_network_edges() {
+    local out rc
+    g16_network
+    # A route that appears while the change waits for the lock is seen: the clash is checked under the lock.
+    cat > "$E/bin/ip" <<'STUB'
+#!/usr/bin/env bash
+case " $* " in
+  *" route show "*) printf 'default via 192.0.2.1 dev eth0\n192.0.2.0/24 dev eth0\n'; if [[ -e ${STUB_LOG%/*}/route-added ]]; then echo '10.77.0.0/24 dev tun7'; fi ;;
+esac
+STUB
+    chmod +x "$E/bin/ip"
+    out=$(FLOCK_HOOK="touch $E/route-added" bash -c 'source <(sed "\$d" "$E/manager.sh"); set +eu; load_config; act_set_vpn_network 10.77.0.0 10.8.0.0 3>&1' 2>&1 </dev/null); rc=$?
+    rc_is 'a clash found under the lock is a conflict' 41 "$rc"
+    has 'it names the route' 'overlaps the existing route 10.77.0.0/24' "$out"
+    grep -q '^server 10.8.0.0 255.255.255.0' "$SERVER_CONF"; rc_is 'and nothing changed' 0 "$?"
+    rm -f "$E/route-added"
+    # DNS on this server that cannot follow the network: done in part, never a plain success.
+    echo 'DNS_SERVER=yes' >> "$E/cfg/config"
+    out=$(bash -c 'source <(sed "\$d" "$E/manager.sh"); set +eu; load_config; act_set_vpn_network 10.77.0.0 10.8.0.0 3>&1' 2>&1 </dev/null); rc=$?
+    rc_is 'Unbound that does not move makes it partial' 43 "$rc"
+    has 'the network moved' $'setting\tvpn_network\t10.77.0.0/24' "$out"
+    has 'and a partial record says DNS did not' $'partial\tdns\tvpn_network\tDNS on this server still answers on the old address' "$out"
+}
+
 # RUN_TESTS_EXTRA=<file>: more tests, for Lint's checks of this runner itself.
 # shellcheck source=/dev/null  # The file is named only at run time.
 if [[ -n ${RUN_TESTS_EXTRA:-} ]]; then source "$RUN_TESTS_EXTRA"; fi

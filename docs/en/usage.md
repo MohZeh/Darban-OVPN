@@ -154,6 +154,20 @@ sudo darban job list [--state STATE]
 
 `KIND` is `geo.refresh`, `dns.refresh`, `backup.now`, `cert.get`, `update.run [VERSION]`, `restore.run FILE --ca-fingerprint SHA256 [--accept-unverified]`, `restore.resume` or `restore.rollback`. A job is `queued`, `running`, `done`, `failed` or `interrupted`; a job that was running when the server restarted is `interrupted`, never `done`. The last lines of output never hold a link's address or a token. `--json` gives the document of `start` (kind `result`), `get` (kind `job`) or `list` (kind `jobs`). The exit status of `start` is 0 when the job started, 1 when it did not (the reason `busy` when another job runs), 2 for a mistake in the command.
 
+## A change that stays only when confirmed
+
+Port, routing, the DNS pushed to clients, the VPN network, ciphers, keepalive and log detail change `server.conf` and the NAT file, and restart OpenVPN. OpenVPN can come back and still leave you without access, for example when the provider's firewall blocks a new port. With `darban settings`, such a change stays only when you confirm it: a plan shows what changes, `apply` puts it in place, and without `confirm` within 120 seconds the previous settings come back by themselves, even after a reboot.
+
+```bash
+sudo darban settings plan KEY=VALUE...    # what changes; prints the ID of the plan
+sudo darban settings apply PLAN           # puts it in place; confirm within 120 seconds
+sudo darban settings confirm PLAN         # keeps it
+sudo darban settings pending              # the change that waits, and the seconds left
+sudo darban settings rollback             # gives it up now
+```
+
+`KEY` is `port`, `routing` (`full` or `split`), `client_dns`, `vpn_network`, `data_ciphers`, `keepalive` or `verb`, as in `vpn_network=10.9.0.0`. A plan is good for 10 minutes; `apply` refuses it with the reason `plan_stale` when the settings changed since it was made. A `confirm` that comes too late gets `confirm_expired`, and the previous settings are back. While a change waits, nothing else changes these settings. A rollback that cannot finish says so (exit status 3), keeps the change waiting and tries again every 30 seconds. `--json` gives the document of kind `result`.
+
 ## All commands
 
 ```bash
@@ -166,6 +180,7 @@ sudo darban user ...       # users without the menu (see above)
 sudo darban profile ...    # their profiles without the menu
 sudo darban expiring       # what expires soon
 sudo darban job ...        # long-running jobs (see above)
+sudo darban settings ...   # a change that stays only when confirmed (see above)
 sudo darban connected      # clients connected right now
 sudo darban status         # diagnostics checklist
 sudo darban repair-crl     # publish a fresh blocklist and finish a revocation

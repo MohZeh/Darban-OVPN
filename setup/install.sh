@@ -91,7 +91,7 @@ if [[ -e /usr/local/sbin/darban && -e $LIB/common.sh ]]; then
     cp -a -- "$LIB/." "$backup_dir/lib/"
     # The new darban-core waiting beside the old one is not part of the version replaced.
     rm -f -- "$backup_dir/lib/${CORE_NEW##*/}"
-    for file in /etc/systemd/system/darban-crl.service /etc/systemd/system/darban-crl.timer /etc/systemd/system/darban-links.service /etc/systemd/system/darban-backup.service /etc/systemd/system/darban-geo.service /etc/systemd/system/darban-geo.timer; do
+    for file in /etc/systemd/system/darban-crl.service /etc/systemd/system/darban-crl.timer /etc/systemd/system/darban-links.service /etc/systemd/system/darban-backup.service /etc/systemd/system/darban-geo.service /etc/systemd/system/darban-geo.timer /etc/systemd/system/darban-settings-boot.service; do
         if [[ -e $file ]]; then cp -a -- "$file" "$backup_dir/units/"; fi
     done
     # The units of connection events, when the version replaced had them: going back to it keeps them.
@@ -133,6 +133,8 @@ install -o root -g root -m 644 systemd/darban-backup.service /etc/systemd/system
 # The daily list of blocked destinations; Settings turns its timer on and off.
 install -o root -g root -m 644 systemd/darban-geo.service /etc/systemd/system/darban-geo.service
 install -o root -g root -m 644 systemd/darban-geo.timer /etc/systemd/system/darban-geo.timer
+# At boot, a change of settings that was not confirmed before the reboot is rolled back (docs/design/plan-apply-confirm.md).
+install -o root -g root -m 644 systemd/darban-settings-boot.service /etc/systemd/system/darban-settings-boot.service
 # Connection events. The script OpenVPN runs lives outside $LIB, where OpenVPN's user can run it, so no uninstall
 # or restore of any version leaves server.conf naming a script that is gone.
 install -d -o root -g root -m 755 /usr/local/libexec
@@ -143,6 +145,9 @@ done
 # systemd names the unit of a mount after its path.
 install -o root -g root -m 644 systemd/darban-events.mount '/etc/systemd/system/run-darban\x2devents.mount'
 systemctl daemon-reload
+if ! systemctl enable darban-settings-boot.service >/dev/null 2>&1; then
+    echo 'NOTE: darban-settings-boot.service could not be enabled, so a change of settings still waiting at a reboot is not rolled back at boot. See: systemctl status darban-settings-boot.service' >&2
+fi
 flock -u 9; exec 9>&-
 
 # A restore of the CA that stopped half way is finished before anything below touches OpenVPN or the CRL.

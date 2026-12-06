@@ -68,6 +68,7 @@ blocked_apply() {
     # The list of blocked ranges from the settings in memory, then NAT from it, checked by nft and loaded in one
     # transaction. When anything fails, the rules that ran and both files stay as they were. Needs the lock.
     local nat=$CONFIG_DIR/nat.nft net iface cc lists=() block_new nat_new nat_old block_old had_block=0
+    change_held || return 1
     if [[ ! -f $nat ]]; then
         fail "NAT on this server was not set up by this tool, so it cannot block destinations.${BLOCKED_NOTE- Nothing was changed.}"
         return 1

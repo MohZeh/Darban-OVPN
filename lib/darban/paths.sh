@@ -36,6 +36,15 @@ IDENTITY_FILE=/var/lib/darban/identity.json
 USERS_DIR=/var/lib/darban/users
 # The long-running jobs (G15): a file for each job, which only darban-core job reads and writes (internal/jobs).
 JOBS_DIR=/var/lib/darban/jobs
+# A change of settings that waits for its confirmation (G16): the plans, the pending change with the files it replaced,
+# and the outcomes of the last changes (lib/darban/change.sh, docs/design/plan-apply-confirm.md).
+CHANGE_DIR=/var/lib/darban/settings
+# The keys a plan takes; the seconds a change waits for its confirmation, a plan stays good, and between two tries of a
+# rollback that did not finish.
+CHANGE_KEYS='port routing client_dns vpn_network data_ciphers keepalive verb'
+CHANGE_WAIT=120
+CHANGE_PLAN_LIFE=600
+CHANGE_RETRY=30
 # The lists of Settings > Blocked destinations: the ranges of each country, and of Iranian CDNs, made each day from
 # public GeoIP data. A folder; darban-core geo adds the names of the files.
 GEO_SOURCE=https://raw.githubusercontent.com/Chocolate4U/Iran-v2ray-rules/release/
@@ -240,6 +249,12 @@ LIST_ALL=0
 # darban list --json and darban status --json; the commands of lib/darban/cli.sh read their own --json (CLI_JSON).
 LIST_JSON=0
 CLI_JSON=0
+# What darban settings fills (lib/darban/change.sh): JSON or text, the command, and the reason of a refusal.
+SETTINGS_JSON=0
+SETTINGS_COMMAND=''
+CHANGE_WHY=''
+CHANGE_WORK=''
+CHANGE_RESEND=false
 LIST_HIDDEN=0
 PROFILE_PASSWORD=''
 # The protocol a profile is shared for: auto, udp or tcp. Menu 5 asks only when the server listens on both.

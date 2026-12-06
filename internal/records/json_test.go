@@ -57,3 +57,32 @@ func TestEveryKindHasNamedFields(t *testing.T) {
 		}
 	}
 }
+
+// TestSettingsChangeRecords: the records of darban settings (G16) read as JSON, a count OpenVPN could not give as null,
+// and a value a line did not have before as null too.
+func TestSettingsChangeRecords(t *testing.T) {
+	in := "plan\tb7d9f1a3c5e24b6d8f0a2c4e6b8d0f13\t1796083800\t-\ttrue\n" +
+		"change\tserver.conf\tport\t1194\t443\n" +
+		"change\tserver.conf\tclient_dns\t-\t1.1.1.1 1.0.0.1\n" +
+		"applied\tb7d9f1a3c5e24b6d8f0a2c4e6b8d0f13\t1796083320\n" +
+		"waiting\tb7d9f1a3c5e24b6d8f0a2c4e6b8d0f13\t1796083320\t87\n" +
+		"confirmed\tb7d9f1a3c5e24b6d8f0a2c4e6b8d0f13\n" +
+		"rolled_back\tb7d9f1a3c5e24b6d8f0a2c4e6b8d0f13\n"
+	var out bytes.Buffer
+	if err := JSON(strings.NewReader(in), &out); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`{"kind":"plan","id":"b7d9f1a3c5e24b6d8f0a2c4e6b8d0f13","expires":"1796083800","sessions_cut":null,"resend_profiles":"true"}`,
+		`{"kind":"change","where":"server.conf","field":"port","old":"1194","new":"443"}`,
+		`{"kind":"change","where":"server.conf","field":"client_dns","old":null,"new":"1.1.1.1 1.0.0.1"}`,
+		`{"kind":"applied","plan":"b7d9f1a3c5e24b6d8f0a2c4e6b8d0f13","deadline":"1796083320"}`,
+		`{"kind":"waiting","plan":"b7d9f1a3c5e24b6d8f0a2c4e6b8d0f13","deadline":"1796083320","left":"87"}`,
+		`{"kind":"confirmed","plan":"b7d9f1a3c5e24b6d8f0a2c4e6b8d0f13"}`,
+		`{"kind":"rolled_back","plan":"b7d9f1a3c5e24b6d8f0a2c4e6b8d0f13"}`,
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("no %s in %s", want, out.String())
+		}
+	}
+}
