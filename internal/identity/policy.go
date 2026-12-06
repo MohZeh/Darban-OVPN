@@ -46,10 +46,13 @@ type Actor struct {
 	Service Role
 }
 
-// Request is what each check is given.
+// Request is what each check is given. Rechecked is set only by internal/auth, once the actor gave their password
+// again in this request, with the current code when their TOTP is on: the verbs marked "recheck" need it on the
+// panel.
 type Request struct {
-	Channel Channel
-	Actor   Actor
+	Channel   Channel
+	Actor     Actor
+	Rechecked bool
 }
 
 // Decision is what the check allowed. Access Own means every object the handler reads or lists is limited to the
@@ -73,6 +76,7 @@ var (
 	ErrLastOwner    = errors.New("last_owner")
 	ErrTelegramUsed = errors.New("telegram_in_use")
 	ErrPassword     = errors.New("weak_password")
+	ErrRecheck      = errors.New("recheck_required")
 )
 
 // verb is one row of the table.
@@ -82,8 +86,8 @@ type verb struct {
 	scope Scope
 	roles map[Role]Access
 	// root: root may use it on the Root channel. noBot: never through Telegram, whatever the role or the ceiling.
-	// botOnly: only through Telegram.
-	root, noBot, botOnly bool
+	// botOnly: only through Telegram. recheck: on the panel, only with the password again (Request.Rechecked).
+	root, noBot, botOnly, recheck bool
 }
 
 // v is a row: roles names each role that may use the verb, with ":own" when only on its own objects.
@@ -104,6 +108,8 @@ func v(name, group string, scope Scope, roles string, flags ...string) verb {
 			row.noBot = true
 		case "bot-only":
 			row.botOnly = true
+		case "recheck":
+			row.recheck = true
 		default:
 			panic("identity: unknown flag " + f)
 		}
@@ -162,7 +168,7 @@ var table = []verb{
 	v("backup.now", "G18", ScopeAdmin, staff),
 	v("backup.list", "G18", ScopeAdmin, staff),
 	v("backup.download", "G18", ScopeAdmin, "owner"),
-	v("backup.set_key", "G18", ScopeAdmin, "owner", "no-bot"),
+	v("backup.set_key", "G18", ScopeAdmin, "owner", "no-bot", "recheck"),
 	v("restore.upload", "G18", ScopeAdmin, "owner", "no-bot"),
 	v("restore.preview", "G18", ScopeAdmin, "owner", "no-bot"),
 	v("restore.run", "G18", ScopeAdmin, "owner", "no-bot"),
@@ -177,23 +183,23 @@ var table = []verb{
 	v("whoami", "G19a", ScopeRead, everyone+" sales"),
 	v("persons.list", "G19a", ScopeRead, staff, "root"),
 	v("persons.get", "G19a", ScopeRead, staff, "root"),
-	v("persons.add", "G19a", ScopeAdmin, "owner", "no-bot"),
+	v("persons.add", "G19a", ScopeAdmin, "owner", "no-bot", "recheck"),
 	v("persons.set_role", "G19a", ScopeAdmin, "owner", "no-bot"),
 	v("persons.disable", "G19a", ScopeAdmin, "owner", "no-bot"),
-	v("persons.remove", "G19a", ScopeAdmin, "owner", "no-bot"),
+	v("persons.remove", "G19a", ScopeAdmin, "owner", "no-bot", "recheck"),
 	v("persons.add_owner", "G19a", ScopeAdmin, "", "root", "no-bot"),
 	v("persons.reset_password", "G19a", ScopeAdmin, "", "root", "no-bot"),
 	v("persons.reset_2fa", "G19a", ScopeAdmin, "", "root", "no-bot"),
-	// G19b: panel sign-in and the person's own account.
+	// G19b: panel sign-in and the person's own account (internal/auth).
 	v("auth.setup", "G19b", ScopeRead, everyone, "no-bot"),
 	v("auth.login", "G19b", ScopeRead, everyone, "no-bot"),
 	v("auth.logout", "G19b", ScopeRead, everyone, "no-bot"),
 	v("account.sessions", "G19b", ScopeRead, everyone, "no-bot"),
 	v("account.sessions_end", "G19b", ScopeRead, everyone, "no-bot"),
-	v("account.password", "G19b", ScopeRead, everyone, "no-bot"),
-	v("account.totp_enroll", "G19b", ScopeRead, everyone, "no-bot"),
+	v("account.password", "G19b", ScopeRead, everyone, "no-bot", "recheck"),
+	v("account.totp_enroll", "G19b", ScopeRead, everyone, "no-bot", "recheck"),
 	v("account.totp_confirm", "G19b", ScopeRead, everyone, "no-bot"),
-	v("account.totp_disable", "G19b", ScopeRead, everyone, "no-bot"),
+	v("account.totp_disable", "G19b", ScopeRead, everyone, "no-bot", "recheck"),
 	// G20: users and profiles. Root reaches them over SSH (darban-core users), as the menu does.
 	v("users.list", "G20", ScopeRead, ownReader, "root"),
 	v("users.get", "G20", ScopeRead, ownReader, "root"),
@@ -238,6 +244,9 @@ var built = map[string]bool{
 	"whoami": true, "persons.list": true, "persons.get": true, "persons.add": true, "persons.set_role": true,
 	"persons.disable": true, "persons.remove": true, "persons.add_owner": true, "persons.reset_password": true,
 	"persons.reset_2fa": true,
+	// G19b.
+	"auth.setup": true, "auth.login": true, "auth.logout": true, "account.sessions": true, "account.sessions_end": true,
+	"account.password": true, "account.totp_enroll": true, "account.totp_confirm": true, "account.totp_disable": true,
 	// G20. profiles.download comes with the files it hands out (G7, G8).
 	"users.list": true, "users.get": true, "users.create": true, "users.rename": true, "users.set_volume": true,
 	"users.set_duration": true, "users.set_start": true, "users.set_reset": true, "profiles.rename": true,
@@ -325,9 +334,15 @@ func check(d *directory, req Request, name string) (Decision, error) {
 	if !built[name] {
 		return Decision{}, fmt.Errorf("%w: %s comes with %s", ErrNotBuilt, name, byName[name].group)
 	}
+	if req.Channel == Panel && byName[name].recheck && !req.Rechecked {
+		return Decision{}, fmt.Errorf("%w: %s needs the password again", ErrRecheck, name)
+	}
 	decision.Access, decision.Scope = access, scope
 	return decision, nil
 }
+
+// NeedsRecheck reports whether a verb needs the password again on the panel.
+func NeedsRecheck(name string) bool { return byName[name] != nil && byName[name].recheck }
 
 // allowed are the built verbs the decision's role may use on channel, sorted: what whoami returns.
 func allowed(role Role, channel Channel) []string {

@@ -1,0 +1,107 @@
+# Panel sign-in
+
+The web panel never decides who is signed in. It passes on what the person typed and the address of its own
+connection, and the core decides, so a panel process that was taken over can skip none of the checks. The code is
+`internal/auth`; the persons, their passwords and their TOTP live in the identity directory
+(docs/design/identity-directory.md). The machine interface (G8) will call these verbs; until then root reaches them
+with `darban-core auth`.
+
+## Channels and addresses
+
+Every request names its channel, the network it came over, as the panel knows it from the listener the connection
+reached: `local`, `vpn` or `internet`. Each channel has its own wrong attempts, in a file and under a lock of its
+own, so the internet never touches `local`, not even by holding its lock.
+
+The address is the IP address of the caller's own connection: one address, no port, no zone, an IPv4 address inside
+IPv6 taken as IPv4. Nothing else is taken. No header that a proxy sets is ever read, anywhere in the core
+(`TestNoProxyHeaders` checks the source).
+
+## First sign-in
+
+There is no default account and no default password. A server without persons refuses everything.
+
+1. Root runs `sudo darban persons add-owner --setup-link`, or an owner adds a person from the panel with a link. The
+   one-time code is good for 30 minutes; the directory keeps only its SHA-256.
+2. `auth.setup` takes the code once, under the directory's lock, and sets the password the person chose. The core
+   refuses a short or common password (the rules are in `internal/identity/password.go`), and a refused password
+   does not use the code up. A wrong, used or expired code counts against the address.
+3. A session begins. The person may turn TOTP on next, from that session.
+
+## Sessions
+
+- `auth.login` takes the person's ID, the password, the current TOTP code when TOTP is on, the channel and the address,
+  and returns a session token: 32 random bytes, shown once.
+- A session lasts 30 minutes after its last use and 12 hours in all. A token works only on the channel it was given on.
+  Each use checks again that the person is there and not disabled.
+- `sessions.json` keeps only the SHA-256 of each token, with the session's public ID, the person, the channel, the
+  last address, and when it began and was last used. Root's only, read strictly, written on the ledger layer.
+- A person has at most 20 sessions; the oldest ends when they open one more.
+- `account.sessions` lists the caller's own sessions; `account.sessions_end` ends one of them by its ID, or all but the
+  one asking. Another person's session is `not_found`.
+- Disabling or removing a person, changing their role, and root's reset of their password or TOTP end every session
+  of theirs at once, through the directory's `Sessions` hook. `darban-core persons` ends them too.
+- Changing one's own password and turning TOTP on or off end every other session of the person.
+
+## TOTP
+
+- Optional on every channel. RFC 6238 as authenticator apps take it by default: HMAC-SHA1, six digits, 30-second steps.
+  A code is taken for the step before, the step of now and the step after.
+- The core makes the secret (160 random bits) and keeps it, root's only. `account.totp_enroll` returns it once, with
+  its `otpauth://` link for the QR code, after the password, and the current code when TOTP is already on.
+- TOTP is on only after the first correct code (`account.totp_confirm`). For a new phone the new secret waits beside
+  the old one, which still signs in until a code of the new one is confirmed.
+- Each code is taken once: the directory keeps the last step used, and only a later step signs in.
+- `account.totp_disable` needs the password and the current code. Root's `darban persons reset-2fa` removes TOTP.
+
+## Asking again
+
+Changing the password, turning TOTP on or off or enrolling it again, adding or removing a panel person, and changing
+the backup key need the password again, plus the current code when TOTP is on. Every other verb needs only the
+session.
+
+The table of verbs (`internal/identity/policy.go`) marks these verbs `recheck`, and the core's one check refuses them
+on the panel with `recheck_required` unless the request went through `auth.Recheck` in that same request. G18 calls
+it for the backup key. A wrong password there counts as a wrong sign-in.
+
+## Wrong attempts
+
+Wrong attempts never lock an account.
+
+| Rule | Value |
+| --- | --- |
+| An address is banned after | 5 wrong attempts within 15 minutes, on one channel |
+| The ban lasts | 15 minutes, twice as long at each ban after, up to 24 hours |
+| Bans are forgotten | 24 hours after the last one ends |
+| Each wrong attempt at an (account, channel), from any address, makes the next wait | 1 second, twice as long each time, up to 30 seconds |
+| The wait is forgotten | 1 hour after the last wrong attempt |
+
+- A banned address is refused by the core itself, on sign-in and on every use of a session. G34 will also hold the
+  ban in an nftables set at the panel's port, through the `Firewall` interface; the core does not depend on it.
+- An attempt made before its wait is over is refused without checking the password, and counts against the address.
+- A right password clears the account's wait and the address's count; an address's bans are kept, so a repeat comes
+  back longer.
+- A sign-in as a person who does not exist, is disabled or has no password costs the same time as a wrong password,
+  and gets the same `sign_in_failed`.
+- The attempts live in `attempts-local.json`, `attempts-vpn.json` and `attempts-internet.json`, under a lock each, so
+  they hold between runs of `darban-core`. Each keeps at most 8,192 addresses and 8,192 accounts; what no rule needs
+  any more is dropped.
+- Root sees the bans of a channel with `darban-core auth bans --channel CHANNEL`, and lifts one with
+  `darban-core auth unban`.
+
+## The record of each request
+
+Each verb records an entry: the time, the verb, the channel, the address, the person and the session when known, and
+the result. G8b writes them to the audit log through the service's `Record` hook.
+
+## Backup
+
+`sessions.json` and the attempts files are not backed up. A restored token would bring back a session that was
+ended, and the attempts only matter for minutes or hours. Every use of a session checks the person against the
+directory as it is now, so a session never outlives a restore that removed or disabled its person, and a role
+restored is the role checked.
+
+## Root over SSH
+
+`darban-core auth VERB --dir /var/lib/darban` reads one JSON object on standard input, strictly, and prints one. Every
+secret (password, code, token) is on standard input, never on a command line. The verbs and their fields are in
+`darban-core help`.

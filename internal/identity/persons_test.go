@@ -38,7 +38,11 @@ func newStore(t *testing.T) (*Store, *revoked) {
 
 var root = Request{Channel: Root}
 
-func panel(id string) Request    { return Request{Channel: Panel, Actor: Actor{Person: id}} }
+// panel is a request from the panel that gave the password again, as internal/auth's Recheck makes one: what
+// persons.add and persons.remove need there (TestRecheck).
+func panel(id string) Request {
+	return Request{Channel: Panel, Actor: Actor{Person: id}, Rechecked: true}
+}
 func telegram(id string) Request { return Request{Channel: Telegram, Actor: Actor{Person: id}} }
 
 // staffed is a directory with an owner added by root, and one person of each other role added by that owner.
@@ -258,8 +262,11 @@ func TestWhoami(t *testing.T) {
 		t.Errorf("an owner through Telegram: %v", me.Verbs)
 	}
 	me, _ = s.Whoami(panel(ids[Buyer]))
-	// G20: a buyer reads their own users and acts on their own profiles.
-	if !slices.Equal(me.Verbs, []string{"profiles.rename", "profiles.revoke", "users.get", "users.list", "whoami"}) {
+	// G19b: a buyer signs in and keeps their own account. G20: they read their own users and act on their own
+	// profiles.
+	if !slices.Equal(me.Verbs, []string{"account.password", "account.sessions", "account.sessions_end",
+		"account.totp_confirm", "account.totp_disable", "account.totp_enroll", "auth.login", "auth.logout", "auth.setup",
+		"profiles.rename", "profiles.revoke", "users.get", "users.list", "whoami"}) {
 		t.Errorf("a buyer: %v", me.Verbs)
 	}
 	me, err = s.Whoami(Request{Channel: Telegram, Actor: Actor{Service: Sales}})
@@ -390,5 +397,30 @@ func TestCheckPassword(t *testing.T) {
 		if err := CheckPassword(good); err != nil {
 			t.Errorf("%q: %v", good, err)
 		}
+	}
+}
+
+// TestRecheck: on the panel, adding or removing a person needs the password again; the other verbs need only the
+// session, and the rule is checked after the role, so a refusal by role stays one.
+func TestRecheck(t *testing.T) {
+	s, _, ids := staffed(t)
+	session := func(id string) Request { return Request{Channel: Panel, Actor: Actor{Person: id}} }
+	if _, _, err := s.Add(session(ids[Owner]), NewPerson{Name: "x", Role: Viewer}); !errors.Is(err, ErrRecheck) {
+		t.Errorf("add without the password again: %v", err)
+	}
+	if err := s.Remove(session(ids[Owner]), ids[Viewer]); !errors.Is(err, ErrRecheck) {
+		t.Errorf("remove without the password again: %v", err)
+	}
+	if _, _, err := s.Add(session(ids[Operator]), NewPerson{Name: "x", Role: Viewer}); !errors.Is(err, ErrForbidden) {
+		t.Errorf("an operator adds: %v", err)
+	}
+	if _, err := s.Disable(session(ids[Owner]), ids[Viewer]); err != nil {
+		t.Errorf("disable needs only the session: %v", err)
+	}
+	if !NeedsRecheck("persons.add") || NeedsRecheck("persons.disable") || NeedsRecheck("nothing") {
+		t.Error("NeedsRecheck does not follow the table")
+	}
+	if err := s.Remove(panel(ids[Owner]), ids[Viewer]); err != nil {
+		t.Errorf("remove after the password again: %v", err)
 	}
 }

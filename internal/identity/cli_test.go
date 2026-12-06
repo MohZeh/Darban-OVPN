@@ -20,7 +20,7 @@ func TestCommandLine(t *testing.T) {
 	}
 	call := func(stdin string, args ...string) (int, string, string) {
 		var out, errOut bytes.Buffer
-		rc := Run(args, strings.NewReader(stdin), &out, &errOut, serverID)
+		rc := Run(args, strings.NewReader(stdin), &out, &errOut, serverID, nil)
 		return rc, out.String(), errOut.String()
 	}
 	rc, out, _ := call("violet staple 4 river\n", "add-owner", "--file", file, "--server-id", idFile, "--name", "Ali", "--password-stdin")

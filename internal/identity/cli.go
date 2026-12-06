@@ -31,9 +31,11 @@ by the rules (no such person, a weak password, ...) is "REFUSED: REASON" with ex
 
 var errUsage = errors.New("usage")
 
-// Run is darban-core persons. serverID reads, or makes once, this server's ID in a file (backup.ServerID).
-func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, serverID func(string) (string, error)) int {
-	err := run(args, stdin, stdout, serverID)
+// Run is darban-core persons. serverID reads, or makes once, this server's ID in a file (backup.ServerID); sessions
+// gives the panel sessions kept beside a directory's file (auth.SessionsFor), which a change of a person ends.
+func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, serverID func(string) (string, error),
+	sessions func(file string) Sessions) int {
+	err := run(args, stdin, stdout, serverID, sessions)
 	switch {
 	case err == nil:
 		return 0
@@ -53,7 +55,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, serverID func
 
 func refusal(err error) bool {
 	for _, e := range []error{ErrForbidden, ErrNotFound, ErrInvalid, ErrPassword, ErrLastOwner, ErrSelfRole,
-		ErrTelegramUsed, ErrNotTelegram, ErrNotBuilt, ErrUnknownVerb} {
+		ErrTelegramUsed, ErrNotTelegram, ErrNotBuilt, ErrUnknownVerb, ErrRecheck} {
 		if errors.Is(err, e) {
 			return true
 		}
@@ -61,7 +63,8 @@ func refusal(err error) bool {
 	return false
 }
 
-func run(args []string, stdin io.Reader, stdout io.Writer, serverID func(string) (string, error)) error {
+func run(args []string, stdin io.Reader, stdout io.Writer, serverID func(string) (string, error),
+	sessions func(string) Sessions) error {
 	if len(args) == 0 {
 		return errUsage
 	}
@@ -90,6 +93,9 @@ func run(args []string, stdin io.Reader, stdout io.Writer, serverID func(string)
 		return true
 	}
 	store := &Store{Path: *file, Origin: func() (string, error) { return serverID(*idFile) }}
+	if sessions != nil {
+		store.Sessions = sessions(*file)
+	}
 	root := Request{Channel: Root}
 	w := records.NewWriter(stdout)
 	switch args[0] {

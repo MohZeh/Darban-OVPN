@@ -159,7 +159,7 @@ func (s *Store) setup(p *Person) (*SetupCode, error) {
 	return &SetupCode{Code: code, Expires: p.Setup.Expires}, nil
 }
 
-// SetupHash is how a first sign-in code is kept. G19b compares a code with it, and then removes it.
+// SetupHash is how a first sign-in code is kept. internal/auth compares a code with it, and then removes it.
 func SetupHash(code string) string {
 	sum := sha256.Sum256([]byte(code))
 	return hex.EncodeToString(sum[:])

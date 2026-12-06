@@ -14,6 +14,7 @@
 //	darban-core cert info|crl [options]
 //	darban-core persons list|add-owner|reset-password|reset-2fa [options]
 //	darban-core users migrate|list|get|create|rename|set-*|profile-*|plan-* [options]
+//	darban-core auth login|setup|session|logout|sessions|...|bans|unban --dir DIR [options] < JSON
 package main
 
 import (
@@ -27,6 +28,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MohZeh/Darban-OVPN/internal/auth"
 	"github.com/MohZeh/Darban-OVPN/internal/backup"
 	"github.com/MohZeh/Darban-OVPN/internal/buildinfo"
 	"github.com/MohZeh/Darban-OVPN/internal/cafile"
@@ -53,6 +55,7 @@ const usage = `Usage:
   darban-core cert COMMAND [options]
   darban-core persons COMMAND [options]
   darban-core users COMMAND [options]
+  darban-core auth VERB --dir DIR [options] < JSON
 
 Views of the CA database (index.txt), its certificates and the CRL, as records for the manager:
   list     the rows of "darban list", and why a valid certificate cannot be revoked here
@@ -80,7 +83,7 @@ Options:
 
 json turns the records of an action (lib/darban/core.sh, record) on standard input into a JSON array, one object a
 record. A record of a kind it does not know, or with the wrong number of fields, fails it, and nothing is written.
-` + geo.Usage + linkd.Usage + backup.Usage + ledger.Usage + cafile.Usage + certcheck.Usage + identity.Usage + users.Usage
+` + geo.Usage + linkd.Usage + backup.Usage + ledger.Usage + cafile.Usage + certcheck.Usage + identity.Usage + users.Usage + auth.Usage
 
 // stdin is where --online -, json, ledger events, a certificate for cert info and a password for persons read.
 var stdin io.Reader = os.Stdin
@@ -127,7 +130,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "cert":
 		return certcheck.Run(args[1:], stdin, stdout, stderr)
 	case "persons":
-		return identity.Run(args[1:], stdin, stdout, stderr, backup.ServerID)
+		return identity.Run(args[1:], stdin, stdout, stderr, backup.ServerID, auth.SessionsFor)
+	case "auth":
+		return auth.Run(args[1:], stdin, stdout, stderr)
 	case "users":
 		return users.Run(args[1:], stdout, stderr)
 	case "help", "-h", "--help":

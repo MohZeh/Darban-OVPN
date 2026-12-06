@@ -1,0 +1,360 @@
+// Package auth is the web panel's sign-in, held by the core (G19b): the panel only passes on what the person typed
+// and the address of its own connection, and the core decides. A panel process that was taken over can skip none of
+// it.
+//
+// It keeps two kinds of store beside the identity directory (internal/identity), each root's only, read strictly
+// (H2) and written on the ledger layer (H6): the sessions (sessions.json: only a SHA-256 of each token) and, for each
+// channel, the wrong attempts (attempts-CHANNEL.json). Wrong attempts never lock an account: they ban an address for
+// a while and slow an (account, channel) down, and the internet never touches the local channel.
+//
+// docs/design/panel-sign-in.md has the rules.
+package auth
+
+import (
+	"errors"
+	"fmt"
+	"net/netip"
+	"path/filepath"
+	"time"
+
+	"github.com/MohZeh/Darban-OVPN/internal/identity"
+)
+
+// Channel is the network a sign-in came over, as the panel knows from the listener the connection reached. It is not
+// identity.Channel: every request of this package is on the identity channel Panel.
+type Channel string
+
+const (
+	Local    Channel = "local"
+	VPN      Channel = "vpn"
+	Internet Channel = "internet"
+)
+
+// Channels are the channels, each with its own attempts.
+var Channels = []Channel{Local, VPN, Internet}
+
+func validChannel(ch Channel) bool { return ch == Local || ch == VPN || ch == Internet }
+
+// How long a session lasts: IdleLife after its last use, TotalLife in all.
+const (
+	IdleLife  = 30 * time.Minute
+	TotalLife = 12 * time.Hour
+)
+
+// The refusals of this package. A wrong person, password, code, a disabled person and a person without a password
+// are all ErrSignIn, so a refusal never tells which.
+var (
+	ErrSignIn       = errors.New("sign_in_failed")
+	ErrTOTPRequired = errors.New("totp_required")
+	ErrSetup        = errors.New("setup_failed")
+	ErrSession      = errors.New("no_session")
+	ErrBanned       = errors.New("address_banned")
+	ErrSlowDown     = errors.New("slow_down")
+)
+
+// Refusal is ErrBanned or ErrSlowDown, with the time, in seconds since the epoch, before which asking again is
+// refused the same way.
+type Refusal struct {
+	Err   error
+	Until int64
+}
+
+func (r *Refusal) Error() string { return fmt.Sprintf("%v until %d", r.Err, r.Until) }
+func (r *Refusal) Unwrap() error { return r.Err }
+
+// Firewall is where a ban is also held at the panel's port: G34 fills it with an nftables set. The core refuses a
+// banned address itself, whatever the firewall does.
+type Firewall interface {
+	Ban(ch Channel, address netip.Addr, until time.Time) error
+	Unban(ch Channel, address netip.Addr) error
+}
+
+// Entry is what each request records: who asked, how, and the result. G8b writes it to the audit log.
+type Entry struct {
+	Time    int64   `json:"time"`
+	Verb    string  `json:"verb"`
+	Channel Channel `json:"channel"`
+	Address string  `json:"address"`
+	Person  string  `json:"person,omitempty"`
+	Session string  `json:"session,omitempty"`
+	Result  string  `json:"result"`
+}
+
+// Service is the sign-in of one server. Dir holds sessions.json and the attempts of each channel; Identity is the
+// directory whose persons sign in, and its Sessions must be this service's (New does both).
+type Service struct {
+	Dir      string
+	Identity *identity.Store
+	Firewall Firewall
+	Record   func(Entry)
+	Now      func() time.Time
+}
+
+// SessionsFile is the name of the sessions' store in Dir.
+const SessionsFile = "sessions.json"
+
+// New is the service of the identity directory at identityFile, with its stores in the same folder.
+func New(identityFile string) *Service {
+	s := &Service{Dir: filepath.Dir(identityFile)}
+	s.Identity = &identity.Store{Path: identityFile, Sessions: s.sessions(), Now: s.now}
+	return s
+}
+
+// SessionsFor are the sessions kept beside the identity directory at identityFile: what darban-core persons ends
+// when it changes a person.
+func SessionsFor(identityFile string) identity.Sessions {
+	return &Sessions{Path: filepath.Join(filepath.Dir(identityFile), SessionsFile)}
+}
+
+func (s *Service) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
+
+func (s *Service) sessions() *Sessions {
+	return &Sessions{Path: filepath.Join(s.Dir, SessionsFile), Now: s.now}
+}
+
+func (s *Service) attempts(ch Channel) *attempts {
+	return &attempts{path: filepath.Join(s.Dir, "attempts-"+string(ch)+".json"), now: s.now, firewall: s.Firewall,
+		channel: ch}
+}
+
+func (s *Service) note(verb string, ch Channel, address, person, session string, err error) {
+	if s.Record == nil {
+		return
+	}
+	result := "ok"
+	if err != nil {
+		result = err.Error()
+	}
+	s.Record(Entry{Time: s.now().Unix(), Verb: verb, Channel: ch, Address: address, Person: person, Session: session,
+		Result: result})
+}
+
+// ParseAddress is the address of the caller's own connection, as the panel passes it: one IP address, without a
+// port or a zone, an IPv4 address inside IPv6 taken as IPv4. Nothing else is taken: never a list, never the value of
+// a header a proxy sets, which nothing in the core reads (H8; TestNoProxyHeaders).
+func ParseAddress(text string) (netip.Addr, error) {
+	addr, err := netip.ParseAddr(text)
+	if err != nil || addr.Zone() != "" || !addr.IsValid() {
+		return netip.Addr{}, fmt.Errorf("%w: %q is not the IP address of a connection", identity.ErrInvalid, text)
+	}
+	return addr.Unmap(), nil
+}
+
+func where(ch Channel, address string) (netip.Addr, error) {
+	if !validChannel(ch) {
+		return netip.Addr{}, fmt.Errorf("%w: no channel %q", identity.ErrInvalid, ch)
+	}
+	return ParseAddress(address)
+}
+
+// panel is the identity request of a person signed in on the panel.
+func panel(person string) identity.Request {
+	return identity.Request{Channel: identity.Panel, Actor: identity.Actor{Person: person}}
+}
+
+// Login is what auth.login is given. Code is the current TOTP code, needed only when the person's TOTP is on.
+type Login struct {
+	Person   string  `json:"person"`
+	Password string  `json:"password"`
+	Code     string  `json:"code,omitempty"`
+	Channel  Channel `json:"channel"`
+	Address  string  `json:"address"`
+}
+
+// Granted is a new session. Token is shown here once; only its hash is kept. Expires is the end of TotalLife.
+type Granted struct {
+	Session string `json:"session"`
+	Token   string `json:"token"`
+	Person  string `json:"person"`
+	Expires int64  `json:"expires"`
+}
+
+// Login is the verb auth.login.
+func (s *Service) Login(in Login) (out Granted, err error) {
+	defer func() { s.note("auth.login", in.Channel, in.Address, in.Person, out.Session, err) }()
+	addr, err := where(in.Channel, in.Address)
+	if err != nil {
+		return out, err
+	}
+	if err := s.verify(in.Channel, addr, in.Person, in.Password, in.Code); err != nil {
+		return out, err
+	}
+	return s.sessions().open(in.Person, in.Channel, addr)
+}
+
+// verify checks a person's password, and their code when their TOTP is on, under the attempts of ch: the one place a
+// password is tried, so each try is counted. A wrong one slows the account down on ch and counts against the address;
+// a right one clears both.
+func (s *Service) verify(ch Channel, addr netip.Addr, person, password, code string) error {
+	return s.attempts(ch).guard(addr, person, func() error {
+		p, err := s.Identity.Secrets(person)
+		if errors.Is(err, identity.ErrNotFound) || err == nil && (p.Password == nil || p.Disabled) {
+			identity.NoMatch(password)
+			return ErrSignIn
+		}
+		if err != nil {
+			return err
+		}
+		if !p.Password.Matches(password) {
+			return ErrSignIn
+		}
+		err = s.Identity.Account(panel(person), "auth.login", func(now *identity.Person) (bool, error) {
+			// The password changed while it was checked: this try is for the old one.
+			if now.Password == nil || *now.Password != *p.Password {
+				return false, ErrSignIn
+			}
+			if now.TOTP == nil || !now.TOTP.Active {
+				return false, nil
+			}
+			if code == "" {
+				return false, ErrTOTPRequired
+			}
+			step, ok := checkCode(now.TOTP.Secret, code, s.now(), now.TOTP.LastStep)
+			if !ok {
+				return false, ErrSignIn
+			}
+			now.TOTP.LastStep = step
+			return true, nil
+		})
+		if errors.Is(err, identity.ErrForbidden) {
+			return ErrSignIn
+		}
+		return err
+	})
+}
+
+// Setup is what auth.setup is given: the first sign-in code of the one-time link, and the password the person
+// chooses.
+type Setup struct {
+	Code     string  `json:"code"`
+	Password string  `json:"password"`
+	Channel  Channel `json:"channel"`
+	Address  string  `json:"address"`
+}
+
+// Setup is the verb auth.setup: the code is taken once, the person's password set, and a session begins. The person
+// may turn TOTP on next, from that session. A wrong or used code counts against the address.
+func (s *Service) Setup(in Setup) (out Granted, err error) {
+	defer func() { s.note("auth.setup", in.Channel, in.Address, out.Person, out.Session, err) }()
+	addr, err := where(in.Channel, in.Address)
+	if err != nil {
+		return out, err
+	}
+	hash, err := identity.HashPassword(in.Password)
+	if err != nil {
+		return out, err
+	}
+	var person string
+	err = s.attempts(in.Channel).guard(addr, "", func() error {
+		id, err := s.Identity.BySetup(in.Code)
+		if errors.Is(err, identity.ErrNotFound) {
+			return ErrSetup
+		}
+		if err != nil {
+			return err
+		}
+		err = s.Identity.Account(panel(id), "auth.setup", func(p *identity.Person) (bool, error) {
+			if p.Setup == nil || p.Setup.Hash != identity.SetupHash(in.Code) || p.Setup.Expires <= s.now().Unix() {
+				return false, ErrSetup
+			}
+			p.Password, p.Setup = hash, nil
+			return true, nil
+		})
+		if errors.Is(err, identity.ErrForbidden) {
+			return ErrSetup
+		}
+		person = id
+		return err
+	})
+	if err != nil {
+		return out, err
+	}
+	return s.sessions().open(person, in.Channel, addr)
+}
+
+// Use is a request made with a session: its token, and where it came from.
+type Use struct {
+	Token   string  `json:"token"`
+	Channel Channel `json:"channel"`
+	Address string  `json:"address"`
+}
+
+// Current is the session a request was made with: the identity request to check every verb with, and who it is.
+type Current struct {
+	Session string           `json:"session"`
+	Person  string           `json:"person"`
+	Request identity.Request `json:"-"`
+}
+
+// Session is the session of a request, after these checks: the address is not banned on the channel, the token is
+// of a session of that channel that has expired neither way, and its person is still there and not disabled. The
+// session's last use becomes now. Each verb's own check then runs on Current.Request (G8 calls this first).
+func (s *Service) Session(in Use) (Current, error) {
+	addr, err := where(in.Channel, in.Address)
+	if err != nil {
+		return Current{}, err
+	}
+	if until, err := s.attempts(in.Channel).banned(addr); err != nil {
+		return Current{}, err
+	} else if until > 0 {
+		return Current{}, &Refusal{Err: ErrBanned, Until: until}
+	}
+	return s.sessions().use(in.Token, in.Channel, addr, func(person string) (bool, error) {
+		v, err := s.Identity.Lookup(person)
+		if errors.Is(err, identity.ErrNotFound) {
+			return false, nil
+		}
+		return err == nil && !v.Disabled, err
+	})
+}
+
+// Logout is the verb auth.logout: the session ends.
+func (s *Service) Logout(in Use) (err error) {
+	var cur Current
+	defer func() { s.note("auth.logout", in.Channel, in.Address, cur.Person, cur.Session, err) }()
+	if cur, err = s.checked(in, "auth.logout"); err != nil {
+		return err
+	}
+	return s.sessions().end(cur.Person, func(x *session) bool { return x.ID == cur.Session })
+}
+
+// checked is the session of a request, and the check of verb for it.
+func (s *Service) checked(in Use, verb string) (Current, error) {
+	cur, err := s.Session(in)
+	if err != nil {
+		return Current{}, err
+	}
+	if _, err := s.Identity.Check(cur.Request, verb); err != nil {
+		return Current{}, err
+	}
+	return cur, nil
+}
+
+// Recheck is a request that gives the password again, with the current code when TOTP is on.
+type Recheck struct {
+	Use
+	Password string `json:"password"`
+	Code     string `json:"code,omitempty"`
+}
+
+// Recheck checks the password again, with the current code when the person's TOTP is on, for a verb that needs it
+// (identity.NeedsRecheck): changing the password, turning TOTP on or off or enrolling it again, adding or removing a
+// person, changing the backup key (G18). A wrong try counts as a wrong sign-in. The request it returns is the one
+// to check that verb with, and passes its recheck.
+func (s *Service) Recheck(in Recheck) (Current, error) {
+	cur, err := s.Session(in.Use)
+	if err != nil {
+		return Current{}, err
+	}
+	addr, _ := ParseAddress(in.Address)
+	if err := s.verify(in.Channel, addr, cur.Person, in.Password, in.Code); err != nil {
+		return Current{}, err
+	}
+	cur.Request.Rechecked = true
+	return cur, nil
+}

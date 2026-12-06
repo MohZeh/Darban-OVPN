@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"testing"
 	"unicode"
 	"unicode/utf8"
 )
@@ -38,6 +39,14 @@ func (p *Password) valid() error {
 	return nil
 }
 
+// HashWorkForTests sets the work of new hashes, for the tests of other packages that hash many passwords. Outside a
+// test binary it does nothing.
+func HashWorkForTests(n int) {
+	if testing.Testing() {
+		hashIterations = n
+	}
+}
+
 // HashPassword checks password against the rules, then hashes it.
 func HashPassword(password string) (*Password, error) {
 	if err := CheckPassword(password); err != nil {
@@ -56,7 +65,7 @@ func HashPassword(password string) (*Password, error) {
 }
 
 // Matches reports whether password is the one p was made from, in a time that does not depend on where they differ.
-// G19b signs in with it.
+// internal/auth signs in with it.
 func (p *Password) Matches(password string) bool {
 	if p == nil || p.valid() != nil {
 		return false
@@ -65,6 +74,13 @@ func (p *Password) Matches(password string) bool {
 	want, _ := base64.RawStdEncoding.DecodeString(p.Hash)
 	got, err := pbkdf2.Key(sha256.New, password, salt, p.Iterations, len(want))
 	return err == nil && subtle.ConstantTimeCompare(got, want) == 1
+}
+
+// NoMatch takes as long as Matches does with a hash of today's work, and is false: a sign-in as nobody, or as a
+// person without a password, costs the same as one with a wrong password.
+func NoMatch(password string) bool {
+	pbkdf2.Key(sha256.New, password, []byte("darban: no person"), hashIterations, 32)
+	return false
 }
 
 // common are words that, with digits or signs around them, make most of the passwords found in leaks.
