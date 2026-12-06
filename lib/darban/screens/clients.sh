@@ -149,6 +149,8 @@ scr_revoke_client() {
     confirm_choice "Revoke $label permanently?" 'No, keep this client' "Revoke $label" danger "$label" || { cancelled; return 0; }
     capture_records data act_client_revoke "$name" "$client_serial" "$db_serial" || rc=$?
     if (( rc != 0 && rc != ACT_PARTIAL )); then return "$rc"; fi
+    # Revoked in the CA, without a CRL: the action has said so, urgently, and how to finish it.
+    if [[ $'\n'$data == *$'\n'partial$'\t'crl$'\t'* ]]; then return 1; fi
     if [[ $'\n'$data$'\n' == *$'\n'open_session$'\t'* ]]; then restart_for_revoked "$name"; fi
     say
     if (( rc == ACT_PARTIAL )); then
@@ -173,7 +175,7 @@ scr_share_profile() {
     profile_preconditions || return 1
     pick_client 'Share which client?' can_reexport export_block_reason || return 0
     scr_share_protocol || return 0
-    act_profile_write "$PICKED" 'profile rebuilt' "$PICKED_PROTOCOL"
+    act_profile_write "$PICKED" 'profile rebuilt' "$PICKED_PROTOCOL" || return 1
     clear_screen
     share_client "$PICKED" "$PICKED_PROTOCOL"
     if (( SHARED )) && wait_for_connection "$PICKED"; then no_pause; fi

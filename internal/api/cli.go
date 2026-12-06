@@ -21,13 +21,15 @@ import (
 
 // Usage is the help of darban-core api.
 const Usage = `Usage:
-  darban-core api [--dir DIR] [--identity FILE] [--jobs DIR]
+  darban-core api [--dir DIR] [--identity FILE] [--jobs DIR] [the server's options]
       One request of the machine interface on stdin, one response on stdout, as root: the channel root.
   darban-core api --bot
       The bot's: the only command its SSH key runs, as the account darban-bot through sudo. It takes no other
       argument, refuses a command the SSH client asked for, and reads the request on stdin only.
-  darban-core api --socket [--dir DIR] [--identity FILE] [--jobs DIR]
+  darban-core api --socket [--dir DIR] [--identity FILE] [--jobs DIR] [the server's options]
       One connection of darban-api.socket, the web panel's: the peer must be root or of the group darban-api.
+  The server's options, each with its default: --users /var/lib/darban/users, --events /var/lib/darban/events,
+      --links /run/darban-links, --server-conf /etc/openvpn/server/server.conf, --darban /usr/local/sbin/darban.
   darban-core api access [--dir DIR]
   darban-core api access --channel panel|telegram --open yes|no --scopes read,manage,... [--dir DIR]
       Show, or set, which channel is open and its ceiling: root's, from the SSH menu.
@@ -99,11 +101,21 @@ func inGroup(uid int, name string) bool {
 type paths struct {
 	dir, identity, jobs string
 	now                 func() time.Time
+	// The server of the verbs of G8c; "" is the default of each.
+	users, events, links, serverConf, darban string
+}
+
+func or(v, def string) string {
+	if v == "" {
+		return def
+	}
+	return v
 }
 
 // Main is darban-core api.
 func Main(args []string, stdin *os.File, stdout, stderr io.Writer) int {
-	return run(systemProcess(stdin), paths{DefaultDir, DefaultIdentity, DefaultJobs, nil}, args, stdin, stdout, stderr)
+	return run(systemProcess(stdin), paths{dir: DefaultDir, identity: DefaultIdentity, jobs: DefaultJobs}, args, stdin, stdout,
+		stderr)
 }
 
 func run(proc process, at paths, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -124,6 +136,8 @@ func run(proc process, at paths, args []string, stdin io.Reader, stdout, stderr 
 		return v1.ExitFailed
 	}
 	s := New(at.dir, at.identity, at.jobs)
+	s.Host = LocalHost(or(at.users, DefaultUsers), or(at.events, DefaultEvents), or(at.links, DefaultLinks),
+		or(at.serverConf, DefaultServerConf), or(at.darban, DefaultDarban), s.Identity)
 	if at.now != nil {
 		s.Now, s.Auth.Now = at.now, at.now
 		s.Jobs.Now = func() int64 { return at.now().Unix() }
@@ -183,6 +197,11 @@ func wayIn(proc process, at *paths, args []string) (Way, error) {
 	flags.StringVar(&at.dir, "dir", at.dir, "")
 	flags.StringVar(&at.identity, "identity", at.identity, "")
 	flags.StringVar(&at.jobs, "jobs", at.jobs, "")
+	flags.StringVar(&at.users, "users", at.users, "")
+	flags.StringVar(&at.events, "events", at.events, "")
+	flags.StringVar(&at.links, "links", at.links, "")
+	flags.StringVar(&at.serverConf, "server-conf", at.serverConf, "")
+	flags.StringVar(&at.darban, "darban", at.darban, "")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return "", err

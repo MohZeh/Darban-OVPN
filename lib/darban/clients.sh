@@ -473,6 +473,19 @@ users_migrate() {
     users_core migrate --pki "$DARBAN_PKI" --ledger "$LEDGER_DIR" --server-serial "$SERVER_SERIAL" >/dev/null 2>&1
 }
 users_ready() { [[ -e $USERS_DIR/profiles.index ]] || users_migrate; }
+profile_servable() {
+    # profile_servable <name>: the profile may be handed out now (H4), by a link or as a file kept on the server: its user
+    # is active and their time is not up, and the profile is active. Says why not. A store that cannot be read refuses
+    # too. A certificate no user holds yet is the CA's to decide.
+    local out
+    [[ -e $USERS_DIR/profiles.index || -d $USERS_DIR ]] || return 0
+    out=$(users_core servable --profile "$1" 2>&1) && return 0
+    case $out in
+        'REFUSED: not_servable: '*|'REFUSED: user_expired: '*) warn "$(safe_text "$(client_label "$1")") is not handed out: $(safe_text "${out#*: *: }")." ;;
+        *) warn "Could not read the state of the user of $(safe_text "$(client_label "$1")"), so it is not handed out: $(safe_text "$out")" ;;
+    esac
+    return 1
+}
 users_add_client() {
     # users_add_client <ID> <name> [<option of users create>...]: the new client, whose certificate is issued, a user with
     # that one profile, with the plan or the limits the options give. Sets USER_MADE to the user's ID. Without a store
@@ -664,7 +677,9 @@ act_client_revoke() {
     # revoke_preconditions. Records: revoked <name> <serial>, and open_session <name> when only a restart of OpenVPN
     # would end its session now, and partial links <name> <detail> when it is revoked but its links are not all gone.
     # ACT_CONFLICT: the client changed since the serials were read, and nothing was revoked; 1: it was not revoked;
-    # ACT_PARTIAL: it is revoked, but some of its links are still open, and the repair of Maintenance removes them.
+    # ACT_PARTIAL: it is revoked, but some of its links are still open, and the repair of Maintenance removes them; or
+    # the CA revoked it and the CRL that lists it was not published, with the record partial crl <name> (B4-05): the
+    # same repair finishes it. A program never reads that as "not revoked".
     local name=$1 client_serial=${2:-} db_serial=${3:-} path rc=0 links_left=0 issuer mine
     ca_lock || return 1
     if [[ -z $client_serial ]]; then
@@ -691,6 +706,10 @@ act_client_revoke() {
     remove_links_for "$name" || links_left=1
     if (( rc != 0 )); then
         if (( links_left )); then warn 'Its open links could not be removed either; the same repair removes them.'; fi
+        if (( rc == ACT_PARTIAL )); then
+            record partial crl "$name" 'it is revoked in the CA, but the CRL was not published, so OpenVPN can still accept it: sudo darban repair-crl'
+            return "$ACT_PARTIAL"
+        fi
         return 1
     fi
     record revoked "$name" "$(darban_norm_serial "$client_serial")"
@@ -715,9 +734,10 @@ act_profile_write() {
     # act_profile_write <name> [what the audit log says] [auto|udp|tcp] [copy]: builds the profile of a valid client
     # again, under the CA lock, as a new share, with all the endpoints of the server or those of one protocol. With
     # copy, the copy for the SSH user is made under the same lock, and the record names the file to download. Record:
-    # profile <name> <path>. 1: it was not written.
+    # profile <name> <path>. 1: it was not written; ACT_INVALID: its user may not have it now (H4).
     local file=$OUT_DIR/$1.ovpn
     ca_lock || return 1
+    profile_servable "$1" || return "$ACT_INVALID"
     write_profile "$1" yes "${3:-auto}" || return 1
     if [[ ${4:-} == copy ]]; then
         prepare_download_copy "$file"

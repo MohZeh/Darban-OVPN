@@ -15,6 +15,16 @@ why, and that the panel agreed. Additions are written here too. After `v1.1.0` t
   not fit the way it came in (a session sent by the bot, an actor sent by the panel, a password again with a verb
   that does not need it, a command of the SSH client). `Response.Until` is also set by `request_pending`. No code,
   name or type changed. These are additions; the panel's agreement is asked in the pull request.
+- G8c (#148), the verbs: one code is added, `not_servable` (DRB-USER-206), for a profile no route hands out because
+  its user is suspended or the profile is not active (H4); `user_expired` (DRB-USER-201) is raised now, by
+  `internal/users.ErrEnded`, for a user whose days have ended. `engine_busy`, `engine_unreachable` and
+  `engine_timeout` are raised now by the verbs that ask OpenVPN, and `profile_in_use` and `no_store` by the verbs of
+  the users store. The ID of a share in `shares.list` and `shares.end` is the link's 64-hex key; a share made before
+  G8c has no transport of its own and shows the server's. `events.since` gives `next`, the last sequence number it
+  examined, so the next call starts after it even when no event of that page was the caller's. Every session, event
+  and usage record carries `node` (`local`) and `engine` (`openvpn`). A revoke whose CRL was not published is
+  `partial`, never `failed` (B4-05). No code, name or type changed. These are additions; the panel's agreement is
+  asked in the pull request.
 
 ## 2026-12-07
 

@@ -372,6 +372,7 @@ change_rollback_locked() {
     change_outcome_write "$plan" rolled_back || { urgent "The previous settings are back, but $CHANGE_DIR/outcomes could not be written."; record partial settings "$plan" 'the outcome could not be written' || true; return "$ACT_PARTIAL"; }
     change_forget "$plan"
     audit "settings change $plan was not confirmed and was rolled back"
+    eventlog_add settings_rolled_back '' "$plan"
     if [[ $boot == boot ]]; then
         ok "Rolled back: the settings are as they were before the change $plan; OpenVPN starts with them."
     else

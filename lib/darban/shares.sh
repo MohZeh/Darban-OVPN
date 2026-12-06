@@ -30,7 +30,7 @@ share_client() {
         act_profile_write "$name" '' "$only"
     fi
     say
-    share_by_link "$name" || return 1
+    share_by_link "$name" "$only" || return 1
 }
 share_text() {
     # share_text <link> <password> <note>: what goes to the person, each label and value on its own line.
@@ -645,7 +645,8 @@ prepare_link() {
     ensure_link_cert "$host"
 }
 share_by_link() {
-    local name=$1 host hours minutes label token key now expires url temp note='' boot cs us share='' public shown
+    # share_by_link <name> [udp|tcp|auto]: the link of a profile written already, and what it says to the person.
+    local name=$1 host hours minutes label url note='' shown
     host=$(domain)
     if ! link_sees_connections; then
         warn "This server has no local management interface, so the link cannot see a connection: it works for $(hours_label "$(link_hours)")."
@@ -661,14 +662,36 @@ share_by_link() {
     label=$(hours_label "$hours")
     minutes=$(( hours * 60 ))
     if (( hours < $(link_hours) )); then warn "The link certificate ends sooner than $(hours_label "$(link_hours)"), so this link works for at most $label."; fi
+    act_link_make "$name" $(( minutes * 60 )) "${2:-auto}" || return
+    url=$LINK_URL
+    note=$(link_note)
+    LINK_MORE_LABEL=$label LINK_MORE_NOTE=$note
+    shown=$(client_label "$name")
+    if link_sees_connections; then ok "Link for \"$shown\": works $label, or until $shown connects"; else ok "Link for \"$shown\": works $label"; fi
+    # The firewall is said once for each port: after that it is either open, or the first link already failed.
+    if ! port_share_on && [[ $(cat "$LINK_PORT_TOLD" 2>/dev/null) != "$LINK_PORT" ]]; then
+        warn "TCP $LINK_PORT must be open in your provider firewall."
+        printf '%s\n' "$LINK_PORT" >"$LINK_PORT_TOLD" 2>/dev/null || true
+    fi
+    say
+    present_link "$url" "$PROFILE_PASSWORD" "$note" more
+}
+act_link_make() {
+    # act_link_make <name> <seconds> [udp|tcp|auto]: the temporary link of a profile written already, $OUT_DIR/<name>.ovpn,
+    # under the CA lock: its files, then the link service. Asks nothing. Sets LINK_URL, LINK_ID (the name of its files,
+    # the SHA-256 of its token) and LINK_EXPIRES. ACT_INVALID: its user may not have it now (H4); 1: no link was made.
+    local name=$1 seconds=$2 transport=${3:-auto} host label token key now expires url temp boot cs us share='' public
+    host=$(domain)
     ca_lock || return 1
-    # The answers above took time: this client may have been revoked since.
+    # Checked again under the lock: the answers before took time, and this client may have been revoked since, or its
+    # user suspended (H4).
     client_valid "$name" || { warn "\"$name\" no longer has a valid certificate, so no link was made."; return 1; }
+    profile_servable "$name" || return "$ACT_INVALID"
     install -d -m 700 "$LINK_DIR" || return 1
     token=$(openssl rand -hex 32) || return 1
     key=$(printf '%s' "$token" | sha256sum | awk '{print $1}')
     now=$(date -u +%s)
-    expires=$(( now + minutes * 60 ))
+    expires=$(( now + seconds ))
     install -m 600 "$OUT_DIR/$name.ovpn" "$LINK_DIR/$key.ovpn" || return 1
     url=https://$host
     public=$(link_public_port)
@@ -694,6 +717,8 @@ share_by_link() {
     if [[ -n $share ]]; then printf 'share_id=%s\n' "$share" >>"$temp" || return 1; fi
     # The name the profile is offered under, which the link page shows and the download keeps.
     printf 'file=%s\n' "$(offered=$(client_offered_name "$name"); printf '%s' "${offered%.ovpn}")" >>"$temp" || return 1
+    # The transport the profile was written for, for the list of the machine interface; none for every endpoint.
+    if [[ $transport == udp || $transport == tcp ]]; then printf 'transport=%s\n' "$transport" >>"$temp" || return 1; fi
     mv -f -- "$temp" "$LINK_DIR/$key.meta" || return 1
     if ! start_link_service "$host"; then
         rm -f -- "$LINK_DIR/$key.meta" "$LINK_DIR/$key.ovpn" "$LINK_DIR/$key.url"
@@ -706,18 +731,9 @@ share_by_link() {
     home_copy_report
     expire_schedule || true
     ca_unlock
+    if (( seconds % 3600 == 0 )); then label=$(hours_label $(( seconds / 3600 ))); else label="$(( seconds / 60 )) minutes"; fi
     audit "temporary link created: $name, valid for $label"
-    note=$(link_note)
-    LINK_MORE_LABEL=$label LINK_MORE_NOTE=$note
-    shown=$(client_label "$name")
-    if link_sees_connections; then ok "Link for \"$shown\": works $label, or until $shown connects"; else ok "Link for \"$shown\": works $label"; fi
-    # The firewall is said once for each port: after that it is either open, or the first link already failed.
-    if ! port_share_on && [[ $(cat "$LINK_PORT_TOLD" 2>/dev/null) != "$LINK_PORT" ]]; then
-        warn "TCP $LINK_PORT must be open in your provider firewall."
-        printf '%s\n' "$LINK_PORT" >"$LINK_PORT_TOLD" 2>/dev/null || true
-    fi
-    say
-    present_link "$url" "$PROFILE_PASSWORD" "$note" more
+    LINK_URL=$url LINK_ID=$key LINK_EXPIRES=$expires
 }
 link_more_info() {
     # What used to stand before the link: true for every link, so it waits until asked for. A script gets it at

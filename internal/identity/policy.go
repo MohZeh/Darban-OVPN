@@ -247,6 +247,9 @@ var table = []verb{
 var built = map[string]bool{
 	// G8b: the frame's own verbs, and the jobs it reads (G15).
 	"hello": true, "audit.list": true, "audit.get": true, "jobs.list": true, "jobs.get": true,
+	// G8c: OpenVPN's sessions, the share links and the events, through the node layer; and the status.
+	"status": true, "events.since": true, "sessions.list": true, "sessions.end": true, "shares.create": true,
+	"shares.list": true, "shares.end": true,
 	"whoami": true, "persons.list": true, "persons.get": true, "persons.add": true, "persons.set_role": true,
 	"persons.disable": true, "persons.remove": true, "persons.add_owner": true, "persons.reset_password": true,
 	"persons.reset_2fa": true,

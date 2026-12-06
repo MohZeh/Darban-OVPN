@@ -80,6 +80,8 @@ type Service struct {
 	// those its firewall holds. Nothing of the interface lifts or sets one.
 	Bans func() ([]v1.Ban, error)
 	Now  func() time.Time
+	// Host is the server the verbs of G8c act on (verbs.go).
+	Host *Host
 	// Handlers are the verbs the frame answers, by name: handlers, unless a test gives its own.
 	Handlers map[string]Handler
 	// AuditFailed is told when an audit entry could not be written: the response stays what the verb did.
@@ -89,7 +91,8 @@ type Service struct {
 // New is the frame with its stores in dir, the identity directory at identityFile, and the jobs in jobsDir.
 func New(dir, identityFile, jobsDir string) *Service {
 	a := auth.New(identityFile)
-	s := &Service{Dir: dir, Identity: a.Identity, Auth: a, Jobs: jobs.Open(jobsDir), Handlers: handlers}
+	s := &Service{Dir: dir, Identity: a.Identity, Auth: a, Jobs: jobs.Open(jobsDir), Handlers: handlers,
+		Host: LocalHost(DefaultUsers, DefaultEvents, DefaultLinks, DefaultServerConf, DefaultDarban, a.Identity)}
 	s.Bans = s.signInBans
 	return s
 }

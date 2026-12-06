@@ -78,7 +78,7 @@ var Errors = []ErrorDef{
 	// USER.
 	{"confirm_mismatch", "DRB-USER-101", "the confirmation typed is not the user's name or ID",
 		[]string{"reserved (G20)"}},
-	{"user_expired", "DRB-USER-201", "the user's duration has ended", []string{"reserved (G20, G21)"}},
+	{"user_expired", "DRB-USER-201", "the user's duration has ended", []string{"internal/users.ErrEnded"}},
 	{"version_conflict", "DRB-USER-202", "the object changed since the version the caller named in if_version",
 		[]string{"reserved (G20)"}},
 	{"profile_in_use", "DRB-USER-203", "another user holds the profile already",
@@ -89,6 +89,8 @@ var Errors = []ErrorDef{
 		[]string{"internal/users.ErrNoStore"}},
 	{"seats_full", "DRB-USER-301", "the VPN network has no free address for another profile",
 		[]string{"reserved (G20)"}},
+	{"not_servable", "DRB-USER-206", "the user is suspended, or the profile is not active: no route hands the profile out (H4)",
+		[]string{"internal/users.ErrNotServable"}},
 
 	// NET.
 	{"invalid_name", "DRB-NET-101", "a name for a setting or a list is not valid", []string{"reserved (G17)"}},

@@ -233,7 +233,14 @@ event_apply() {
     local share=${12:--}
     if [[ $1 == connect ]] && ! events_end_links "$2" "$3" "$4" "$7" "$share" 2>/dev/null; then EVENT_WHY='the link files were busy'; return 1; fi
     if [[ $1 == connect ]] && ! events_end_kept "$2" "$3" "$4" "$7" "$share" 2>/dev/null; then EVENT_WHY='the kept file could not be deleted'; return 1; fi
+    eventlog_add "${1}ed" "$2"
     return 0
+}
+eventlog_add() {
+    # eventlog_add <connected|disconnected|settings_rolled_back> [profile] [detail]: one event for events.since
+    # (internal/eventlog), after what it tells has happened. It never stops that.
+    [[ -x $DARBAN_CORE ]] || return 0
+    "$DARBAN_CORE" eventlog append --dir "$EVENTLOG_DIR" --kind "$1" ${2:+--profile "$2"} --users "$USERS_DIR" ${3:+--detail "$3"} >/dev/null 2>&1 || true
 }
 events_lock() {
     # The CA lock, as every writer of the client records and the links takes it first. Never held while waiting
@@ -436,6 +443,31 @@ sweep_connected_files() {
         kept_file_drop "$name" "$name connected (seen by the five-minute check, with no event)" || return 1
     done
 }
+profile_refused() {
+    # profile_refused <name>: true only when the users say, for sure, that the profile may not be handed out now (H4).
+    local out
+    [[ -d $USERS_DIR ]] || return 1
+    out=$(users_core servable --profile "$1" 2>&1) && return 1
+    [[ $out == 'REFUSED: not_servable: '* || $out == 'REFUSED: user_expired: '* ]]
+}
+sweep_unservable() {
+    # The links and the files kept on the server of a profile whose user is suspended or past their time, or that is no
+    # longer active (H4), under the CA lock. The link service never reads the users, so this is what ends them.
+    local meta file name
+    for meta in "$LINK_DIR"/*.meta; do
+        [[ -e $meta ]] || continue
+        link_meta "$meta" && [[ -n $LM_NAME ]] || continue
+        profile_refused "$LM_NAME" || continue
+        links_locked rm -f -- "$meta" "${meta%.meta}.ovpn" "${meta%.meta}.url" "${meta%.meta}.tmp" || return 1
+        audit "temporary link ended: its user may not have it now: $LM_NAME"
+    done
+    for file in "$OUT_DIR"/*.ovpn; do
+        [[ -e $file ]] || continue
+        name=${file##*/}; name=${name%.ovpn}
+        valid_existing_name "$name" && profile_refused "$name" || continue
+        kept_file_drop "$name" 'its user may not have it now' || return 1
+    done
+}
 sweep_queue() {
     # What the script left half way, malformed entries older than a week, and more than the newest 100 of them.
     local file
@@ -470,6 +502,7 @@ sweep() {
                 sweep_connected_files "$rows" 2>/dev/null || true
                 expire_schedule || true
             fi
+            sweep_unservable 2>/dev/null || true
             ca_unlock
         fi
     fi

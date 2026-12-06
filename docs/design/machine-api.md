@@ -215,3 +215,23 @@ after another, never together; the attempts lock of the sign-in and the identity
 The verbs: the node layer and its fake engine, the single path to OpenVPN's management interface and its TCP warning,
 `sessions.*`, `shares.*`, `events.since`, `profiles.revoke`, the free-seat count in `status`, and the handlers of the
 verbs the table already has. Until then a verb without a handler here is `not_available`, after the whole admission.
+
+- **The node layer** (`internal/node`). Every action that touches OpenVPN goes through a `Node`: today only the local
+  one, `local`, whose engine is `openvpn`. Each session it gives carries `node` and `engine`. Its shared parts (who
+  may see a session, the order, ending one, the free addresses) are tested against a fake engine.
+- **One path to the management interface.** The engine asks OpenVPN through `internal/mgmt`, one connection at a time
+  under its lock. When `server.conf` puts the interface on a TCP port of localhost instead of a unix socket,
+  Diagnostics warn: any local user can send it commands.
+- **H4.** `internal/users.Store.Servable` is the one rule: a profile whose user is suspended or not active is
+  `not_servable`, and one whose user's days have ended is `user_expired`. `shares.create`, `profiles.add`, the share
+  link and the rebuilt profile of the SSH menu all ask it before they hand a profile out. The link service cannot read
+  the users store, so the sweep, which runs as root every five minutes, removes the links and kept profiles of a user
+  who may no longer have them. A certificate no user holds is the CA's to decide.
+- **H9.** A session shows the client's real address. No decision depends on it.
+- **The result rule.** `profiles.revoke` runs the whole revocation of the SSH menu (`darban profile revoke`): the CA,
+  the CRL, the session and the links. When the CRL is not published after the CA revoked the certificate, the result
+  is `partial` with the part `crl`, never `failed` (B4-05). `profiles.add` is strict: a user who is not active gets
+  no profile. A verb whose target was read by the caller earlier checks it again under the lock: `sessions.end` reads
+  the connections again before it ends one, and a session that is gone, or no longer the caller's, is `not_found`.
+- **Jobs.** No verb of G8c starts a job. A later verb that does starts it outside the service of the connection, as
+  `docs/design/jobs.md` says, and answers with the job's ID.

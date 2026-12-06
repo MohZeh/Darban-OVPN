@@ -1,0 +1,211 @@
+// Package eventlog keeps the events the machine interface gives with events.since: a connection, its end, a change
+// of settings rolled back. Each has a number of its own, Seq, one more than the one before, which a reader keeps as
+// its cursor. The log is one file of JSON lines, events.jsonl, appended under events.jsonl.lock; past Rotate bytes it
+// becomes events.1.jsonl, replacing the one before, so the oldest events go. Every event names its node and its
+// engine. An event is written after what it tells has happened, and a crash in between may write it twice: a
+// reader takes the log as "at least once".
+package eventlog
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"syscall"
+	"time"
+
+	v1 "github.com/MohZeh/Darban-OVPN/api/v1"
+	"github.com/MohZeh/Darban-OVPN/internal/ledger"
+	"github.com/MohZeh/Darban-OVPN/internal/strictjson"
+)
+
+// The files of the log, in its folder.
+const (
+	File   = "events.jsonl"
+	Old    = "events.1.jsonl"
+	Rotate = 4 << 20
+)
+
+// The kinds of events written now.
+const (
+	Connected          = "connected"
+	Disconnected       = "disconnected"
+	SettingsRolledBack = "settings_rolled_back"
+)
+
+// Kinds are the kinds an event may have.
+var Kinds = map[string]bool{Connected: true, Disconnected: true, SettingsRolledBack: true}
+
+var detailForm = regexp.MustCompile(`^[A-Za-z0-9._:@+-]{1,128}$`)
+
+// Log is the folder of one log.
+type Log struct {
+	Dir string
+	Now func() time.Time
+}
+
+func (l *Log) path(name string) string { return filepath.Join(l.Dir, name) }
+
+// Append writes one event of kind, with its node and its engine, and gives it the next Seq. profile, user and detail
+// may be "". It returns the event written.
+func (l *Log) Append(kind, user, profile, detail string) (v1.Event, error) {
+	if !Kinds[kind] {
+		return v1.Event{}, fmt.Errorf("no event kind %q", kind)
+	}
+	for _, v := range []string{user, profile, detail} {
+		if v != "" && !detailForm.MatchString(v) {
+			return v1.Event{}, fmt.Errorf("not a value of an event: %q", v)
+		}
+	}
+	if err := os.MkdirAll(l.Dir, 0o700); err != nil {
+		return v1.Event{}, err
+	}
+	unlock, err := lock(l.path(File) + ".lock")
+	if err != nil {
+		return v1.Event{}, err
+	}
+	defer unlock()
+	last, err := l.last()
+	if err != nil {
+		return v1.Event{}, err
+	}
+	now := time.Now()
+	if l.Now != nil {
+		now = l.Now()
+	}
+	e := v1.Event{Seq: last + 1, Time: now.Unix(), Kind: kind, Node: v1.NodeLocal, Engine: v1.EngineOpenVPN,
+		User: user, Profile: profile, Detail: detail}
+	line, err := json.Marshal(e)
+	if err != nil {
+		return v1.Event{}, err
+	}
+	if info, err := os.Stat(l.path(File)); err == nil && info.Size() >= Rotate {
+		if err := os.Rename(l.path(File), l.path(Old)); err != nil {
+			return v1.Event{}, err
+		}
+	}
+	f, err := os.OpenFile(l.path(File), os.O_APPEND|os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return v1.Event{}, err
+	}
+	// A line a stopped process left cut short is cut off, so this event begins a line of its own.
+	if err := trimTorn(f); err != nil {
+		f.Close()
+		return v1.Event{}, err
+	}
+	if _, err := f.Write(append(line, '\n')); err != nil {
+		f.Close()
+		return v1.Event{}, err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return v1.Event{}, err
+	}
+	return e, f.Close()
+}
+
+// last is the Seq of the newest event, 0 for none.
+func (l *Log) last() (uint64, error) {
+	for _, name := range []string{File, Old} {
+		events, err := l.read(name)
+		if err != nil {
+			return 0, err
+		}
+		if len(events) > 0 {
+			return events[len(events)-1].Seq, nil
+		}
+	}
+	return 0, nil
+}
+
+// read are the events of one file, the oldest first. A last line cut short, by a process that stopped while it wrote
+// it, is left out; any other line that is not an event is a damage, and stops the read (H6).
+func (l *Log) read(name string) ([]v1.Event, error) {
+	data, err := os.ReadFile(l.path(name))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []v1.Event
+	complete := len(data) == 0 || data[len(data)-1] == '\n'
+	scanner := bufio.NewScanner(bytes.NewReader(data))
+	scanner.Buffer(make([]byte, 0, 64<<10), 1<<20)
+	n := bytes.Count(data, []byte{'\n'})
+	i := 0
+	for scanner.Scan() {
+		i++
+		var e v1.Event
+		if err := strictjson.Decode(scanner.Bytes(), &e); err != nil {
+			if i > n && !complete {
+				break
+			}
+			return nil, ledger.Damaged(l.path(name), "line %d: %v", i, err)
+		}
+		out = append(out, e)
+	}
+	return out, scanner.Err()
+}
+
+// The size of a page of Since.
+const (
+	DefaultLimit = 100
+	MaxLimit     = 1000
+)
+
+// Since are the events after the cursor since that keep takes (nil takes all), the oldest first, at most limit (0 is
+// DefaultLimit), and the cursor to ask from next: the Seq of the last event looked at, so the events keep leaves out
+// are not looked at again, or since when there is none newer.
+func (l *Log) Since(since uint64, limit int, keep func(v1.Event) bool) ([]v1.Event, uint64, error) {
+	if limit <= 0 {
+		limit = DefaultLimit
+	}
+	limit = min(limit, MaxLimit)
+	out := []v1.Event{}
+	next := since
+	for _, name := range []string{Old, File} {
+		events, err := l.read(name)
+		if err != nil {
+			return nil, 0, err
+		}
+		for _, e := range events {
+			if len(out) == limit {
+				return out, next, nil
+			}
+			if e.Seq <= since {
+				continue
+			}
+			next = e.Seq
+			if keep == nil || keep(e) {
+				out = append(out, e)
+			}
+		}
+	}
+	return out, next, nil
+}
+
+// trimTorn cuts off a last line that does not end.
+func trimTorn(f *os.File) error {
+	info, err := f.Stat()
+	if err != nil || info.Size() == 0 {
+		return err
+	}
+	tail := min(info.Size(), 64<<10)
+	buf := make([]byte, tail)
+	if _, err := f.ReadAt(buf, info.Size()-tail); err != nil {
+		return err
+	}
+	if buf[len(buf)-1] == '\n' {
+		return nil
+	}
+	cut := bytes.LastIndexByte(buf, '\n')
+	if cut < 0 && info.Size() > tail {
+		return ledger.Damaged(f.Name(), "a line longer than %d bytes", tail)
+	}
+	return f.Truncate(info.Size() - tail + int64(cut+1))
+}
