@@ -63,7 +63,7 @@ var Errors = []ErrorDef{
 	{"code_locked", "DRB-AUTH-301", "the code may not be tried now",
 		[]string{"reserved (G19b): wrong attempts never lock an account; the address is banned instead"}},
 	{"channel_not_allowed", "DRB-AUTH-302", "the verb's scope is not open for this way in",
-		[]string{"reserved (G8b): the channel's ceiling"}},
+		[]string{"internal/api.ErrChannelClosed: the channel is closed, or the scope is above its ceiling"}},
 	{"reauth_required", "DRB-AUTH-303", "the verb needs the password again, with the current code when TOTP is on",
 		[]string{"internal/identity.ErrRecheck"}},
 	{"role_forbidden", "DRB-AUTH-304", "the caller's role may not use the verb on this channel",
@@ -110,22 +110,27 @@ var Errors = []ErrorDef{
 		[]string{"internal/mgmt.ErrTimeout"}},
 
 	// CORE.
-	{"bad_request", "DRB-CORE-101", "the request is not one JSON document of the frame: an unknown key, a key twice, keys that differ only in case, or not UTF-8",
-		[]string{"internal/strictjson.Error"}},
+	{"bad_request", "DRB-CORE-101", "the request is not one JSON document of the frame: an unknown key, a key twice, keys that differ only in case, or not UTF-8; or its parts do not fit the way it came in",
+		[]string{"internal/strictjson.Error", "internal/api.ErrBadRequest"}},
 	{"unknown_verb", "DRB-CORE-102", "no verb has this name", []string{"internal/identity.ErrUnknownVerb"}},
 	{"invalid", "DRB-CORE-103", "a value of the params is refused",
 		[]string{"internal/identity.ErrInvalid", "ACT_INVALID (40), reason invalid"}},
 	{"busy", "DRB-CORE-201", "another heavy job runs; one at a time", []string{"internal/jobs.ErrBusy"}},
 	{"conflict", "DRB-CORE-202", "a name matches more than one object; nothing was changed",
-		[]string{"ACT_CONFLICT (41), reason conflict"}},
+		[]string{"ACT_CONFLICT (41), reason conflict", "internal/api.ErrConflict"}},
 	{"unavailable", "DRB-CORE-203", "this server cannot do it now, or cannot say; nothing was changed",
-		[]string{"ACT_UNAVAILABLE (44), reason unavailable"}},
+		[]string{"ACT_UNAVAILABLE (44), reason unavailable", "internal/api.ErrUnavailable"}},
 	{NotFound, "DRB-CORE-204", "no such job or audit entry", []string{"internal/identity.ErrNotFound"}},
 	{"not_available", "DRB-CORE-205", "the verb is in the table, but the group that builds it has not landed",
 		[]string{"internal/identity.ErrNotBuilt"}},
-	{"core_unavailable", "DRB-CORE-501", "darban-core could not be reached or started", []string{"reserved (G8b)"}},
+	{"request_id_used", "DRB-CORE-206", "this caller used the request_id for another request, or for one whose result is shown only once; nothing was done",
+		[]string{"internal/api.ErrRequestIDUsed"}},
+	{"request_pending", "DRB-CORE-207", "the first request with this request_id has not answered, or stopped without an answer; this one did nothing; ask again after Until when there is one",
+		[]string{"internal/api.ErrRequestPending"}},
+	{"core_unavailable", "DRB-CORE-501", "darban-core could not be reached or started",
+		[]string{"the web panel, not the core: the socket of darban-api.socket did not answer (docs/design/machine-api.md)"}},
 	{"internal", "DRB-CORE-502", "a fault of the core that is none of the above; nothing is known to have changed",
-		[]string{"exit status 1, reason error"}},
+		[]string{"exit status 1, reason error", "internal/api.ErrInternal"}},
 
 	// BAK.
 	{"profile_clash", "DRB-BAK-201", "a profile would be held by a user of this server and by another of the backup; nothing was changed",
@@ -139,7 +144,7 @@ var Errors = []ErrorDef{
 
 	// LIM.
 	{NotFound, "DRB-LIM-204", "no usage of such a user or profile", []string{"internal/identity.ErrNotFound"}},
-	{"quota_exhausted", "DRB-LIM-301", "the caller's rate limit is used up until Until", []string{"reserved (G8b)"}},
+	{"quota_exhausted", "DRB-LIM-301", "the caller's rate limit is used up until Until", []string{"internal/api.ErrQuota"}},
 
 	// PERS.
 	{"last_owner", "DRB-PERS-201", "the last owner cannot be removed, disabled or demoted",

@@ -17,6 +17,7 @@
 //	darban-core persons list|add-owner|reset-password|reset-2fa [options]
 //	darban-core users migrate|list|get|create|rename|set-*|profile-*|plan-* [options]
 //	darban-core auth login|setup|session|logout|sessions|...|bans|unban --dir DIR [options] < JSON
+//	darban-core api [--bot|--socket|access] [options] < JSON
 package main
 
 import (
@@ -30,6 +31,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MohZeh/Darban-OVPN/internal/api"
 	"github.com/MohZeh/Darban-OVPN/internal/auth"
 	"github.com/MohZeh/Darban-OVPN/internal/backup"
 	"github.com/MohZeh/Darban-OVPN/internal/buildinfo"
@@ -63,6 +65,7 @@ const usage = `Usage:
   darban-core persons COMMAND [options]
   darban-core users COMMAND [options]
   darban-core auth VERB --dir DIR [options] < JSON
+  darban-core api [--bot|--socket|access] [options] < JSON
 
 Views of the CA database (index.txt), its certificates and the CRL, as records for the manager:
   list     the rows of "darban list", and why a valid certificate cannot be revoked here
@@ -159,6 +162,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return users.Run(args[1:], stdout, stderr)
 	case "job":
 		return jobs.Run(args[1:], stdin, stdout, stderr)
+	case "api":
+		return api.Main(args[1:], os.Stdin, stdout, stderr)
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usage)
 		return 0

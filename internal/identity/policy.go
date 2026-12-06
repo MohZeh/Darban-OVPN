@@ -245,6 +245,8 @@ var table = []verb{
 
 // built are the verbs with a handler. Each group adds its own; any other verb of the table is refused.
 var built = map[string]bool{
+	// G8b: the frame's own verbs, and the jobs it reads (G15).
+	"hello": true, "audit.list": true, "audit.get": true, "jobs.list": true, "jobs.get": true,
 	"whoami": true, "persons.list": true, "persons.get": true, "persons.add": true, "persons.set_role": true,
 	"persons.disable": true, "persons.remove": true, "persons.add_owner": true, "persons.reset_password": true,
 	"persons.reset_2fa": true,
@@ -344,6 +346,17 @@ func check(d *directory, req Request, name string) (Decision, error) {
 	decision.Access, decision.Scope = access, scope
 	return decision, nil
 }
+
+// ScopeOf is the scope a verb needs, for the ceiling of a channel (G8b); false for a verb not in the table.
+func ScopeOf(name string) (Scope, bool) {
+	if row := byName[name]; row != nil {
+		return row.scope, true
+	}
+	return "", false
+}
+
+// Built reports whether a verb of the table has a handler in the core.
+func Built(name string) bool { return built[name] }
 
 // NeedsRecheck reports whether a verb needs the password again on the panel.
 func NeedsRecheck(name string) bool { return byName[name] != nil && byName[name].recheck }

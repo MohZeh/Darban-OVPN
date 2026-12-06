@@ -97,7 +97,8 @@ Wrong attempts never lock an account.
 ## The record of each request
 
 Each verb records an entry: the time, the verb, the channel, the address, the person and the session when known, and
-the result. G8b writes them to the audit log through the service's `Record` hook.
+the result, through the service's `Record` hook. Through the machine interface, the frame writes one audit entry for
+every request itself, these verbs included (`docs/design/machine-api.md`), and leaves the hook empty.
 
 ## Backup
 

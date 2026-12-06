@@ -8,6 +8,13 @@ why, and that the panel agreed. Additions are written here too. After `v1.1.0` t
 - The first contract (G8a, #147): the frame, the types of the 96 verbs of the policy table, the table of error
   codes, and the examples.
 - `shares.list` and `shares.end` (#148) are verbs, next to `shares.create`.
+- G8b (#112), the frame of `darban-core api`: two codes are added, `request_id_used` (DRB-CORE-206) and
+  `request_pending` (DRB-CORE-207), for a `request_id` used again (docs/design/machine-api.md). `channel_not_allowed`
+  (DRB-AUTH-302) and `quota_exhausted` (DRB-LIM-301) are raised now; `core_unavailable` (DRB-CORE-501) is the web
+  panel's to raise when the socket does not answer. `bad_request` (DRB-CORE-101) also covers a request whose parts do
+  not fit the way it came in (a session sent by the bot, an actor sent by the panel, a password again with a verb
+  that does not need it, a command of the SSH client). `Response.Until` is also set by `request_pending`. No code,
+  name or type changed. These are additions; the panel's agreement is asked in the pull request.
 
 ## 2026-12-07
 

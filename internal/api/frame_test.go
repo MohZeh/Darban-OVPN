@@ -1,0 +1,437 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	v1 "github.com/MohZeh/Darban-OVPN/api/v1"
+	"github.com/MohZeh/Darban-OVPN/internal/clijson"
+	"github.com/MohZeh/Darban-OVPN/internal/identity"
+	"github.com/MohZeh/Darban-OVPN/internal/jobs"
+	"github.com/MohZeh/Darban-OVPN/internal/records"
+)
+
+// A retried request with the same request_id acts once and gets the first answer; the same ID with another request
+// is refused; the ID is the caller's own; a request that failed changed nothing, so its ID is given back.
+func TestARetryActsOnce(t *testing.T) {
+	f := newFixture(t)
+	generous(t)
+	calls := map[string]int{}
+	fail := true
+	f.Handlers = map[string]Handler{
+		"hello": stub(calls),
+		"jobs.list": func(s *Service, c *Call) (Outcome, error) {
+			calls["jobs.list"]++
+			if fail {
+				fail = false
+				return Outcome{}, jobs.ErrBusy
+			}
+			return Outcome{Result: &v1.Jobs{Jobs: []v1.Job{}}}, nil
+		},
+	}
+	ask := func(m member, verb, id, params string) v1.Response {
+		return f.send(Socket, v1.Request{Verb: verb, RequestID: id, Session: session(m), Params: json.RawMessage(params)})
+	}
+	first := ask(f.owner, "hello", "order-1", `{}`)
+	again := ask(f.owner, "hello", "order-1", `{}`)
+	if first.Status != v1.StatusOK || again.Status != v1.StatusOK || !bytes.Equal(first.Result, again.Result) ||
+		again.RequestID != "order-1" || calls["hello"] != 1 {
+		t.Errorf("a retry: %+v, %+v, ran %d times", first, again, calls["hello"])
+	}
+	other := f.add(identity.Viewer, 0)
+	if resp := ask(other, "hello", "order-1", `{}`); resp.Status != v1.StatusOK || calls["hello"] != 2 {
+		t.Errorf("the same ID of another caller is theirs: %+v, ran %d times", resp, calls["hello"])
+	}
+	// The same ID with another request.
+	if resp := ask(f.owner, "jobs.list", "order-1", `{}`); resp.Code != code(t, "request_id_used") || calls["jobs.list"] != 0 {
+		t.Errorf("the ID with another verb: %+v", resp)
+	}
+	// A failure changed nothing: the ID is given back, and the retry runs.
+	if resp := ask(f.owner, "jobs.list", "order-2", `{"state":"done"}`); resp.Code != code(t, "busy") {
+		t.Errorf("the first try: %+v", resp)
+	}
+	if resp := ask(f.owner, "jobs.list", "order-2", `{"state":"done"}`); resp.Status != v1.StatusOK || calls["jobs.list"] != 2 {
+		t.Errorf("the retry after a failure: %+v, ran %d times", resp, calls["jobs.list"])
+	}
+	if resp := ask(f.owner, "jobs.list", "order-2", `{"state":"failed"}`); resp.Code != code(t, "request_id_used") || calls["jobs.list"] != 2 {
+		t.Errorf("the ID with other params: %+v", resp)
+	}
+	// Root's IDs are root's.
+	f.Handlers["persons.list"] = stub(calls)
+	for range 2 {
+		f.send(Sudo, v1.Request{Verb: "persons.list", RequestID: "order-1"})
+	}
+	if calls["persons.list"] != 1 {
+		t.Errorf("root's retry ran %d times", calls["persons.list"])
+	}
+}
+
+// A request still running is request_pending, with when to ask again; one that ran longer than PendingLife stopped
+// without an answer, and is never run again under its ID.
+func TestARetryOfARequestStillRunning(t *testing.T) {
+	f := newFixture(t)
+	calls := map[string]int{}
+	f.Handlers = map[string]Handler{"hello": stub(calls)}
+	req := v1.Request{Verb: "hello", RequestID: "slow", Session: session(f.owner), Params: json.RawMessage(`{}`)}
+	c := &Call{Way: Socket, Request: identity.Request{Channel: identity.Panel, Actor: identity.Actor{Person: f.owner.id}}}
+	c.Verb, _ = v1.Lookup("hello")
+	if b, stored, err := f.begin(c, &req); err != nil || b == nil || stored != nil {
+		t.Fatalf("begin: %v, %v, %v", b, stored, err)
+	}
+	resp := f.send(Socket, req)
+	if resp.Code != code(t, "request_pending") || resp.Until != f.now.Add(PendingLife).Unix() {
+		t.Errorf("while it runs: %+v", resp)
+	}
+	f.now = f.now.Add(PendingLife + time.Second)
+	for range 2 {
+		if resp := f.send(Socket, req); resp.Code != code(t, "request_pending") || resp.Until != 0 ||
+			!strings.Contains(resp.Detail, "stopped without an answer") {
+			t.Errorf("after PendingLife: %+v", resp)
+		}
+	}
+	if calls["hello"] != 0 {
+		t.Errorf("an interrupted request ran again %d times", calls["hello"])
+	}
+}
+
+// The store of request IDs keeps no secret: not the token, not the password, not a result shown once, and its
+// digest does not depend on a secret of the params. A retry of a verb whose result is shown once is refused.
+func TestTheRequestIDsKeepNoSecret(t *testing.T) {
+	f := newFixture(t)
+	login := fmt.Sprintf(`{"person":%q,"password":%q,"channel":"local","address":%q}`, f.owner.id, password, home)
+	req := v1.Request{Verb: "auth.login", RequestID: "login-1", Params: json.RawMessage(login)}
+	resp := f.send(Socket, req)
+	var g v1.Granted
+	if resp.Status != v1.StatusOK || json.Unmarshal(resp.Result, &g) != nil || g.Token == "" {
+		t.Fatalf("login: %+v", resp)
+	}
+	if resp := f.send(Socket, req); resp.Code != code(t, "request_id_used") {
+		t.Errorf("a login again with its ID: %+v", resp)
+	}
+	data, err := os.ReadFile(filepath.Join(f.Dir, RequestsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{g.Token, password, f.owner.token, f.owner.id, "login-1"} {
+		if bytes.Contains(data, []byte(secret)) {
+			t.Errorf("requests.json holds %q", secret)
+		}
+	}
+	a, _ := digestText("auth.login", json.RawMessage(`{"person":"p","password":"one","Code":"1"}`))
+	b, _ := digestText("auth.login", json.RawMessage(`{"password":"two","person":"p","Code":"2"}`))
+	if a != b || strings.Contains(a, "one") {
+		t.Errorf("the digest depends on a secret: %q, %q", a, b)
+	}
+	if info, err := os.Stat(filepath.Join(f.Dir, RequestsKey)); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("the key: %v, %v", info, err)
+	}
+	for name := range shownOnce {
+		if _, ok := identity.ScopeOf(name); !ok {
+			t.Errorf("%s is not a verb", name)
+		}
+	}
+}
+
+// Rate limits: per caller and per person, the tightest for buyers, and none for root. A refusal says until when.
+func TestRateLimits(t *testing.T) {
+	f := newFixture(t)
+	buyer := f.add(identity.Buyer, 0)
+	r := personRates[identity.Buyer]
+	for role, other := range personRates {
+		if role != identity.Buyer && (other.Burst <= r.Burst || other.PerSecond <= r.PerSecond) {
+			t.Errorf("%s is not looser than a buyer: %+v", role, other)
+		}
+	}
+	calls := map[string]int{}
+	f.Handlers = map[string]Handler{"whoami": stub(calls), "persons.list": stub(calls)}
+	for i := range int(r.Burst) {
+		if resp := f.panel(buyer, "whoami", `{}`); resp.Status != v1.StatusOK {
+			t.Fatalf("request %d: %+v", i+1, resp)
+		}
+	}
+	resp := f.panel(buyer, "whoami", `{}`)
+	if resp.Code != code(t, "quota_exhausted") || resp.Until <= f.now.Unix() {
+		t.Errorf("one more: %+v", resp)
+	}
+	if resp := f.panel(f.owner, "whoami", `{}`); resp.Status != v1.StatusOK {
+		t.Errorf("another person is not limited by the buyer's: %+v", resp)
+	}
+	f.now = time.Unix(resp.Until, 0)
+	if resp := f.panel(buyer, "whoami", `{}`); resp.Status != v1.StatusOK {
+		t.Errorf("after the wait: %+v", resp)
+	}
+	for i := range 300 {
+		if resp := f.send(Sudo, v1.Request{Verb: "persons.list"}); resp.Status != v1.StatusOK {
+			t.Fatalf("root's request %d: %+v", i+1, resp)
+		}
+	}
+	// The caller's limit comes before the session is read: an address that sends too much is stopped before any
+	// session or password is looked at.
+	stranger := member{token: strings.Repeat("cd", 32)}
+	var last v1.Response
+	for range int(callerRate.Burst) + 1 {
+		last = f.panel(stranger, "whoami", `{}`)
+	}
+	if last.Code != code(t, "quota_exhausted") {
+		t.Errorf("the caller's limit: %+v", last)
+	}
+}
+
+// Every request leaves one audit entry, with who, how, the verb, the role and the result, and never a token, a
+// password or the params. audit.list shows them, the latest first, with filters and pages, and the addresses banned
+// now, read-only; audit.get shows one.
+func TestTheAudit(t *testing.T) {
+	f := newFixture(t)
+	generous(t)
+	f.Bans = func() ([]v1.Ban, error) {
+		return []v1.Ban{{Channel: "internet", Address: "203.0.113.9", Until: f.now.Unix() + 60, Bans: 1}}, nil
+	}
+	f.panel(f.owner, "whoami", `{}`)
+	f.panel(f.owner, "persons.add", `{"name":"x","role":"viewer"}`)
+	f.Serve(Socket, []byte(`{"verb":"whoami","params":{},"session":{"token":"`+f.owner.token+`"}}`))
+	resp := f.panel(f.owner, "audit.list", `{}`)
+	var list v1.Audit
+	if resp.Status != v1.StatusOK || json.Unmarshal(resp.Result, &list) != nil {
+		t.Fatalf("audit.list: %+v", resp)
+	}
+	if list.Total != 3 || len(list.Entries) != 3 || len(list.Bans) != 1 || list.Bans[0].Address != "203.0.113.9" {
+		t.Fatalf("audit.list: %+v", list)
+	}
+	// The setup of the fixture's owner was not through the frame: the first entry is the whoami. The latest was not
+	// read, so its verb is not known.
+	latest, first := list.Entries[0], list.Entries[2]
+	if latest.Verb != "-" || latest.Code != code(t, "bad_request") || latest.Status != v1.StatusFailed {
+		t.Errorf("the latest: %+v", latest)
+	}
+	if first.Verb != "whoami" || first.Person != f.owner.id || first.Role != "owner" || first.Channel != "panel" ||
+		first.Caller != "socket" || first.Status != v1.StatusOK || len(first.ID) != 32 {
+		t.Errorf("the first: %+v", first)
+	}
+	if e := list.Entries[1]; e.Verb != "persons.add" || e.Code != code(t, "reauth_required") {
+		t.Errorf("a refusal: %+v", e)
+	}
+	resp = f.panel(f.owner, "audit.list", `{"verb":"persons.add"}`)
+	json.Unmarshal(resp.Result, &list)
+	if list.Total != 1 {
+		t.Errorf("by verb: %+v", list)
+	}
+	resp = f.panel(f.owner, "audit.list", `{"per_page":2,"page":2}`)
+	json.Unmarshal(resp.Result, &list)
+	if list.Page != 2 || list.Pages != 3 || len(list.Entries) != 2 {
+		t.Errorf("a page: %+v", list)
+	}
+	if resp := f.panel(f.owner, "audit.list", `{"per_page":1000}`); resp.Code != code(t, "invalid") {
+		t.Errorf("too long a page: %+v", resp)
+	}
+	resp = f.panel(f.owner, "audit.get", fmt.Sprintf(`{"id":%q}`, first.ID))
+	var one v1.AuditEntry
+	if resp.Status != v1.StatusOK || json.Unmarshal(resp.Result, &one) != nil || one != first {
+		t.Errorf("audit.get: %+v", resp)
+	}
+	if resp := f.panel(f.owner, "audit.get", `{"id":"nothing"}`); resp.Code != "DRB-CORE-204" {
+		t.Errorf("audit.get of no entry: %+v", resp)
+	}
+	data, err := os.ReadFile(filepath.Join(f.Dir, AuditFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{f.owner.token, password, `"name":"x"`} {
+		if bytes.Contains(data, []byte(secret)) {
+			t.Errorf("the audit holds %q", secret)
+		}
+	}
+	if info, err := os.Stat(filepath.Join(f.Dir, AuditFile)); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("the audit file: %v, %v", info, err)
+	}
+	// A last line cut short is left out; any other damage stops the read.
+	file, _ := os.OpenFile(filepath.Join(f.Dir, AuditFile), os.O_APPEND|os.O_WRONLY, 0o600)
+	file.WriteString(`{"id":"cut`)
+	file.Close()
+	all, err := f.auditEntries()
+	if err != nil || len(all) == 0 {
+		t.Errorf("a line cut short: %v", err)
+	}
+	// The next entry cuts it off, and begins a line of its own.
+	if err := f.audit(v1.AuditEntry{Time: 3, Caller: "sudo", Channel: "root", Verb: "hello", Status: v1.StatusOK}); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := f.auditEntries(); err != nil || len(again) != len(all)+1 || again[len(again)-1].Verb != "hello" {
+		t.Errorf("after a line cut short: %d entries, %v", len(again), err)
+	}
+	os.WriteFile(filepath.Join(f.Dir, AuditOld), []byte("{\"id\":1}\n"), 0o600)
+	if _, err := f.auditEntries(); err == nil {
+		t.Error("a damaged line was read")
+	}
+}
+
+// The audit turns over at AuditRotate, keeping the file before.
+func TestTheAuditTurnsOver(t *testing.T) {
+	f := newFixture(t)
+	os.MkdirAll(f.Dir, 0o700)
+	big := bytes.Repeat([]byte(`{"id":"0","time":1,"caller":"sudo","channel":"root","verb":"-","status":"ok"}`+"\n"), AuditRotate/70)
+	os.WriteFile(filepath.Join(f.Dir, AuditFile), big, 0o600)
+	if err := f.audit(v1.AuditEntry{Time: 2, Caller: "sudo", Channel: "root", Verb: "hello", Status: v1.StatusOK}); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(filepath.Join(f.Dir, AuditOld)); err != nil || info.Size() != int64(len(big)) {
+		t.Errorf("the old file: %v, %v", info, err)
+	}
+	all, err := f.auditEntries()
+	if err != nil || all[len(all)-1].Verb != "hello" {
+		t.Errorf("after turning over: %v", err)
+	}
+}
+
+// N30-13: ok is all done, and exit 0; partial says what was not done, and is never success; failed changed nothing.
+// A handler that answers a result of another type is a fault, never an ok.
+func TestTheResultRule(t *testing.T) {
+	f := newFixture(t)
+	generous(t)
+	f.Handlers = map[string]Handler{
+		"hello": func(s *Service, c *Call) (Outcome, error) {
+			return Outcome{Result: &v1.Hello{}, Partial: []v1.Partial{{What: "profile", ID: "p1", Detail: "not written"}}}, nil
+		},
+		"whoami": func(s *Service, c *Call) (Outcome, error) { return Outcome{Result: &v1.Hello{}}, nil },
+		"jobs.list": func(s *Service, c *Call) (Outcome, error) {
+			return Outcome{}, nil
+		},
+	}
+	resp := f.panel(f.owner, "hello", `{}`)
+	if resp.Status != v1.StatusPartial || len(resp.Partial) != 1 || resp.Status.Exit() != v1.ExitPartial {
+		t.Errorf("partial: %+v", resp)
+	}
+	for _, verb := range []string{"whoami", "jobs.list"} {
+		if resp := f.panel(f.owner, verb, `{}`); resp.Code != code(t, "internal") {
+			t.Errorf("%s answered the wrong type: %+v", verb, resp)
+		}
+	}
+	if v1.StatusOK.Exit() != 0 || v1.StatusFailed.Exit() == 0 || v1.StatusPartial.Exit() == 0 {
+		t.Error("only ok is exit 0")
+	}
+
+	reason := func(s string) *string { return &s }
+	field := func(s string) *string { return &s }
+	partialRecord := clijson.Record{Kind: "partial", Fields: map[string]*string{"what": field("profile"), "id": field("p1"),
+		"detail": field("the CRL was not published")}}
+	for _, c := range []struct {
+		doc     clijson.ResultDoc
+		partial int
+		err     error
+	}{
+		{clijson.ResultDoc{Command: "x", Status: "ok", Exit: 0}, 0, nil},
+		{clijson.ResultDoc{Command: "x", Status: "partial", Exit: 3, Records: []clijson.Record{partialRecord}}, 1, nil},
+		{clijson.ResultDoc{Command: "x", Status: "partial", Exit: 3}, 0, ErrInternal},
+		{clijson.ResultDoc{Command: "x", Status: "ok", Exit: 3}, 0, ErrInternal},
+		{clijson.ResultDoc{Command: "x", Status: "ok", Exit: 1}, 0, ErrInternal},
+		{clijson.ResultDoc{Command: "x", Status: "failed", Exit: 0}, 0, ErrInternal},
+		{clijson.ResultDoc{Command: "x", Status: "failed", Exit: 1, Reason: reason("not_found")}, 0, ErrNotFound},
+		{clijson.ResultDoc{Command: "x", Status: "failed", Exit: 1, Reason: reason("busy")}, 0, jobs.ErrBusy},
+		{clijson.ResultDoc{Command: "x", Status: "failed", Exit: 1, Reason: reason("error")}, 0, ErrInternal},
+		{clijson.ResultDoc{Command: "x", Status: "failed", Exit: 1}, 0, ErrInternal},
+	} {
+		partial, err := FromResult(c.doc)
+		if len(partial) != c.partial || !errors.Is(err, c.err) || (c.err == nil) != (err == nil) {
+			t.Errorf("%+v: %v, %v", c.doc, partial, err)
+		}
+	}
+}
+
+// The record partial of internal/records is the frame's v1.Partial, field by field: a change of one is a change of
+// the result rule.
+func TestThePartialRecordIsTheFrames(t *testing.T) {
+	var names []string
+	typ := reflect.TypeOf(v1.Partial{})
+	for i := range typ.NumField() {
+		tag, _, _ := strings.Cut(typ.Field(i).Tag.Get("json"), ",")
+		names = append(names, tag)
+	}
+	if fmt.Sprint(records.Kinds[partialKind]) != fmt.Sprint(names) {
+		t.Errorf("records partial is %v, v1.Partial is %v", records.Kinds[partialKind], names)
+	}
+}
+
+// Every refusal of the frame stands for one code of api/v1's table, which names it.
+func TestTheFramesRefusalsAreInTheTable(t *testing.T) {
+	for name, err := range map[string]error{"internal/api.ErrBadRequest": ErrBadRequest,
+		"internal/api.ErrChannelClosed": ErrChannelClosed, "internal/api.ErrQuota": ErrQuota,
+		"internal/api.ErrRequestIDUsed": ErrRequestIDUsed, "internal/api.ErrRequestPending": ErrRequestPending} {
+		var codes []string
+		for _, e := range v1.Errors {
+			for _, from := range e.From {
+				if strings.HasPrefix(from, name) {
+					codes = append(codes, e.Code)
+				}
+			}
+		}
+		resp := failure(err, v1.AreaCore, "")
+		if len(codes) != 1 || resp.Code != codes[0] {
+			t.Errorf("%s stands for %v and answers %s", name, codes, resp.Code)
+		}
+	}
+	for _, n := range names {
+		if _, ok := v1.ErrorByName(n.name); !ok {
+			t.Errorf("%s is not a name of the table", n.name)
+		}
+	}
+}
+
+// G15, moved here: the frame keeps nothing of a job in memory. A job running while the interface restarts (each
+// connection of darban-api.socket is a process of its own, so a restart is a new process) is read the same by the
+// processes after it, and, once its own process is gone, as interrupted, never done.
+func TestAJobIsReadTheSameAfterTheInterfaceRestarts(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the run lock of a job is a flock")
+	}
+	f := newFixture(t)
+	j, err := f.Jobs.New("geo.refresh", "root", "g1:3", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The job's process: it holds the run lock for its whole life.
+	run, err := os.OpenFile(filepath.Join(f.Jobs.Dir, j.ID+".run"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(run.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Jobs.Begin(j.ID); err != nil {
+		t.Fatal(err)
+	}
+	state := func(s *Service) string {
+		t.Helper()
+		resp := s.Serve(Socket, []byte(fmt.Sprintf(`{"verb":"jobs.get","session":{"token":%q,"channel":"local","address":%q},"params":{"id":%q}}`,
+			f.owner.token, home, j.ID)))
+		var got v1.Job
+		if resp.Status != v1.StatusOK || json.Unmarshal(resp.Result, &got) != nil {
+			t.Fatalf("jobs.get: %+v", resp)
+		}
+		return got.State
+	}
+	if got := state(f.Service); got != v1.JobRunning {
+		t.Fatalf("before the restart: %s", got)
+	}
+	// The restart: the process of the interface is gone, a new one starts, with nothing but the files.
+	f.now = f.now.Add(time.Minute)
+	after := New(f.Dir, f.Identity.Path, f.Jobs.Dir)
+	clock := func() time.Time { return f.now }
+	after.Now, after.Auth.Now = clock, clock
+	after.Jobs.Now = func() int64 { return f.now.Unix() }
+	if got := state(after); got != v1.JobRunning {
+		t.Errorf("after the restart, while the job runs: %s", got)
+	}
+	run.Close() // the job's process ends without saying how
+	if got := state(after); got != v1.JobInterrupted {
+		t.Errorf("after its process ended: %s", got)
+	}
+}
