@@ -261,6 +261,10 @@ var built = map[string]bool{
 	"users.set_duration": true, "users.set_start": true, "users.set_reset": true, "profiles.rename": true,
 	"profiles.add": true, "profiles.revoke": true, "profiles.remove": true, "plans.list": true, "plans.get": true,
 	"plans.create": true, "plans.update": true, "plans.remove": true,
+	// G16 and G17: every setting, the changes of group 3 through plan, apply and confirm; the name lists and the jobs
+	// that refresh the lists.
+	"settings.plan": true, "settings.apply": true, "settings.confirm": true, "settings.pending": true,
+	"settings.get": true, "settings.set": true, "dns.lists": true, "dns.refresh": true, "geo.refresh": true,
 }
 
 var byName = func() map[string]*verb {

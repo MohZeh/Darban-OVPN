@@ -245,11 +245,12 @@ type SettingsChange struct {
 
 // SettingsPlan is settings.plan's result: what changes and its effects, and the plan's ID, good until Expires.
 type SettingsPlan struct {
-	Plan           string           `json:"plan"`
-	Expires        int64            `json:"expires"`
-	Changes        []SettingsChange `json:"changes"`
-	SessionsCut    int              `json:"sessions_cut"`
-	ResendProfiles bool             `json:"resend_profiles"`
+	Plan    string           `json:"plan"`
+	Expires int64            `json:"expires"`
+	Changes []SettingsChange `json:"changes"`
+	// SessionsCut is null when OpenVPN's management interface cannot say how many clients are connected.
+	SessionsCut    *int `json:"sessions_cut"`
+	ResendProfiles bool `json:"resend_profiles"`
 }
 
 // SettingsPlanRef names one plan of settings.
@@ -295,6 +296,8 @@ type Setting struct {
 	Max     *int64   `json:"max,omitempty"`
 	Pattern string   `json:"pattern,omitempty"`
 	Scope   string   `json:"scope"`
+	// Hint is advice about the value now, such as a DNS name over an IP for the server address (G17).
+	Hint string `json:"hint,omitempty"`
 }
 
 // Settings is settings.get's result, and settings.set's for the settings it changed. Endpoints are the server's

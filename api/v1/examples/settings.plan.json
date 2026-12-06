@@ -27,13 +27,13 @@
           "where": "server.conf",
           "field": "port",
           "old": "1194",
-          "new": "443"
+          "new": "1443"
         },
         {
-          "where": "firewall",
-          "field": "accept udp",
-          "old": "1194",
-          "new": "443"
+          "where": "config",
+          "field": "LINK_PORT",
+          "old": "8443",
+          "new": "8444"
         }
       ],
       "sessions_cut": 9,

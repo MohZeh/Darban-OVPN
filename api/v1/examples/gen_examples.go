@@ -71,10 +71,10 @@ var entry = v1.CreditEntry{ID: "f0e1d2c3b4a5469788796a5b4c3d2e1f", Time: now, Ag
 
 var job = v1.JobRef{Job: jobID}
 
-var setting = v1.Setting{SettingValue: v1.SettingValue{Key: "port", Value: "1194"}, Group: v1.GroupConfirm,
-	Restart: true, Kind: "number", Min: ptr(int64(1)), Max: ptr(int64(65535)), Scope: "node"}
+var setting = v1.Setting{SettingValue: v1.SettingValue{Key: "udp_port", Value: "1194"}, Group: v1.GroupConfirm,
+	Restart: true, Kind: "number", Min: ptr(int64(1024)), Max: ptr(int64(65535)), Scope: "node"}
 
-var change = v1.SettingsChange{Where: "server.conf", Field: "port", Old: "1194", New: "443"}
+var change = v1.SettingsChange{Where: "server.conf", Field: "port", Old: "1194", New: "1443"}
 
 // ex is one verb's example: its params and its result.
 type ex struct{ params, result any }
@@ -128,19 +128,23 @@ var examples = map[string]ex{
 
 	"settings.plan": {v1.SettingsPlanParams{Changes: []v1.SettingValue{{Key: "port", Value: "443"}}},
 		v1.SettingsPlan{Plan: "b7d9f1a3c5e24b6d8f0a2c4e6b8d0f13", Expires: now + 600, Changes: []v1.SettingsChange{change,
-			{Where: "firewall", Field: "accept udp", Old: "1194", New: "443"}}, SessionsCut: 9, ResendProfiles: true}},
+			{Where: "config", Field: "LINK_PORT", Old: "8443", New: "8444"}}, SessionsCut: ptr(9), ResendProfiles: true}},
 	"settings.apply":   {v1.SettingsPlanRef{Plan: "b7d9f1a3c5e24b6d8f0a2c4e6b8d0f13"}, v1.Applied{Plan: "b7d9f1a3c5e24b6d8f0a2c4e6b8d0f13", Deadline: now + 120}},
 	"settings.confirm": {v1.SettingsPlanRef{Plan: "b7d9f1a3c5e24b6d8f0a2c4e6b8d0f13"}, v1.Done{}},
 	"settings.pending": {v1.NoParams{}, v1.SettingsPending{Pending: &v1.Pending{Plan: "b7d9f1a3c5e24b6d8f0a2c4e6b8d0f13",
 		Deadline: now + 120, Left: 87, Changes: []v1.SettingsChange{change}}}},
-	"settings.get": {v1.NoParams{}, v1.Settings{Settings: []v1.Setting{setting,
-		{SettingValue: v1.SettingValue{Key: "blocked_countries", Values: []string{"ir"}}, Group: v1.GroupAtOnce, Kind: "list",
-			Choices: []string{"ir", "cn", "ru"}, Scope: "global"}}, Endpoints: []string{"vpn.example.com"}}},
-	"settings.set": {v1.SettingsSetParams{Changes: []v1.SettingValue{{Key: "share_lifetime", Value: "86400"}}},
-		v1.Settings{Settings: []v1.Setting{{SettingValue: v1.SettingValue{Key: "share_lifetime", Value: "86400"},
-			Group: v1.GroupAtOnce, Kind: "number", Min: ptr(int64(600)), Max: ptr(int64(2592000)), Scope: "global"}}}},
-	"dns.lists": {v1.NoParams{}, v1.NameLists{Lists: []v1.NameList{{ID: "abroad", Kind: "abroad", Refreshed: now - 3600, Size: 18342},
-		{ID: "own_blocked", Kind: "own_blocked", Refreshed: now - 86400, Size: 4}}}},
+	"settings.get": {v1.NoParams{}, v1.Settings{Settings: []v1.Setting{
+		{SettingValue: v1.SettingValue{Key: "server_address", Value: "203.0.113.10"}, Group: v1.GroupConfirm, Restart: true,
+			Kind: "text", Pattern: "^[A-Za-z0-9.-]{1,253}$", Scope: "node",
+			Hint: "a DNS name is better than an IP address: the server can move without breaking profiles already shared"},
+		setting,
+		{SettingValue: v1.SettingValue{Key: "countries", Values: []string{"ir"}}, Group: v1.GroupAtOnce, Kind: "list",
+			Pattern: "^[a-z]{2}$", Scope: "global"}}, Endpoints: []string{"vpn.example.com 1194 udp"}}},
+	"settings.set": {v1.SettingsSetParams{Changes: []v1.SettingValue{{Key: "link_hours", Value: "48"}}},
+		v1.Settings{Settings: []v1.Setting{{SettingValue: v1.SettingValue{Key: "link_hours", Value: "48"},
+			Group: v1.GroupAtOnce, Kind: "number", Min: ptr(int64(1)), Max: ptr(int64(72)), Scope: "global"}}}},
+	"dns.lists": {v1.NoParams{}, v1.NameLists{Lists: []v1.NameList{{ID: "abroad", Kind: "downloaded", Refreshed: now - 3600, Size: 18342},
+		{ID: "names_block", Kind: "own", Refreshed: 0, Size: 4}}}},
 	"dns.refresh": {v1.DNSRefreshParams{Lists: []string{"abroad"}}, job},
 	"geo.refresh": {v1.NoParams{}, job},
 

@@ -17,9 +17,16 @@ Usage: darban settings plan KEY=VALUE... [--json]
        darban settings confirm PLAN [--json]
        darban settings pending [--json]
        darban settings rollback [PLAN] [--boot] [--json]
-KEY is port, routing (full or split), client_dns (one or two IPv4 addresses), vpn_network (a private /24 such as
-10.9.0.0), data_ciphers, keepalive ("10 60") or verb (0 to 6). A plan says what changes and is good for 10 minutes;
-apply puts it in place, and without confirm within 120 seconds the change is rolled back.
+       darban settings set KEY=VALUE... [--json]
+A plan's KEY is port (a server on one protocol), udp_port, tcp_port, protocol (udp, tcp or both), routing (full or
+split), client_dns (one or two IPv4 addresses), vpn_network (a private /24 such as 10.9.0.0), data_ciphers, keepalive
+("10 60"), verb (0 to 6), tcp_mss (536 to 1460, 0 for the default), link_port, server_address or restart (yes). A plan
+says what changes and is good for 10 minutes; apply puts it in place, and without confirm within 120 seconds the
+change is rolled back.
+set changes the settings that apply at once, with no plan: download_ssh_host, download_ssh_port, download_ssh_user,
+client_days (0 for the default), link_hours, update_check, countries, country_direct, blocked_addresses, dns_server,
+dns_upstream, dns_tls, dns_force, dns_dnssec, name_lists, names_block and names_allow. A list is its items separated
+by spaces; an empty one is none.
 Exit status: 0 done, 1 failed, 2 usage, 3 done in part: the record "partial" says what is left.
 EOF2
 }
@@ -51,6 +58,7 @@ change_path() {
         server.conf) printf '%s\n' "$DARBAN_SERVER_CONF" ;;
         nat) printf '%s\n' "$CONFIG_DIR/nat.nft" ;;
         config) printf '%s\n' "$CONFIG_FILE" ;;
+        domain) printf '%s\n' "$DOMAIN_FILE" ;;
         *) return 1 ;;
     esac
 }
@@ -230,6 +238,145 @@ change_key_verb() {
     change_conf verb "$1" || return 1
     change_line server.conf verb "$old" "$1"
 }
+change_listener_port() {
+    # change_listener_port <udp|tcp> <port>: one of the listeners on another port, in any of the three forms, as the
+    # menu's Settings > 2 > 4 checks it.
+    local proto=$1 value=$2 udp tcp old share='' problem
+    udp=$(listener_port udp "$CHANGE_WORK/server.conf") || udp=''
+    tcp=$(listener_port tcp "$CHANGE_WORK/server.conf") || tcp=''
+    [[ $value =~ ^[0-9]{1,5}$ ]] || { warn "${proto}_port is a number from 1024 to 65535$( [[ $proto == tcp ]] && printf ', or 443')."; return "$ACT_INVALID"; }
+    value=$((10#$value))
+    if [[ $proto == udp ]]; then
+        [[ -n $udp ]] || { warn 'OpenVPN does not listen on UDP here: set protocol first, in the same plan before it.'; return "$ACT_INVALID"; }
+        old=$udp
+        valid_port "$value" || { warn 'The UDP port is a number from 1024 to 65535.'; return "$ACT_INVALID"; }
+        if [[ $value != "$old" ]] && darban_port_busy udp "$value"; then CHANGE_WHY=port_in_use; warn "UDP $value is in use by another program."; return "$ACT_CONFLICT"; fi
+        udp=$value
+    else
+        [[ -n $tcp ]] || { warn 'OpenVPN does not listen on TCP here: set protocol first, in the same plan before it.'; return "$ACT_INVALID"; }
+        old=$tcp
+        problem=$(tcp_port_problem "$value" "$old")
+        case $problem in
+            range) warn 'The TCP port is a number from 1024 to 65535, or 443.'; return "$ACT_INVALID" ;;
+            link) warn "TCP $value is the link port."; return "$ACT_INVALID" ;;
+            busy) CHANGE_WHY=port_in_use; warn "TCP $value is in use by another program."; return "$ACT_CONFLICT" ;;
+        esac
+        tcp=$value
+    fi
+    [[ $value != "$old" ]] || return 0
+    if [[ -n $tcp ]]; then share=$(conf_port_share "$CHANGE_WORK/server.conf" 2>/dev/null) || share=''; fi
+    conf_listeners_file "$udp" "$tcp" "$share" "$CHANGE_WORK/.t" "$CHANGE_WORK/server.conf" && mv -f -- "$CHANGE_WORK/.t" "$CHANGE_WORK/server.conf" || return 1
+    change_line server.conf "${proto}_port" "$old" "$value"
+    CHANGE_RESEND=true
+}
+change_key_udp_port() { change_listener_port udp "$1"; }
+change_key_tcp_port() { change_listener_port tcp "$1"; }
+change_key_protocol() {
+    # protocol=udp|tcp|both: the listeners of Settings > 2 > 3. A port the new form needs and the old one had not is a
+    # free one, as the menu offers it; the plan shows it, and a udp_port or tcp_port after it in the plan moves it.
+    local new=$1 mode udp tcp old_udp old_tcp version
+    case $new in udp|tcp|both) ;; *) warn 'protocol is udp, tcp or both.'; return "$ACT_INVALID" ;; esac
+    mode=$(server_mode "$CHANGE_WORK/server.conf") || { warn 'server.conf has no listener form this tool knows.'; return "$ACT_UNAVAILABLE"; }
+    [[ $new != "$mode" ]] || return 0
+    if [[ $new == both ]] && ! openvpn_at_least "$OPENVPN_BOTH_MIN"; then
+        version=$(openvpn_version) || version=''
+        warn "Both needs OpenVPN $OPENVPN_BOTH_MIN or newer; this server has ${version:-an unknown version}."
+        return "$ACT_UNAVAILABLE"
+    fi
+    if conf_port_share "$CHANGE_WORK/server.conf" >/dev/null 2>&1; then
+        warn "The TCP port is shared with the link page: change the protocol from the menu (Settings $S_CRUMB 2 $S_CRUMB 3), which moves the links too."
+        return "$ACT_CONFLICT"
+    fi
+    old_udp=$(listener_port udp "$CHANGE_WORK/server.conf") || old_udp=''
+    old_tcp=$(listener_port tcp "$CHANGE_WORK/server.conf") || old_tcp=''
+    udp=$old_udp tcp=$old_tcp
+    if [[ $new != tcp && -z $udp ]]; then udp=$(darban_free_port udp "$tcp" "$LINK_PORT"); fi
+    if [[ $new != udp && -z $tcp ]]; then tcp=$(darban_free_port tcp "$udp" "$LINK_PORT"); fi
+    if [[ $new == udp ]]; then tcp=''; fi
+    if [[ $new == tcp ]]; then udp=''; fi
+    conf_listeners_file "$udp" "$tcp" '' "$CHANGE_WORK/.t" "$CHANGE_WORK/server.conf" && mv -f -- "$CHANGE_WORK/.t" "$CHANGE_WORK/server.conf" || return 1
+    change_line server.conf protocol "$mode" "$new"
+    change_line server.conf udp_port "$old_udp" "$udp"
+    change_line server.conf tcp_port "$old_tcp" "$tcp"
+    CHANGE_RESEND=true
+}
+change_config_get() {
+    # change_config_get <setting>: its value in the plan's copy of the settings file, read as load_config reads it.
+    local CONFIG_FILE=$CHANGE_WORK/config
+    ( load_config >/dev/null 2>&1; (( ! CONFIG_UNCHECKED )) || exit 1; printf '%s' "${!1}" )
+}
+change_config_set() {
+    # change_config_set <setting> <value>: the plan's copy of the settings file with that setting changed, written by
+    # config_write as save_config writes it, so a plan and the menu give the same file.
+    local CONFIG_FILE=$CHANGE_WORK/config
+    ( load_config >/dev/null 2>&1; (( ! CONFIG_UNCHECKED )) || exit 1
+      printf -v "$1" '%s' "$2"; config_write "$CHANGE_WORK/.c" ) && mv -f -- "$CHANGE_WORK/.c" "$CHANGE_WORK/config"
+}
+change_need_config() {
+    [[ -f $CHANGE_WORK/config ]] && return 0
+    warn "$CONFIG_FILE is missing, so this setting cannot be planned. Set it from the menu."
+    return "$ACT_UNAVAILABLE"
+}
+change_key_link_port() {
+    # link_port=N: the TCP port of the link page (Settings > 4), as act_set_link_port checks it.
+    local value=$1 old tcp
+    change_need_config || return
+    valid_link_port "$value" || { warn 'link_port is a number from 1 to 65535.'; return "$ACT_INVALID"; }
+    value=$((10#$value))
+    if conf_port_share "$CHANGE_WORK/server.conf" >/dev/null 2>&1; then
+        warn "Links use the OpenVPN TCP port while it is shared with the link page: turn sharing off first (Settings $S_CRUMB 2 $S_CRUMB 5)."
+        return "$ACT_CONFLICT"
+    fi
+    tcp=$(listener_port tcp "$CHANGE_WORK/server.conf" 2>/dev/null) || tcp=''
+    if [[ $value == "$tcp" ]]; then warn "TCP $value is the OpenVPN TCP port."; return "$ACT_CONFLICT"; fi
+    old=$(change_config_get LINK_PORT) || return 1
+    [[ $value != "$old" ]] || return 0
+    if tcp_port_taken "$value"; then CHANGE_WHY=port_in_use; warn "TCP $value is already used by another program."; return "$ACT_CONFLICT"; fi
+    change_config_set LINK_PORT "$value" || return 1
+    change_line config LINK_PORT "$old" "$value"
+}
+change_key_tcp_mss() {
+    # tcp_mss=N, or 0 or empty for the default: the TCP MSS of the NAT rules (Advanced), written by darban_nat_rules
+    # as mss_apply writes them.
+    local value=$1 old net iface
+    change_need_config || return
+    if [[ $value == 0 ]]; then value=''; fi
+    if [[ -n $value ]] && ! config_valid tcp_mss "$value"; then
+        warn "tcp_mss is a whole number from $DARBAN_MSS_MIN to $DARBAN_MSS_MAX, or 0 for the default."
+        return "$ACT_INVALID"
+    fi
+    if [[ -n $value ]]; then value=$((10#$value)); fi
+    if [[ $value == "$DARBAN_MSS_DEFAULT" ]]; then value=''; fi
+    [[ -f $CHANGE_WORK/nat ]] || { warn 'NAT on this server was not set up by this tool, so it has no TCP MSS rule to change.'; return "$ACT_UNAVAILABLE"; }
+    old=$(change_config_get TCP_MSS) || return 1
+    [[ $value != "$old" ]] || return 0
+    net=$(darban_conf_net "$CHANGE_WORK/server.conf")
+    iface=$(darban_nat_iface "$CHANGE_WORK/nat" 2>/dev/null) || iface=''
+    if ! valid_ipv4 "${net:-}" || [[ ! $iface =~ ^[A-Za-z0-9_.@-]+$ ]]; then
+        warn 'server.conf has no single /24 VPN network, or NAT names no outgoing interface.'
+        return "$ACT_UNAVAILABLE"
+    fi
+    DARBAN_MSS=${value:-$DARBAN_MSS_DEFAULT} darban_nat_rules "$net" "$iface" >"$CHANGE_WORK/nat" || return 1
+    change_config_set TCP_MSS "$value" || return 1
+    change_line config TCP_MSS "$old" "$value"
+    change_line nat tcp_mss "${old:-$DARBAN_MSS_DEFAULT}" "${value:-$DARBAN_MSS_DEFAULT}"
+}
+change_key_server_address() {
+    # server_address=HOST: the address new profiles point to (Settings > 1), as act_set_domain writes it.
+    local value=${1,,} old
+    valid_server_address "$value" || { warn 'server_address is a hostname such as vpn.example.com, or an IPv4 address such as 203.0.113.10.'; return "$ACT_INVALID"; }
+    [[ -f $CHANGE_WORK/domain ]] || { warn "$DOMAIN_FILE is missing: set the server address from the menu first (Settings $S_CRUMB 1)."; return "$ACT_UNAVAILABLE"; }
+    old=$(head -n 1 "$CHANGE_WORK/domain")
+    [[ $value != "$old" ]] || return 0
+    printf '%s\n' "$value" >"$CHANGE_WORK/domain" || return 1
+    change_line domain address "$old" "$value"
+    CHANGE_RESEND=true
+}
+change_key_restart() {
+    # restart=yes: OpenVPN restarted, as Settings > 6 does, with the rollback of every plan around it.
+    [[ $1 == yes ]] || { warn 'restart takes yes.'; return "$ACT_INVALID"; }
+    change_line openvpn restart no yes
+}
 change_prepare() {
     # change_prepare <folder> <key=value>...: the current files and their hashes, then each key in its order on the
     # copies. Sets CHANGE_RESEND. Returns what the first key that is refused returns, with its reason said.
@@ -239,11 +386,13 @@ change_prepare() {
     CHANGE_RESEND=false
     : >"$CHANGE_WORK/changes"
     : >"$CHANGE_WORK/reads"
-    for name in server.conf nat config; do
+    for name in server.conf nat config domain; do
         printf '%s\t%s\n' "$name" "$(change_hash "$(change_path "$name")")" >>"$CHANGE_WORK/reads"
     done
     cp -- "$DARBAN_SERVER_CONF" "$CHANGE_WORK/server.conf" || return 1
     if [[ -f $CONFIG_DIR/nat.nft ]]; then cp -- "$CONFIG_DIR/nat.nft" "$CHANGE_WORK/nat" || return 1; fi
+    if [[ -f $CONFIG_FILE ]]; then cp -- "$CONFIG_FILE" "$CHANGE_WORK/config" || return 1; fi
+    if [[ -f $DOMAIN_FILE ]]; then cp -- "$DOMAIN_FILE" "$CHANGE_WORK/domain" || return 1; fi
     for pair in "$@"; do
         key=${pair%%=*} value=${pair#*=}
         case " $CHANGE_KEYS " in *" $key "*) ;; *) warn "No such key: $(safe_text "$key")."; return "$ACT_INVALID" ;; esac
@@ -258,9 +407,18 @@ change_prepare() {
         nft -c -f "$CHANGE_WORK/nat" >/dev/null 2>&1 || { warn 'nft refused the prepared NAT rules.'; return 1; }
         mv -f -- "$CHANGE_WORK/nat" "$CHANGE_WORK/files/nat" || return 1
     fi
-    rm -f -- "$CHANGE_WORK/server.conf" "$CHANGE_WORK/nat"
+    if [[ -f $CHANGE_WORK/config ]] && ! cmp -s -- "$CHANGE_WORK/config" "$CONFIG_FILE"; then
+        "$DARBAN_CORE" config check --file "$CHANGE_WORK/config" >/dev/null 2>&1 || { warn 'The prepared settings file has a value the schema refuses.'; return 1; }
+        mv -f -- "$CHANGE_WORK/config" "$CHANGE_WORK/files/config" || return 1
+    fi
+    if [[ -f $CHANGE_WORK/domain ]] && ! cmp -s -- "$CHANGE_WORK/domain" "$DOMAIN_FILE"; then
+        mv -f -- "$CHANGE_WORK/domain" "$CHANGE_WORK/files/domain" || return 1
+    fi
+    rm -f -- "$CHANGE_WORK/server.conf" "$CHANGE_WORK/nat" "$CHANGE_WORK/config" "$CHANGE_WORK/domain"
 }
-change_where() { case $1 in nat) printf 'NAT' ;; *) printf '%s' "$1" ;; esac; }
+change_where() {
+    case $1 in nat) printf 'NAT' ;; config) printf 'settings' ;; domain) printf 'server address' ;; openvpn) printf 'OpenVPN' ;; *) printf '%s' "$1" ;; esac
+}
 change_say() {
     # change_say <changes file>: the difference, for a person.
     local where field old new
@@ -546,6 +704,145 @@ act_settings_rollback() {
     return "$rc"
 }
 
+# ---------- group 2: darban settings set (G17) ----------
+# Each setter runs the act_ function of the menu's screen, under the CA lock the caller took, so the value now is the
+# one the file holds under the lock, never one a caller saw. A value that is the current one already changes nothing
+# and is not an error.
+settings_same() { info "$1 is $2 already; nothing changed."; record setting "$1" "${2:-none}"; }
+settings_set_download_ssh_host() {
+    if [[ $1 == "$DOWNLOAD_SSH_HOST" ]]; then settings_same download_ssh_host "$1"; return 0; fi
+    act_set_download_access "$1" "$DOWNLOAD_SSH_PORT" "$DOWNLOAD_SSH_USER"
+}
+settings_set_download_ssh_port() {
+    if [[ $1 == "$DOWNLOAD_SSH_PORT" ]]; then settings_same download_ssh_port "$1"; return 0; fi
+    act_set_download_access "$DOWNLOAD_SSH_HOST" "$1" "$DOWNLOAD_SSH_USER"
+}
+settings_set_download_ssh_user() {
+    if [[ $1 == "$DOWNLOAD_SSH_USER" ]]; then settings_same download_ssh_user "$1"; return 0; fi
+    act_set_download_access "$DOWNLOAD_SSH_HOST" "$DOWNLOAD_SSH_PORT" "$1"
+}
+settings_set_client_days() {
+    local value=${1:-0}
+    if [[ $value == 0 && -z $CLIENT_CERT_DAYS ]] || { [[ $value =~ ^[0-9]+$ ]] && [[ $((10#$value)) == "$CLIENT_CERT_DAYS" ]]; }; then
+        settings_same client_days "${CLIENT_CERT_DAYS:-default}"; return 0
+    fi
+    act_set_client_days "$value"
+}
+settings_set_link_hours() {
+    if [[ $1 =~ ^[0-9]{1,2}$ && $((10#$1)) == "$(link_hours)" ]]; then settings_same link_hours "$(link_hours)"; return 0; fi
+    act_set_link_hours "$1"
+}
+settings_set_update_check() {
+    case $1 in yes|no) ;; *) warn 'update_check is yes or no.'; return "$ACT_INVALID" ;; esac
+    if [[ $1 == "$UPDATE_CHECK" ]]; then settings_same update_check "$1"; return 0; fi
+    act_toggle_update_notice
+}
+settings_set_countries() {
+    local want
+    want=$(printf '%s' "$1" | tr -s ' ' | sed 's/^ //; s/ $//')
+    if [[ $want == "$BLOCK_COUNTRIES" ]]; then settings_same countries "$want"; return 0; fi
+    act_set_countries "$want"
+}
+settings_set_country_direct() {
+    if [[ $1 == "$COUNTRY_DIRECT" ]]; then settings_same country_direct "$1"; return 0; fi
+    act_set_country_mode "$1"
+}
+settings_set_blocked_addresses() {
+    # The whole list of the owner's own blocked addresses, each written as its network, in one change of the rules.
+    local item entry items=() list=()
+    read -ra items <<<"$1"
+    for item in "${items[@]}"; do
+        valid_block_entry "$item" || { warn "$(safe_text "$item") is not a public IPv4 address, or a range of them no larger than /8."; return "$ACT_INVALID"; }
+        entry=$("$DARBAN_CORE" geo entry "$item") || return "$ACT_INVALID"
+        [[ " ${list[*]} " == *" $entry "* ]] || list+=("$entry")
+    done
+    if (( ${#list[@]} > BLOCK_EXTRA_MAX )); then fail "At most $BLOCK_EXTRA_MAX addresses of your own can be blocked."; return "$ACT_INVALID"; fi
+    if [[ ${list[*]} == "$BLOCK_EXTRA" ]]; then settings_same blocked_addresses "$BLOCK_EXTRA"; return 0; fi
+    blocked_needs_full_tunnel || return "$ACT_CONFLICT"
+    blocked_commit "$BLOCK_COUNTRIES" "${list[*]}" || return
+    record setting blocked_addresses "${BLOCK_EXTRA:-none}"
+    audit "blocked destinations: own addresses ${BLOCK_EXTRA:-none}"
+    ok "Saved: $(address_label "$(blocked_extra_count)") of your own blocked. Applied at once."
+}
+settings_set_dns_server() {
+    local gateway
+    case $1 in yes|no) ;; *) warn 'dns_server is yes or no.'; return "$ACT_INVALID" ;; esac
+    if [[ $1 == "$DNS_SERVER" ]]; then settings_same dns_server "$1"; return 0; fi
+    if [[ $1 == no ]]; then act_dns_server_off; return; fi
+    conf_ready || return 1
+    conf_full_tunnel || { warn 'In a split tunnel, clients keep their own DNS. Switch to the full tunnel first (routing=full).'; return "$ACT_CONFLICT"; }
+    gateway=$(dns_gateway) || { warn "This works with a single 'server A.B.C.0 255.255.255.0' line in server.conf."; return "$ACT_UNAVAILABLE"; }
+    act_dns_server_on "$gateway"
+}
+settings_set_dns_upstream() {
+    local DNS_LIST=''
+    valid_dns "$1" || { warn 'dns_upstream is one or two IPv4 addresses, such as 1.1.1.1 9.9.9.9.'; return "$ACT_INVALID"; }
+    if [[ $DNS_LIST == "$(dns_upstream)" ]]; then settings_same dns_upstream "$DNS_LIST"; return 0; fi
+    act_set_dns_upstream "$DNS_LIST"
+}
+settings_dns_switch() {
+    # settings_dns_switch <setting> <name> <label> <yes|no>
+    case $4 in yes|no) ;; *) warn "$2 is yes or no."; return "$ACT_INVALID" ;; esac
+    if [[ $4 == "${!1}" ]]; then settings_same "$2" "$4"; return 0; fi
+    act_dns_toggle "$1" "$3"
+    # act_dns_toggle leaves a switch as it was when TLS cannot be checked with the upstream DNS, and says so.
+    [[ ${!1} == "$4" ]] || return "$ACT_CONFLICT"
+}
+settings_set_dns_tls() { settings_dns_switch DNS_TLS dns_tls 'DNS over TLS' "$1"; }
+settings_set_dns_force() { settings_dns_switch DNS_FORCE dns_force 'clients use it' "$1"; }
+settings_set_dns_dnssec() { settings_dns_switch DNS_DNSSEC dns_dnssec 'the DNSSEC check' "$1"; }
+settings_set_name_lists() {
+    local want
+    want=$(printf '%s' "$1" | tr -s ' ' | sed 's/^ //; s/ $//')
+    if [[ $want == "$NAME_LISTS" ]]; then settings_same name_lists "$want"; return 0; fi
+    act_set_name_lists "$want"
+}
+settings_own_names() {
+    # settings_own_names <block|allow> <names>: the whole list of the owner's own names of that kind, each checked by
+    # darban-core geo name, in one change of the zone, as act_own_name makes it.
+    local kind=$1 item entry items=() list=() block=$NAMES_BLOCK allow=$NAMES_ALLOW current
+    read -ra items <<<"$2"
+    for item in "${items[@]}"; do
+        entry=$("$DARBAN_CORE" geo name "$item") || { warn "$(safe_text "$item") is not a name, such as example.com."; return "$ACT_INVALID"; }
+        [[ " ${list[*]} " == *" $entry "* ]] || list+=("$entry")
+    done
+    if (( ${#list[@]} > NAMES_OWN_MAX )); then fail "At most $NAMES_OWN_MAX names of each kind."; return "$ACT_INVALID"; fi
+    if [[ $kind == block ]]; then current=$NAMES_BLOCK block="${list[*]}"; else current=$NAMES_ALLOW allow="${list[*]}"; fi
+    if [[ ${list[*]} == "$current" ]]; then settings_same "names_$kind" "$current"; return 0; fi
+    names_commit "$NAME_LISTS" "$block" "$allow" || return 1
+    record setting "names_$kind" "${list[*]:-none}"
+    audit "blocked names: $kind list ${list[*]}"
+    ok "Saved: $(names_count_label "${list[*]}") to $kind. $(names_effect)"
+}
+settings_set_names_block() { settings_own_names block "$1"; }
+settings_set_names_allow() { settings_own_names allow "$1"; }
+act_settings_set() {
+    # act_settings_set <key=value>...: the settings of group 2, each through the act_ function of its menu screen, in
+    # the order given, under the CA lock. Records: setting <key> <value> for each. ACT_INVALID: a key that is not of
+    # group 2; another code: what the first setting refused returns, and nothing was changed; ACT_PARTIAL: a later one
+    # was refused or stopped half way after others were changed, with a partial record for each that was not.
+    local pair key value i=0 rc=0
+    ca_lock || return 1
+    for pair in "$@"; do
+        key=${pair%%=*}
+        case " $SETTINGS_SET_KEYS " in *" $key "*) ;; *) warn "$(safe_text "$key") is not a setting that applies at once; a plan changes it (darban settings plan)."; return "$ACT_INVALID" ;; esac
+    done
+    for pair in "$@"; do
+        key=${pair%%=*} value=${pair#*=}
+        "settings_set_$key" "$value" || rc=$?
+        if (( rc != 0 )); then
+            if (( i == 0 && rc != ACT_PARTIAL )); then return "$rc"; fi
+            for pair in "${@:i+1}"; do
+                key=${pair%%=*}
+                if (( rc == ACT_PARTIAL )); then rc=0; continue; fi
+                record partial setting "$key" 'it was not changed' || true
+            done
+            return "$ACT_PARTIAL"
+        fi
+        i=$((i + 1))
+    done
+}
+
 # ---------- the command ----------
 settings_report() {
     # settings_report <status> <records>: with --json, the document of darban-core cli result on the real standard
@@ -587,7 +884,7 @@ settings_exec() {
     return "$rc"
 }
 settings_command() {
-    # settings_command plan|apply|confirm|pending|rollback [argument]...: darban settings.
+    # settings_command plan|apply|confirm|pending|rollback|set [argument]...: darban settings.
     local verb=${1:-} arg boot='' key
     local -a words=()
     case $verb in -h|--help|help|'') settings_usage; if [[ -z $verb ]]; then return 2; fi; return 0 ;; esac
@@ -599,6 +896,8 @@ settings_command() {
         case $arg in
             --json) SETTINGS_JSON=1 ;;
             --boot) [[ $verb == rollback ]] || { settings_bad '--boot is for settings rollback.'; return 2; }; boot=boot ;;
+            # What follows is words, never options: the machine interface passes the values of a request after it.
+            --) words+=("$@"); break ;;
             *) words+=("$arg") ;;
         esac
     done
@@ -608,6 +907,12 @@ settings_command() {
             for arg in "${words[@]}"; do
                 key=${arg%%=*}
                 [[ $arg == *=* ]] && [[ " $CHANGE_KEYS " == *" $key "* ]] || { settings_bad "$(safe_text "$arg") is not KEY=VALUE with a key of: $CHANGE_KEYS."; return 2; }
+            done ;;
+        set)
+            (( ${#words[@]} >= 1 )) || { settings_bad 'settings set takes at least one KEY=VALUE.'; return 2; }
+            for arg in "${words[@]}"; do
+                key=${arg%%=*}
+                [[ $arg == *=* ]] && [[ " $SETTINGS_SET_KEYS " == *" $key "* ]] || { settings_bad "$(safe_text "$arg") is not KEY=VALUE with a key of: $SETTINGS_SET_KEYS."; return 2; }
             done ;;
         apply|confirm) (( ${#words[@]} == 1 )) || { settings_bad "settings $verb takes the ID of a plan."; return 2; } ;;
         pending) (( ${#words[@]} == 0 )) || { settings_bad 'settings pending takes no argument.'; return 2; } ;;

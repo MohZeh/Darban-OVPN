@@ -10,8 +10,8 @@
     "params": {
       "changes": [
         {
-          "key": "share_lifetime",
-          "value": "86400"
+          "key": "link_hours",
+          "value": "48"
         }
       ]
     }
@@ -22,13 +22,13 @@
     "result": {
       "settings": [
         {
-          "key": "share_lifetime",
-          "value": "86400",
+          "key": "link_hours",
+          "value": "48",
           "group": 2,
           "restart": false,
           "kind": "number",
-          "min": 600,
-          "max": 2592000,
+          "min": 1,
+          "max": 72,
           "scope": "global"
         }
       ]

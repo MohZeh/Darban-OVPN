@@ -15,33 +15,39 @@
     "result": {
       "settings": [
         {
-          "key": "port",
+          "key": "server_address",
+          "value": "203.0.113.10",
+          "group": 3,
+          "restart": true,
+          "kind": "text",
+          "pattern": "^[A-Za-z0-9.-]{1,253}$",
+          "scope": "node",
+          "hint": "a DNS name is better than an IP address: the server can move without breaking profiles already shared"
+        },
+        {
+          "key": "udp_port",
           "value": "1194",
           "group": 3,
           "restart": true,
           "kind": "number",
-          "min": 1,
+          "min": 1024,
           "max": 65535,
           "scope": "node"
         },
         {
-          "key": "blocked_countries",
+          "key": "countries",
           "values": [
             "ir"
           ],
           "group": 2,
           "restart": false,
           "kind": "list",
-          "choices": [
-            "ir",
-            "cn",
-            "ru"
-          ],
+          "pattern": "^[a-z]{2}$",
           "scope": "global"
         }
       ],
       "endpoints": [
-        "vpn.example.com"
+        "vpn.example.com 1194 udp"
       ]
     }
   }

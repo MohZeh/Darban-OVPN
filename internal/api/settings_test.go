@@ -1,0 +1,159 @@
+//go:build linux
+
+package api
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	v1 "github.com/MohZeh/Darban-OVPN/api/v1"
+	"github.com/MohZeh/Darban-OVPN/internal/settings"
+)
+
+// settingsServer is a server whose settings are files of its own.
+func settingsServer(t *testing.T) *server {
+	t.Helper()
+	srv := newServer(t)
+	dir := t.TempDir()
+	put := func(name, text string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	srv.Host.Settings = settings.Files{
+		Config:     put("config", "LINK_HOURS=12\nBLOCK_COUNTRIES=ir\n"),
+		Address:    put("domain", "vpn.example.com\n"),
+		ServerConf: put("server.conf", "port 1543\nproto udp4\nserver 10.8.0.0 255.255.255.0\nverb 3\n"),
+		Endpoints:  filepath.Join(dir, "endpoints"),
+	}
+	srv.Host.Geo = dir
+	return srv
+}
+
+func TestSettingsGetReadsTheSchema(t *testing.T) {
+	srv := settingsServer(t)
+	var got v1.Settings
+	result(t, srv.panel(srv.owner, "settings.get", `{}`), &got)
+	by := map[string]v1.Setting{}
+	for _, s := range got.Settings {
+		by[s.Key] = s
+	}
+	if s := by["link_hours"]; s.Value != "12" || s.Group != v1.GroupAtOnce || s.Scope != "global" {
+		t.Errorf("link_hours: %+v", s)
+	}
+	if s := by["udp_port"]; s.Value != "1543" || s.Group != v1.GroupConfirm || !s.Restart || s.Scope != "node" {
+		t.Errorf("udp_port: %+v", s)
+	}
+	if s := by["server_address"]; s.Value != "vpn.example.com" || s.Hint != "" {
+		t.Errorf("a DNS name needs no hint: %+v", s)
+	}
+	if len(srv.asked) != 0 {
+		t.Errorf("settings.get ran darban: %v", srv.asked)
+	}
+}
+
+// A setting of group 3 never goes around plan, apply and confirm: settings.set refuses it before darban runs, and so
+// it refuses a value the schema refuses, a key twice and a key of no setting.
+func TestSettingsSetTakesGroupTwoOnly(t *testing.T) {
+	srv := settingsServer(t)
+	for what, params := range map[string]string{
+		"a key of group 3":      `{"changes":[{"key":"udp_port","value":"1544"}]}`,
+		"a value out of range":  `{"changes":[{"key":"link_hours","value":"73"}]}`,
+		"a key twice":           `{"changes":[{"key":"link_hours","value":"6"},{"key":"link_hours","value":"7"}]}`,
+		"no such key":           `{"changes":[{"key":"nothing","value":"1"}]}`,
+		"a hidden key":          `{"changes":[{"key":"share_id_in_profile","value":"yes"}]}`,
+		"a list as one value":   `{"changes":[{"key":"countries","value":"ir"}]}`,
+		"a value as a list":     `{"changes":[{"key":"link_hours","values":["6"]}]}`,
+		"nothing to change":     `{"changes":[]}`,
+		"restart without plan":  `{"changes":[{"key":"restart","value":"yes"}]}`,
+		"a country of 3 letter": `{"changes":[{"key":"countries","values":["irn"]}]}`,
+	} {
+		if resp := srv.panel(srv.owner, "settings.set", params); resp.Error != "invalid" {
+			t.Errorf("%s: %+v", what, resp)
+		}
+	}
+	if len(srv.asked) != 0 {
+		t.Fatalf("darban was asked %v", srv.asked)
+	}
+	srv.answer = `{"version":1,"kind":"result","command":"settings set","status":"ok","exit":0,"reason":null,"records":[` +
+		`{"kind":"setting","fields":{"name":"link_hours","value":"12"}}]}`
+	var got v1.Settings
+	result(t, srv.panel(srv.owner, "settings.set", `{"changes":[{"key":"link_hours","value":"12"},{"key":"countries","values":["ir","af"]}]}`), &got)
+	want := []string{"settings", "set", "--json", "--", "link_hours=12", "countries=ir af"}
+	if len(srv.asked) != 1 || !slices.Equal(srv.asked[0], want) {
+		t.Errorf("darban was asked %v, want %v", srv.asked, want)
+	}
+	if len(got.Settings) != 2 || got.Settings[0].Key != "link_hours" || got.Settings[1].Key != "countries" {
+		t.Errorf("the settings changed: %+v", got)
+	}
+	// A setting refused after another was changed is partial, never ok.
+	srv.answer = `{"version":1,"kind":"result","command":"settings set","status":"partial","exit":3,"reason":"error","records":[` +
+		`{"kind":"setting","fields":{"name":"link_hours","value":"6"}},` +
+		`{"kind":"partial","fields":{"what":"setting","id":"countries","detail":"it was not changed"}}]}`
+	resp := srv.panel(srv.owner, "settings.set", `{"changes":[{"key":"link_hours","value":"6"},{"key":"countries","values":["zz"]}]}`)
+	if resp.Status != v1.StatusPartial || len(resp.Partial) != 1 || resp.Partial[0].ID != "countries" {
+		t.Errorf("a half-done change: %+v", resp)
+	}
+}
+
+func TestSettingsPlanIsDarbansPlan(t *testing.T) {
+	srv := settingsServer(t)
+	if resp := srv.panel(srv.owner, "settings.plan", `{"changes":[{"key":"link_hours","value":"6"}]}`); resp.Error != "invalid" {
+		t.Errorf("a key of group 2 in a plan: %+v", resp)
+	}
+	if len(srv.asked) != 0 {
+		t.Fatalf("darban was asked %v", srv.asked)
+	}
+	id := "b7d9f1a3c5e24b6d8f0a2c4e6b8d0f13"
+	srv.answer = `{"version":1,"kind":"result","command":"settings plan","status":"ok","exit":0,"reason":null,"records":[` +
+		`{"kind":"plan","fields":{"id":"` + id + `","expires":"1796083800","sessions_cut":null,"resend_profiles":"true"}},` +
+		`{"kind":"change","fields":{"where":"server.conf","field":"udp_port","old":"1543","new":"1544"}},` +
+		`{"kind":"change","fields":{"where":"openvpn","field":"restart","old":"no","new":"yes"}}]}`
+	var plan v1.SettingsPlan
+	result(t, srv.panel(srv.owner, "settings.plan", `{"changes":[{"key":"udp_port","value":"1544"},{"key":"restart","value":"yes"}]}`), &plan)
+	want := []string{"settings", "plan", "--json", "--", "udp_port=1544", "restart=yes"}
+	if len(srv.asked) != 1 || !slices.Equal(srv.asked[0], want) {
+		t.Errorf("darban was asked %v, want %v", srv.asked, want)
+	}
+	if plan.Plan != id || plan.Expires != 1796083800 || plan.SessionsCut != nil || !plan.ResendProfiles || len(plan.Changes) != 2 ||
+		plan.Changes[0] != (v1.SettingsChange{Where: "server.conf", Field: "udp_port", Old: "1543", New: "1544"}) {
+		t.Errorf("the plan: %+v", plan)
+	}
+	// A file the plan read has changed: plan_stale, as darban says it.
+	srv.answer = `{"version":1,"kind":"result","command":"settings apply","status":"failed","exit":1,"reason":"plan_stale","records":[]}`
+	if resp := srv.panel(srv.owner, "settings.apply", `{"plan":"`+id+`"}`); resp.Error != "plan_stale" || resp.Code != "DRB-NET-202" {
+		t.Errorf("a stale plan: %+v", resp)
+	}
+	if resp := srv.panel(srv.owner, "settings.apply", `{"plan":"../x"}`); resp.Error != "invalid" {
+		t.Errorf("a plan that is no ID: %+v", resp)
+	}
+}
+
+func TestARefreshIsAJob(t *testing.T) {
+	srv := settingsServer(t)
+	if resp := srv.panel(srv.owner, "dns.refresh", `{"lists":["ads"]}`); resp.Error != "invalid" {
+		t.Errorf("a refresh of one list: %+v", resp)
+	}
+	job := "0123456789abcdef0123456789abcdef"
+	srv.answer = `{"version":1,"kind":"result","command":"job start","status":"ok","exit":0,"reason":null,"records":[` +
+		`{"kind":"job","fields":{"id":"` + job + `","what":"dns.refresh"}}]}`
+	var ref v1.JobRef
+	result(t, srv.panel(srv.owner, "dns.refresh", `{}`), &ref)
+	want := []string{"job", "start", "--json", "--", "dns.refresh"}
+	if ref.Job != job || len(srv.asked) != 1 || !slices.Equal(srv.asked[0], want) {
+		t.Errorf("the job %+v; darban was asked %v, want %v", ref, srv.asked, want)
+	}
+	srv.answer = `{"version":1,"kind":"result","command":"job start","status":"failed","exit":1,"reason":"busy","records":[]}`
+	if resp := srv.panel(srv.owner, "geo.refresh", `{}`); resp.Error != "busy" {
+		t.Errorf("a second job: %+v", resp)
+	}
+	var lists v1.NameLists
+	result(t, srv.panel(srv.owner, "dns.lists", `{}`), &lists)
+	if len(lists.Lists) != 5 {
+		t.Errorf("the lists: %+v", lists)
+	}
+}

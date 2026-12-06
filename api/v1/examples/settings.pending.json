@@ -22,7 +22,7 @@
             "where": "server.conf",
             "field": "port",
             "old": "1194",
-            "new": "443"
+            "new": "1443"
           }
         ]
       }

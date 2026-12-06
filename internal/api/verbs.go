@@ -16,6 +16,7 @@ import (
 	"github.com/MohZeh/Darban-OVPN/internal/identity"
 	"github.com/MohZeh/Darban-OVPN/internal/linkd"
 	"github.com/MohZeh/Darban-OVPN/internal/node"
+	"github.com/MohZeh/Darban-OVPN/internal/settings"
 	"github.com/MohZeh/Darban-OVPN/internal/strictjson"
 	"github.com/MohZeh/Darban-OVPN/internal/users"
 )
@@ -63,6 +64,9 @@ type Host struct {
 	Darban func(args ...string) ([]byte, error)
 	// QR is the QR code of a text, as SVG.
 	QR func(text string) (string, error)
+	// Settings are the files settings.get reads (G17); Geo is the folder of the name lists.
+	Settings settings.Files
+	Geo      string
 }
 
 // LocalHost is this server: its users, OpenVPN through server.conf, darban's command at path.
@@ -72,6 +76,9 @@ func LocalHost(usersDir, eventsDir, links, serverConf, darban string, id *identi
 		Node:   node.Local(serverConf),
 		Links:  links,
 		Events: &eventlog.Log{Dir: eventsDir},
+		Settings: settings.Files{Config: DefaultConfig, Address: DefaultAddress, ServerConf: serverConf,
+			Endpoints: DefaultEndpoints},
+		Geo: DefaultGeo,
 		Darban: func(args ...string) ([]byte, error) {
 			cmd := exec.Command(darban, args...)
 			var out bytes.Buffer

@@ -22,10 +22,17 @@ SSH session or the server itself. The code is `lib/darban/change.sh`; the verbs 
 The keys of G16 are those whose change is only a change of `server.conf` and of the NAT file, followed by a restart:
 `port` (a server that listens on one protocol), `routing` (`full` or `split`), `client_dns`, `vpn_network`,
 `data_ciphers`, `keepalive` and `verb`. Each is checked as its menu screen checks it, and prepared by the same code
-(`conf_set_directive`, `conf_listeners_file`, the NAT lines of `act_set_vpn_network`). The other settings of group 3
-(the protocol, `port-share`, the link port and certificate, the MSS, the server address) are wired in G17.
+(`conf_set_directive`, `conf_listeners_file`, the NAT lines of `act_set_vpn_network`).
 
-A plan lists every line that changes: where (`server.conf` or `nat`), the field, the old value and the new one. This tool
+G17 adds `udp_port` and `tcp_port` (one listener each), `protocol` (`udp`, `tcp` or `both`; a listener that is added
+gets a free port, and the protocol is refused while `port-share` is on), `link_port` and `tcp_mss` (written to the
+plan's copy of the settings file, `config`, by `config_write`, as the menu writes it; `tcp_mss` also regenerates the
+NAT file), `server_address` (the address file `/etc/darban/domain`, `domain`; the profiles are resent), and
+`restart=yes`, a plan that only restarts OpenVPN. `port-share` and the link certificate are not plan keys: both act on
+services (the link page, certbot) and not only on files, so the rollback of a plan could not undo them. They stay in
+the menu.
+
+A plan lists every line that changes: where (`server.conf`, `nat`, `config` or `domain`), the field, the old value and the new one. This tool
 never edits the host's firewall (`host_firewall_check`), so no plan has a `firewall` line; the menu warns about a port the
 firewall may block, as before. The effects are `sessions_cut`, the clients connected now, all of whom the restart
 disconnects (`-`, null, when OpenVPN's management interface cannot say), and `resend_profiles`, true for `port` and
@@ -37,8 +44,9 @@ All in `/var/lib/darban/settings` (`CHANGE_DIR`), mode 0700, written by root onl
 
 - `plans/<ID>/`: a plan, the ID 32 hexadecimal digits. `plan` holds its ID, when it was made, when it expires (10 minutes
   later) and its effects; `reads` holds the SHA-256 of every file the plan read (`server.conf`, the NAT file, the settings
-  file `/etc/darban/config`), or `absent`; `changes` holds the lines of the difference; `files/` holds the new
-  `server.conf` and NAT file (`nat`), only those that change. An expired plan is removed by the next plan and is `not_found`.
+  file `/etc/darban/config`, the address file `/etc/darban/domain`), or `absent`; `changes` holds the lines of the
+  difference; `files/` holds the new `server.conf`, NAT file (`nat`), settings file (`config`) and address file
+  (`domain`), only those that change. An expired plan is removed by the next plan and is `not_found`.
 - `pending/`: the change that waits for its confirmation. `record` holds the plan's ID, when it was applied, its deadline
   (applied + 120 seconds) and who applied it; `changes` its lines; `old/` the files as they were before, `new/` the files
   that were put. It is made as `pending.new/`, every file synced, and renamed to `pending/` in one rename, before the first

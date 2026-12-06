@@ -11,7 +11,7 @@ scr_set_domain() {
     info 'Only new or shared-again .ovpn files use this address.'
     info 'Use a DNS-only record (no Cloudflare orange-cloud proxy) for this VPN service.'
     say
-    prompt_valid 'New hostname or IP, e.g. vpn.example.com (Enter = cancel): ' valid_endpoint \
+    prompt_valid 'New hostname or IP, e.g. vpn.example.com (Enter = cancel): ' valid_server_address \
         'Enter a hostname such as vpn.example.com, or an IPv4 address such as 203.0.113.10.' || return 0
     value=${REPLY,,}
     [[ $value != "$old" ]] || { info 'Same as the current address; nothing changed.'; return 0; }
@@ -28,11 +28,12 @@ scr_set_domain() {
     confirm_choice "Save $value as the server address?" 'No, keep the current one' "Save $value" normal || { cancelled; return 0; }
     act_set_domain "$value" "$old"
 }
+valid_server_address() { config_valid server_address "$1"; }
 act_set_domain() {
     # act_set_domain <address> [the address before, for the audit log]: the address new profiles point to, under
     # the CA lock. Record: setting domain <address>. ACT_INVALID: not a hostname or an IPv4 address.
     local value=$1 old=${2-$(domain)} tmp
-    valid_endpoint "$value" || { warn 'Enter a hostname such as vpn.example.com, or an IPv4 address such as 203.0.113.10.'; return "$ACT_INVALID"; }
+    valid_server_address "$value" || { warn 'Enter a hostname such as vpn.example.com, or an IPv4 address such as 203.0.113.10.'; return "$ACT_INVALID"; }
     ca_lock || return 1
     tmp=$(mktemp "$CONFIG_DIR/.domain.XXXXXXXX") || return 1
     darban_tmp_register "$tmp"
@@ -44,9 +45,9 @@ act_set_domain() {
     ok 'Saved.'
     info 'Profiles downloaded earlier still use the old address; share them again (menu 5).'
 }
-valid_ssh_host() { valid_ipv4 "$1" || valid_domain "$1"; }
-valid_ssh_port() { [[ $1 =~ ^[0-9]{1,5}$ ]] && (( 10#$1 >= 1 && 10#$1 <= 65535 )); }
-valid_ssh_user() { [[ $1 =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; }
+valid_ssh_host() { config_valid download_ssh_host "$1"; }
+valid_ssh_port() { config_valid download_ssh_port "$1"; }
+valid_ssh_user() { config_valid download_ssh_user "$1"; }
 scr_set_download_access() {
     local host=$DOWNLOAD_SSH_HOST port=$DOWNLOAD_SSH_PORT user=$DOWNLOAD_SSH_USER
     info 'The SSH address, port and user that the download commands for a profile kept on the server use (scp, sftp). Set them when you reach this server by another name or port than the one shown. No restart is needed.'
