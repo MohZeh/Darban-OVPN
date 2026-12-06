@@ -214,6 +214,7 @@ printf 'DOWNLOAD_SSH_HOST=203.0.113.7\nDOWNLOAD_SSH_PORT=2222\nDOWNLOAD_SSH_USER
 sed -e "s#^DARBAN_LIB=.*#DARBAN_LIB=$E/lib#" -e "s#^DARBAN_PKI=.*#DARBAN_PKI=$P#" -e "s#^DARBAN_EASYRSA=.*#DARBAN_EASYRSA=$E/bin/easyrsa#" \
     -e "s#^DARBAN_SERVER_DIR=.*#DARBAN_SERVER_DIR=$E/server#" -e "s#^DARBAN_LOCK=.*#DARBAN_LOCK=$E/run/lock#" -e "s#^DARBAN_SETUP_LOCK=.*#DARBAN_SETUP_LOCK=$E/run/setup-lock#" \
     -e "s#^DARBAN_RESTORE_JOURNAL=.*#DARBAN_RESTORE_JOURNAL=$E/varlib/restore.journal#" \
+    -e "s#^DARBAN_DATA_FORMAT_FILE=.*#DARBAN_DATA_FORMAT_FILE=$E/varlib/data-format#" \
     -e "s#^DARBAN_BLOCKED=.*#DARBAN_BLOCKED=$E/cfg/blocked.v4#" -e "s#^DARBAN_DNS_REDIRECT=.*#DARBAN_DNS_REDIRECT=$E/cfg/dns-redirect#" \
     -e "s#^DARBAN_CONFIG=.*#DARBAN_CONFIG=$E/cfg/config#" \
     "$SRC/lib/common.sh" > "$E/lib/common.sh"

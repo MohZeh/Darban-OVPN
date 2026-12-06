@@ -1326,7 +1326,11 @@ done
 systemctl is-active --quiet "$UNIT"
 # T34 and C.12.12: the version restored here has no connection events, as rc.10: their units go first, and the
 # script and its lines stay, so every client still connects.
+# The install marked the server with its data format, and numbered the copy of the version it replaced (B4-01); this code
+# reads the same format, so going back to it is allowed.
+[[ $(cat /var/lib/darban/data-format) == "$(awk -F= '$1 == "DARBAN_DATA_FORMAT" {print $2; exit}' lib/common.sh)" ]]
 newest=$(find /var/backups/darban -mindepth 1 -maxdepth 1 -type d | sort | tail -n 1)
+[[ $(cat "$newest/sequence") =~ ^[0-9]+$ ]] || { echo 'FAIL: the stored copy has no sequence number.'; exit 1; }
 rm -f "$newest/units/"darban-events* "$newest/units/"darban-sweep* "$newest/units/"run-darban*
 printf '9\n4\n2\n' | darban | tee "$LOG/restore.log"
 [[ $(darban version) == "$current" ]]

@@ -111,6 +111,36 @@ echo 'PASS: a file rc.10 kept gets its whole time after the update, and its firs
 
 # T34, L11 and C.12.12: Restore previous version goes back to the real rc.10. This code removes the units of
 # connection events first; the script and its lines stay; rc.10's link service ends a link by asking OpenVPN.
+# B4-01: rc.10 reads data format 1 only, and the update marked the server with the format of this code, so going back
+# is refused before anything changes; the stored copy stays.
+format=$(awk -F= '$1 == "DARBAN_DATA_FORMAT" {print $2; exit}' lib/common.sh)
+[[ $(cat /var/lib/darban/data-format) == "$format" ]]
+entry_before=$(sha256sum </usr/local/sbin/darban)
+gen_before=$(grep "^DARBAN_GEN='" /usr/local/sbin/darban)
+copies_before=$(find /var/backups/darban -mindepth 1 -maxdepth 1 -type d | sort | tr '\n' ' ')
+printf '9\n4\n0\n0\n' | darban 2>&1 | tee "$LOG/restore-refused.log"
+grep -F 'Going back to v1.0.0-rc.10 is not possible.' "$LOG/restore-refused.log" >/dev/null
+grep -F 'would lose the names of clients, and the users and their profiles' "$LOG/restore-refused.log" >/dev/null
+if grep -F 'Restored v' "$LOG/restore-refused.log" >/dev/null; then echo 'FAIL: a refused restore said it restored.'; exit 1; fi
+# Nothing changed: the version, the manager and its generation, the stored copies, and the marker.
+[[ $(darban version) != 1.0.0-rc.10 ]]
+[[ $(sha256sum </usr/local/sbin/darban) == "$entry_before" && $(grep "^DARBAN_GEN='" /usr/local/sbin/darban) == "$gen_before" ]] || { echo 'FAIL: a refused restore changed the manager.'; exit 1; }
+[[ $(find /var/backups/darban -mindepth 1 -maxdepth 1 -type d | sort | tr '\n' ' ') == "$copies_before" ]] || { echo 'FAIL: a refused restore changed the stored copies.'; exit 1; }
+[[ $(cat /var/lib/darban/data-format) == "$format" ]]
+echo 'PASS: going back to rc.10, which cannot read the data of this code, is refused, and nothing changed.'
+# A restore that is allowed, against real files: this code installed a second time stores itself as the previous
+# version, which reads the same data format, so going back to it succeeds, and the copy of rc.10 is still there.
+bash setup/install.sh >"$LOG/second-install.log" 2>&1
+copies_after_install=$(find /var/backups/darban -mindepth 1 -maxdepth 1 -type d | wc -l)
+printf '9\n4\n2\n' | darban 2>&1 | tee "$LOG/restore-same-format.log"
+grep -F "Restored v$(cat VERSION)." "$LOG/restore-same-format.log" >/dev/null
+[[ $(find /var/backups/darban -mindepth 1 -maxdepth 1 -type d | wc -l) == $((copies_after_install - 1)) ]] || { echo 'FAIL: the copy that was restored is not used up.'; exit 1; }
+[[ $(darban version) == "$(cat VERSION)" && $(cat /var/lib/darban/data-format) == "$format" ]]
+darban status >/dev/null
+echo 'PASS: going back to a version that reads the same data format is allowed, and it works.'
+# The rest of this test is about the units and the link service of the version restored, not about its data: the marker
+# is taken away, as on a server whose data never left the format rc.10 reads.
+rm -f /var/lib/darban/data-format
 printf '9\n4\n2\n' | darban | tee "$LOG/restore.log"
 [[ $(darban version) == 1.0.0-rc.10 ]]
 grep 'does not use connection events' "$LOG/restore.log" >/dev/null

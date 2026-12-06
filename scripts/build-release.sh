@@ -46,8 +46,13 @@ pack darban-ovpn.tar.gz amd64 arm64
 sed "s/^RELEASE_TAG=.*/RELEASE_TAG=v$version/" setup/get.sh > "$out/get.sh"
 grep -qx "RELEASE_TAG=v$version" "$out/get.sh" || { echo 'Could not write the version into get.sh.' >&2; exit 1; }
 cp VERSION "$out/VERSION"
+# The format of the data this version keeps, which the update screen of an installed version reads before it asks:
+# a release that raises it cannot be undone by Restore previous version.
+data_format=$(awk -F= '$1 == "DARBAN_DATA_FORMAT" {print $2; exit}' lib/common.sh)
+[[ $data_format =~ ^[0-9]{1,3}$ ]] || { echo 'lib/common.sh has no DARBAN_DATA_FORMAT.' >&2; exit 1; }
+printf '%s\n' "$data_format" > "$out/DATA-FORMAT"
 # This version's section of the changelog, shown by the tool before it updates itself.
 awk -v v="## [$version]" 'index($0, v) == 1 {on=1; next} /^## / {on=0} on' CHANGELOG.md | sed '/./,$!d' > "$out/RELEASE-NOTES.txt"
 [[ -s $out/RELEASE-NOTES.txt ]] || { echo "CHANGELOG.md has no section for $version." >&2; exit 1; }
-(cd "$out" && sha256sum darban-ovpn.tar.gz darban-ovpn-amd64.tar.gz darban-ovpn-arm64.tar.gz get.sh VERSION RELEASE-NOTES.txt > SHA256SUMS)
+(cd "$out" && sha256sum darban-ovpn.tar.gz darban-ovpn-amd64.tar.gz darban-ovpn-arm64.tar.gz get.sh VERSION DATA-FORMAT RELEASE-NOTES.txt > SHA256SUMS)
 cat "$out/SHA256SUMS"

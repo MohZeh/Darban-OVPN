@@ -20,6 +20,15 @@ DARBAN_SETUP_LOCK=/run/darban-setup.lock
 DARBAN_RESTORE_JOURNAL=/var/lib/darban/restore.journal
 # Set only by the restore itself, which may hold the lock while its journal is there.
 DARBAN_RESTORE_OWNER=0
+
+# The format of what this tool keeps in /var/lib/darban: the records of the clients, the users and their profiles, the
+# identity directory. This is the highest format this version reads and writes. A version that changes any of them for
+# an older version's reader raises it, in the same change. v1.0.x has no such line and reads format 1 only. Restore
+# previous version compares it with the server's own marker, and refuses a version that reads less (B4-01).
+# Keep it one plain line, as it is: the stored copy of a version is judged by reading this line from its own files.
+DARBAN_DATA_FORMAT=2
+# The format of this server's data, written by every install and raised by whatever raises it. It never goes down.
+DARBAN_DATA_FORMAT_FILE=/var/lib/darban/data-format
 DARBAN_TMP_FILES=()
 # Only 'darban-crl-maintain --renew --allow-crl-shrink' sets this; it is never read from the environment.
 DARBAN_ALLOW_CRL_SHRINK=0
@@ -111,6 +120,58 @@ darban_core_place() {
     # whole binary, the old one or the new one.
     [[ -n $1 ]] || return 0
     mv -f -- "$1" "$2" || { rm -f -- "$1"; darban_error "Could not put the new darban-core in place at $2."; return 1; }
+}
+darban_data_format() {
+    # darban_data_format: the format of this server's data. A server with no marker is of format 1, as every v1.0.x
+    # one; a marker that is not a number is taken as the format of this version, so nothing older is trusted with it.
+    local value=''
+    if [[ ! -e $DARBAN_DATA_FORMAT_FILE ]]; then printf '1\n'; return 0; fi
+    IFS= read -r value <"$DARBAN_DATA_FORMAT_FILE" || true
+    if [[ $value =~ ^[0-9]{1,3}$ ]] && (( 10#$value >= 1 )); then printf '%d\n' "$((10#$value))"; else printf '%s\n' "$DARBAN_DATA_FORMAT"; fi
+}
+darban_data_format_mark() {
+    # darban_data_format_mark: raises the marker to the format of this version; never lowers it. One rename.
+    local now temp
+    now=$(darban_data_format)
+    if (( now >= DARBAN_DATA_FORMAT )); then return 0; fi
+    mkdir -p -- "${DARBAN_DATA_FORMAT_FILE%/*}" || { darban_error "Could not make ${DARBAN_DATA_FORMAT_FILE%/*}."; return 1; }
+    temp=$(mktemp -- "$DARBAN_DATA_FORMAT_FILE.XXXXXXXX") || { darban_error 'Could not make a temp file for the data format.'; return 1; }
+    if printf '%s\n' "$DARBAN_DATA_FORMAT" >"$temp" && mv -f -- "$temp" "$DARBAN_DATA_FORMAT_FILE"; then return 0; fi
+    rm -f -- "$temp"
+    darban_error "Could not write $DARBAN_DATA_FORMAT_FILE."
+    return 1
+}
+darban_stored_data_format() {
+    # darban_stored_data_format <lib/common.sh of a stored version>: the highest data format that version reads. A copy
+    # with no such line, as every v1.0.x, or one that cannot be read, reads format 1 only.
+    local value=''
+    if [[ -f $1 ]]; then value=$(awk -F= '$1 == "DARBAN_DATA_FORMAT" {print $2; exit}' "$1" 2>/dev/null) || value=''; fi
+    if [[ $value =~ ^[0-9]{1,3}$ ]] && (( 10#$value >= 1 )); then printf '%d\n' "$((10#$value))"; else printf '1\n'; fi
+}
+darban_backup_sequence() {
+    # darban_backup_sequence <folder of a stored version>: its number in the order the installs stored them, or 0 for
+    # one stored before the number was written.
+    local seq=0
+    if [[ -f $1/sequence ]]; then IFS= read -r seq <"$1/sequence" || true; fi
+    if [[ $seq =~ ^[0-9]{1,9}$ ]]; then printf '%d\n' "$((10#$seq))"; else printf '0\n'; fi
+}
+darban_backups_ordered() {
+    # darban_backups_ordered <folder of the stored versions>: each stored version's folder, the oldest first. The order
+    # is the number each install gave its copy, never the clock, which may have moved back; copies without a number
+    # come first, by name, and so do two with the same number.
+    local dir
+    for dir in "$1"/*; do
+        [[ -d $dir ]] || continue
+        printf '%09d\t%s\n' "$(darban_backup_sequence "$dir")" "$dir"
+    done | LC_ALL=C sort | cut -f2-
+}
+darban_generation_stale() {
+    # darban_generation_stale <entry script> <generation of this process>: true when the script installed now carries
+    # another generation than the one this process started with, that is, the files were replaced meanwhile.
+    local now
+    [[ -n ${2-} ]] || return 1
+    now=$(sed -n "s/^DARBAN_GEN='\([^']*\)'\$/\1/p" "$1" 2>/dev/null | head -n 1) || now=''
+    [[ -n $now && $now != "$2" ]]
 }
 # How a file the manager sources ends once installed, with the generation of the install for @GEN@. bin/darban and
 # darban-crl-maintain count the files they sourced from their own generation, and a run that met another waits and

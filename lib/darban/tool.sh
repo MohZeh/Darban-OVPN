@@ -163,6 +163,16 @@ update_summary() {
     fi
     printf 'not checked yet\n'
 }
+update_raises_data_format() {
+    # update_raises_data_format <version>: the release says it keeps the data in a newer format than this server's. A
+    # release without that file, or one that cannot be read, says nothing, and so does this.
+    local format have
+    format=$(curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --max-time 20 "$DARBAN_URL/releases/download/v$1/DATA-FORMAT" 2>/dev/null | head -c 8 | tr -d '[:space:]') || return 1
+    [[ $format =~ ^[0-9]{1,3}$ ]] || return 1
+    have=$(darban_data_format)
+    if (( have < DARBAN_DATA_FORMAT )); then have=$DARBAN_DATA_FORMAT; fi
+    (( 10#$format > have ))
+}
 show_release_notes() {
     # Escape sequences are removed: this text comes from the network and goes straight to a root terminal.
     local notes
@@ -201,6 +211,11 @@ scr_update_tool() {
     fi
     show_release_notes "$latest"
     say
+    # A release that keeps the data in a newer format than this server has cannot be undone by Restore previous version.
+    if update_raises_data_format "$latest"; then
+        warn "This update changes how the server keeps its data. After it, going back to v$DARBAN_VERSION will not be possible: that version cannot read the new data, and Restore previous version will refuse."
+        say
+    fi
     if events_lines_on || events_blocker >/dev/null; then
         info 'Only this tool is replaced. OpenVPN is not restarted, and clients, the PKI and the CRL stay as they are.'
     else
@@ -221,19 +236,39 @@ act_update_install() {
     record updated "$1"
     audit "updated: v$DARBAN_VERSION -> v$1"
 }
-scr_restore_previous() {
-    # Backups are named by time, so the last one is what the latest update replaced.
-    local newest='' dir version without_events=0 core_new=''
+previous_stored_version() {
+    # previous_stored_version: the folder of the version the latest update replaced, by the order the installs gave
+    # their copies and not by their names, which come from the clock. Prints nothing when none is stored.
+    local dir newest=''
     if [[ -d $BACKUP_ROOT ]]; then
-        for dir in "$BACKUP_ROOT"/*; do
+        while IFS= read -r dir; do
             if [[ -f $dir/sbin/darban ]]; then newest=$dir; fi
-        done
+        done < <(darban_backups_ordered "$BACKUP_ROOT")
     fi
+    if [[ -n $newest ]]; then printf '%s\n' "$newest"; fi
+}
+restore_format_refused() {
+    # restore_format_refused <folder of the stored version> <its version>: when that version reads an older data format
+    # than this server's, says why and returns 0. Otherwise 1 and no word (B4-01).
+    local server stored
+    server=$(darban_data_format)
+    stored=$(darban_stored_data_format "$1/lib/common.sh")
+    (( stored < server )) || return 1
+    fail "Going back to v${2:-unknown} is not possible. It cannot read the data this server keeps now, so going back would lose the names of clients, and the users and their profiles."
+    info 'Nothing was changed. To use that version anyway, restore a backup of this server made while it was installed, then install that version.'
+    return 0
+}
+scr_restore_previous() {
+    # The copies are ordered by the number each install gave its own, so the last one is what the latest update replaced.
+    local newest version without_events=0 rc=0
+    newest=$(previous_stored_version)
     if [[ -z $newest ]]; then info 'No previous version is stored on this server.'; return 0; fi
     version=$(awk -F= '$1=="DARBAN_VERSION" {print $2; exit}' "$newest/sbin/darban")
     kv Installed "v$DARBAN_VERSION"
     kv Previous "v${version:-unknown}"
     say
+    # Said before it asks: the action checks again under the lock.
+    if restore_format_refused "$newest" "$version"; then return "$ACT_UNAVAILABLE"; fi
     info 'Only this tool is replaced. OpenVPN is not restarted, and clients, the PKI and the CRL stay as they are.'
     # A version without connection events: their units go first, by this version, which knows them.
     if events_units_installed && [[ ! -e $newest/units/darban-events.path ]]; then
@@ -245,17 +280,28 @@ scr_restore_previous() {
     fi
     say
     confirm_choice "Go back to v${version:-unknown}?" 'No, keep this version' 'Restore the previous version' caution restore || { cancelled; return 0; }
-    act_restore_previous "$newest" "$version" "$without_events"
-    ok "Restored v${version:-unknown}. Start it again: $(cmd sudo darban)"
+    act_restore_previous "$newest" "$version" "$without_events" || rc=$?
+    case $rc in
+        0) ok "Restored v${version:-unknown}. Start it again: $(cmd sudo darban)" ;;
+        # The files are back and the program that ran is the old one: it ends here, saying what is left.
+        "$ACT_PARTIAL") warn "v${version:-unknown} is back, but the link service did not start again. Start it again: $(cmd sudo darban)" ;;
+        *) return "$rc" ;;
+    esac
     exit "$RC_QUIT"
 }
 act_restore_previous() {
     # act_restore_previous <folder of the stored version> <its version> <1 when it has no connection events, else 0>:
     # the version the latest update replaced, put back, under the CA lock. Record: restored_version <version>.
     # 1: nothing was changed, or the restore did not finish and the files are still in the folder.
-    local newest=$1 version=$2 without_events=$3 core_new=''
+    # ACT_UNAVAILABLE: that version cannot read this server's data format (B4-01); nothing was changed.
+    # ACT_PARTIAL: it is back, but the link service that ran did not come back, and the folder is kept for it.
+    # Records: restored_version <version>, or partial links <version> <what failed>.
+    local newest=$1 version=$2 without_events=$3 core_new='' links_back=1
     [[ -f $newest/sbin/darban ]] || { warn "$newest holds no version of this tool."; return "$ACT_NOT_FOUND"; }
     ca_lock || return 1
+    # Judged by the format of the data, and not by the version number, again under the lock: an update may have raised
+    # it since the screen looked.
+    if restore_format_refused "$newest" "$version"; then return "$ACT_UNAVAILABLE"; fi
     # Its darban-core, when it has one, runs once from a copy beside the installed one before anything changes: one
     # that does not run here leaves this version whole. A version without one leaves this one's, which it never runs.
     if [[ -e $newest/lib/darban-core ]]; then
@@ -282,8 +328,24 @@ act_restore_previous() {
         return 1
     }
     systemctl daemon-reload
-    # A link service that runs goes on with the program of the version restored, which serves the same link files.
-    if systemctl is-active --quiet darban-links.service 2>/dev/null; then systemctl restart darban-links.service >/dev/null 2>&1 || true; fi
+    # A link service that runs goes on with the program of the version restored, which serves the same link files. It
+    # must be running again afterwards: a restart that failed, or one whose service stopped at once, is a result of its
+    # own, and the stored copy stays (N30-09).
+    if systemctl is-active --quiet darban-links.service 2>/dev/null; then
+        if ! systemctl restart darban-links.service >/dev/null 2>&1; then
+            links_back=0
+        else
+            sleep "${DARBAN_LINKS_SETTLE:-1}"
+            systemctl is-active --quiet darban-links.service 2>/dev/null || links_back=0
+        fi
+    fi
+    if (( ! links_back )); then
+        critical_end
+        audit "restored previous version: v$DARBAN_VERSION -> v${version:-unknown}, the link service did not start again"
+        urgent "The link service did not start again on v${version:-unknown}. Links that are open stop working until it runs. See: journalctl -u darban-links.service. The stored copy is kept in $newest."
+        record partial links "${version:-unknown}" 'the previous version is back, but the link service did not start again'
+        return "$ACT_PARTIAL"
+    fi
     rm -rf -- "$newest"
     critical_end
     record restored_version "${version:-unknown}"
