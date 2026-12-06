@@ -13,7 +13,7 @@ const (
 )
 
 var (
-	ansi      = regexp.MustCompile(`\x1b(\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\)|[@-Z\-_])`)
+	ansi      = regexp.MustCompile(`\x1b(\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|[@-Z\\-_])`)
 	address   = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://\S*`)
 	assigned  = regexp.MustCompile(`(?i)\b(token|secret|password|passphrase|key)(\s*[=:]\s*)\S+`)
 	ageSecret = regexp.MustCompile(`AGE-SECRET-KEY-\S+`)
