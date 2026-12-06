@@ -800,16 +800,16 @@ settings_set_name_lists() {
 settings_own_names() {
     # settings_own_names <block|allow> <names>: the whole list of the owner's own names of that kind, each checked by
     # darban-core geo name, in one change of the zone, as act_own_name makes it.
-    local kind=$1 item entry items=() list=() block=$NAMES_BLOCK allow=$NAMES_ALLOW current
+    local kind=$1 item entry items=() list=() new_block=$NAMES_BLOCK new_allow=$NAMES_ALLOW current
     read -ra items <<<"$2"
     for item in "${items[@]}"; do
         entry=$("$DARBAN_CORE" geo name "$item") || { warn "$(safe_text "$item") is not a name, such as example.com."; return "$ACT_INVALID"; }
         [[ " ${list[*]} " == *" $entry "* ]] || list+=("$entry")
     done
     if (( ${#list[@]} > NAMES_OWN_MAX )); then fail "At most $NAMES_OWN_MAX names of each kind."; return "$ACT_INVALID"; fi
-    if [[ $kind == block ]]; then current=$NAMES_BLOCK block="${list[*]}"; else current=$NAMES_ALLOW allow="${list[*]}"; fi
+    if [[ $kind == block ]]; then current=$NAMES_BLOCK new_block="${list[*]}"; else current=$NAMES_ALLOW new_allow="${list[*]}"; fi
     if [[ ${list[*]} == "$current" ]]; then settings_same "names_$kind" "$current"; return 0; fi
-    names_commit "$NAME_LISTS" "$block" "$allow" || return 1
+    names_commit "$NAME_LISTS" "$new_block" "$new_allow" || return 1
     record setting "names_$kind" "${list[*]:-none}"
     audit "blocked names: $kind list ${list[*]}"
     ok "Saved: $(names_count_label "${list[*]}") to $kind. $(names_effect)"
@@ -821,7 +821,7 @@ act_settings_set() {
     # the order given, under the CA lock. Records: setting <key> <value> for each. ACT_INVALID: a key that is not of
     # group 2; another code: what the first setting refused returns, and nothing was changed; ACT_PARTIAL: a later one
     # was refused or stopped half way after others were changed, with a partial record for each that was not.
-    local pair key value i=0 rc=0
+    local pair rest key value i=0 rc=0
     ca_lock || return 1
     config_checked || { fail "$CONFIG_WHY. Nothing was changed."; return "$ACT_UNAVAILABLE"; }
     for pair in "$@"; do
@@ -833,10 +833,11 @@ act_settings_set() {
         "settings_set_$key" "$value" || rc=$?
         if (( rc != 0 )); then
             if (( i == 0 && rc != ACT_PARTIAL )); then return "$rc"; fi
-            for pair in "${@:i+1}"; do
-                key=${pair%%=*}
-                if (( rc == ACT_PARTIAL )); then rc=0; continue; fi
-                record partial setting "$key" 'it was not changed' || true
+            # The one that stopped wrote its own partial record when it was done in part; each after it was not
+            # changed at all.
+            if (( rc != ACT_PARTIAL )); then record partial setting "$key" 'it was not changed' || true; fi
+            for rest in "${@:i+2}"; do
+                record partial setting "${rest%%=*}" 'it was not changed' || true
             done
             return "$ACT_PARTIAL"
         fi
