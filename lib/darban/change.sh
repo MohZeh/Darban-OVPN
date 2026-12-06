@@ -37,6 +37,14 @@ change_held() {
     fail 'A change of settings waits for its confirmation, so nothing else changes them now. See it: sudo darban settings pending'
     return 1
 }
+change_held_version() {
+    # For Restore previous version: an older version may have no "darban settings", and then neither the timer nor the
+    # boot unit could roll the change back. So it waits until the change is confirmed or rolled back.
+    change_waiting || return 0
+    fail 'A change of settings waits for its confirmation. Confirm it, or let it roll back, before going back to an older version. See it: sudo darban settings pending'
+    info 'Nothing was changed.'
+    return 1
+}
 change_path() {
     # change_path <name>: where the file of a plan goes.
     case $1 in

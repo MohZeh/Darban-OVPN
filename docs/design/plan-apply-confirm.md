@@ -105,7 +105,9 @@ tries again.
 A rollback puts back whole files. So while `pending/` exists, every other writer of `server.conf` and of the NAT file
 refuses, and says a change waits for its confirmation: the settings of the menu (`new_conf_file`, `conf_apply`), the MSS
 (`mss_apply`), blocked destinations (`blocked_apply`), the DNS pushed by DNS on this server, and a restore of the CA
-(`act_restore_apply`). The menu itself shows the plan of a change before it asks, and applies it as before: the person
+(`act_restore_apply`). Restore previous version refuses too (`change_held_version`), before it asks and again under the
+CA lock: an older version may have no `darban settings`, and then neither the timer nor the boot unit could roll the
+change back. The menu itself shows the plan of a change before it asks, and applies it as before: the person
 who answers is at the terminal.
 
 ## The locks

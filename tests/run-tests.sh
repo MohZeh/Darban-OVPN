@@ -10144,6 +10144,27 @@ test_g16_the_menu_shows_the_plan_before_it_asks() {
     rc_is 'before it asks' 0 "$?"
     grep -q '^server 10.8.0.0 255.255.255.0' "$SERVER_CONF"; rc_is 'and a No changes nothing' 0 "$?"
 }
+test_g16_restore_previous_version_waits_for_a_waiting_change() {
+    # An older version may have no "darban settings": while a change waits, going back to it would leave that change
+    # with nothing to roll it back. The screen and the action both refuse, and change nothing.
+    local out backup=$E/backups-tool/20260101T000000
+    mkdir -p "$E/sbin" "$E/units" "$backup/sbin" "$backup/lib" "$backup/units" "$E/varlib/settings/pending"
+    printf '#!/usr/bin/env bash\nDARBAN_VERSION=0.9.0\n' > "$backup/sbin/darban"
+    echo 'old lib' > "$backup/lib/old-marker"
+    out=$(menu '9\n4\n0\n0\n')
+    has 'the screen refuses' 'Confirm it, or let it roll back, before going back to an older version' "$out"
+    has 'it says where to see it' 'sudo darban settings pending' "$out"
+    lacks 'it never asks' 'Go back to v0.9.0?' "$out"
+    # The action checks again under the lock, whatever the screen did: status 41, ACT_CONFLICT.
+    action_harness 'rc=0; act_restore_previous "$E/backups-tool/20260101T000000" 0.9.0 0 || rc=$?' 'echo "status $rc"' > "$E/harness.sh"
+    out=$(bash "$E/harness.sh" 2>&1 </dev/null)
+    has 'the action refuses by itself with its own status' 'status 41' "$out"
+    has 'and says nothing was changed' 'Nothing was changed.' "$out"
+    ok_if 'the program is not replaced' test ! -e "$E/sbin/darban"
+    ok_if 'the library is not replaced' test ! -e "$E/lib/old-marker"
+    ok_if 'the stored version stays' test -s "$backup/sbin/darban"
+    ok_if 'the waiting change stays' test -d "$E/varlib/settings/pending"
+}
 test_n30_03_vpn_network_edges() {
     local out rc
     g16_network
