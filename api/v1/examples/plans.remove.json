@@ -1,0 +1,21 @@
+{
+  "request": {
+    "verb": "plans.remove",
+    "request_id": "r-plans.remove",
+    "session": {
+      "token": "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu",
+      "channel": "vpn",
+      "address": "10.8.0.2"
+    },
+    "params": {
+      "plan": "3e7b1d9f2a4c46e8b0d5f3a7c9e1b240"
+    }
+  },
+  "response": {
+    "request_id": "r-plans.remove",
+    "status": "ok",
+    "result": {
+      "id": "3e7b1d9f2a4c46e8b0d5f3a7c9e1b240"
+    }
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "request": {
+    "verb": "agents.credit_ledger",
+    "request_id": "r-agents.credit_ledger",
+    "session": {
+      "token": "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu",
+      "channel": "vpn",
+      "address": "10.8.0.2"
+    },
+    "params": {
+      "agent": "9d3a7e1f5b2c48d6a0e4f7b1c3d5e826",
+      "page": 1
+    }
+  },
+  "response": {
+    "request_id": "r-agents.credit_ledger",
+    "status": "ok",
+    "result": {
+      "entries": [
+        {
+          "id": "f0e1d2c3b4a5469788796a5b4c3d2e1f",
+          "time": 1796083200,
+          "agent": "9d3a7e1f5b2c48d6a0e4f7b1c3d5e826",
+          "kind": "added",
+          "units": 100,
+          "by": "sales",
+          "order": "order-20261201-0042"
+        }
+      ],
+      "total": 1,
+      "page": 1,
+      "pages": 1
+    }
+  }
+}

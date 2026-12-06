@@ -1,0 +1,37 @@
+{
+  "request": {
+    "verb": "settings.set",
+    "request_id": "r-settings.set",
+    "session": {
+      "token": "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu",
+      "channel": "vpn",
+      "address": "10.8.0.2"
+    },
+    "params": {
+      "changes": [
+        {
+          "key": "share_lifetime",
+          "value": "86400"
+        }
+      ]
+    }
+  },
+  "response": {
+    "request_id": "r-settings.set",
+    "status": "ok",
+    "result": {
+      "settings": [
+        {
+          "key": "share_lifetime",
+          "value": "86400",
+          "group": 2,
+          "restart": false,
+          "kind": "number",
+          "min": 600,
+          "max": 2592000,
+          "scope": "global"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,34 @@
+{
+  "request": {
+    "verb": "jobs.list",
+    "request_id": "r-jobs.list",
+    "session": {
+      "token": "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu",
+      "channel": "vpn",
+      "address": "10.8.0.2"
+    },
+    "params": {
+      "state": "running"
+    }
+  },
+  "response": {
+    "request_id": "r-jobs.list",
+    "status": "ok",
+    "result": {
+      "jobs": [
+        {
+          "id": "2c4e6a8b0d1f43e5a7c9b1d3f5e7a9c2",
+          "kind": "geo.refresh",
+          "state": "running",
+          "step": 1,
+          "steps": 2,
+          "percent": 40,
+          "output": [
+            "Downloading the list of Iran"
+          ],
+          "started": 1796083200
+        }
+      ]
+    }
+  }
+}

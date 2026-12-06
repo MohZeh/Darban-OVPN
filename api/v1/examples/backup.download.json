@@ -1,0 +1,25 @@
+{
+  "request": {
+    "verb": "backup.download",
+    "request_id": "r-backup.download",
+    "session": {
+      "token": "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu",
+      "channel": "vpn",
+      "address": "10.8.0.2"
+    },
+    "params": {
+      "backup": "a1b2c3d4"
+    }
+  },
+  "response": {
+    "request_id": "r-backup.download",
+    "status": "ok",
+    "result": {
+      "backup": "a1b2c3d4",
+      "download": "d8f0b2d4f6a84c0e2a4c6e8f0b2d4f61",
+      "size": 48213,
+      "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "expires": 1796083500
+    }
+  }
+}

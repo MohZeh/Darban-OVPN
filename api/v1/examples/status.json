@@ -1,0 +1,38 @@
+{
+  "request": {
+    "verb": "status",
+    "request_id": "r-status",
+    "session": {
+      "token": "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu",
+      "channel": "vpn",
+      "address": "10.8.0.2"
+    },
+    "params": {}
+  },
+  "response": {
+    "request_id": "r-status",
+    "status": "ok",
+    "result": {
+      "ok": true,
+      "counts": {
+        "ok": 14,
+        "warn": 0,
+        "bad": 0,
+        "info": 2
+      },
+      "checks": [
+        {
+          "group": "openvpn",
+          "level": "ok",
+          "text": "OpenVPN is running"
+        }
+      ],
+      "vpn_network": {
+        "cidr": "10.8.0.0/24",
+        "pool_size": 253,
+        "connected": 9,
+        "free": 231
+      }
+    }
+  }
+}

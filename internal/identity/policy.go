@@ -48,11 +48,12 @@ type Actor struct {
 
 // Request is what each check is given. Rechecked is set only by internal/auth, once the actor gave their password
 // again in this request, with the current code when their TOTP is on: the verbs marked "recheck" need it on the
-// panel.
+// panel. No JSON ever sets it: it has no JSON name, and a request of the machine interface (api/v1) has no such
+// field, so a caller's "rechecked" is refused as an unknown key.
 type Request struct {
 	Channel   Channel
 	Actor     Actor
-	Rechecked bool
+	Rechecked bool `json:"-"`
 }
 
 // Decision is what the check allowed. Access Own means every object the handler reads or lists is limited to the
@@ -125,7 +126,8 @@ const (
 	everyone  = "owner operator viewer agent buyer"
 )
 
-// table is every verb of issues #110 to #134, the group that builds it, and who may use it. It lives only here.
+// table is every verb of issues #110 to #134 and #148, the group that builds it, and who may use it. It lives only
+// here, and api/v1 has a request and a result type for each (a test there says so).
 // Until G23, agents and buyers only read, and act on their own profiles. Volume, duration, start and reset are for
 // owners and operators only, always, as are group actions (G10).
 var table = []verb{
@@ -142,6 +144,8 @@ var table = []verb{
 	v("sessions.list", "G8c", ScopeRead, ownReader),
 	v("sessions.end", "G8c", ScopeManage, staff+" agent:own buyer:own"),
 	v("shares.create", "G8c", ScopeManage, staff+" agent:own buyer:own"),
+	v("shares.list", "G8c", ScopeRead, ownReader),
+	v("shares.end", "G8c", ScopeManage, staff+" agent:own buyer:own"),
 	// G10: renew, suspend, group actions.
 	v("users.renew", "G10", ScopeManage, staff),
 	v("users.suspend", "G10", ScopeManage, staff),

@@ -1,0 +1,36 @@
+{
+  "request": {
+    "verb": "account.sessions",
+    "request_id": "r-account.sessions",
+    "session": {
+      "token": "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu",
+      "channel": "vpn",
+      "address": "10.8.0.2"
+    },
+    "params": {}
+  },
+  "response": {
+    "request_id": "r-account.sessions",
+    "status": "ok",
+    "result": {
+      "sessions": [
+        {
+          "id": "s1d3f5a7c9e14b2d",
+          "channel": "vpn",
+          "address": "10.8.0.2",
+          "created": 1796082600,
+          "seen": 1796083200,
+          "current": true
+        },
+        {
+          "id": "s8b0d2f4a6c84e1f",
+          "channel": "local",
+          "address": "127.0.0.1",
+          "created": 1795996800,
+          "seen": 1796003200,
+          "current": false
+        }
+      ]
+    }
+  }
+}

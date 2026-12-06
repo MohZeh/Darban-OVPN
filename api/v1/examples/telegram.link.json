@@ -1,0 +1,20 @@
+{
+  "request": {
+    "verb": "telegram.link",
+    "request_id": "r-telegram.link",
+    "session": {
+      "token": "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu",
+      "channel": "vpn",
+      "address": "10.8.0.2"
+    },
+    "params": {}
+  },
+  "response": {
+    "request_id": "r-telegram.link",
+    "status": "ok",
+    "result": {
+      "url": "https://t.me/darban_example_bot?start=Kd8sQ2vX7mP4",
+      "expires": 1796083800
+    }
+  }
+}

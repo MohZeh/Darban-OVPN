@@ -1,0 +1,20 @@
+{
+  "request": {
+    "verb": "crl.fix",
+    "request_id": "r-crl.fix",
+    "session": {
+      "token": "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu",
+      "channel": "vpn",
+      "address": "10.8.0.2"
+    },
+    "params": {}
+  },
+  "response": {
+    "request_id": "r-crl.fix",
+    "status": "ok",
+    "result": {
+      "revoked": 6,
+      "next_update": 1798675200
+    }
+  }
+}

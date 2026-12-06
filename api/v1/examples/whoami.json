@@ -1,0 +1,36 @@
+{
+  "request": {
+    "verb": "whoami",
+    "request_id": "r-whoami",
+    "session": {
+      "token": "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu",
+      "channel": "vpn",
+      "address": "10.8.0.2"
+    },
+    "params": {}
+  },
+  "response": {
+    "request_id": "r-whoami",
+    "status": "ok",
+    "result": {
+      "person": {
+        "id": "9d3a7e1f5b2c48d6a0e4f7b1c3d5e826",
+        "name": "Reza",
+        "role": "agent",
+        "disabled": false,
+        "origin": "7a5c3e1f9b8d46a2c0e4f6b8d1a3c5e7",
+        "version": 3,
+        "created": 1792627200,
+        "has_password": true,
+        "totp": true,
+        "telegram": 123456789
+      },
+      "role": "agent",
+      "verbs": [
+        "users.get",
+        "users.list",
+        "whoami"
+      ]
+    }
+  }
+}

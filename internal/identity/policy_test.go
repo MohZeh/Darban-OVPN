@@ -7,8 +7,8 @@ import (
 	"testing"
 )
 
-// classes say again, apart from the table, who may use each verb of issues #110 to #134, from the issues and the
-// owner's decisions. Each verb is in exactly one class.
+// classes say again, apart from the table, who may use each verb of issues #110 to #134 and #148, from the issues
+// and the owner's decisions. Each verb is in exactly one class.
 var classes = map[string][]string{
 	// Root's own, on the Root channel only.
 	"root": {"persons.add_owner", "persons.reset_password", "persons.reset_2fa"},
@@ -31,9 +31,11 @@ var classes = map[string][]string{
 		"overview.addresses", "overview.attention", "overview.health"},
 	"readers+agent-own": {"plans.list", "plans.get"},
 	// Read by staff and viewers; agents and buyers read their own.
-	"own-reader": {"users.expiring", "events.since", "sessions.list", "users.list", "users.get", "usage.user"},
+	"own-reader": {"users.expiring", "events.since", "sessions.list", "shares.list", "users.list", "users.get",
+		"usage.user"},
 	// Actions on a profile: staff on all, agents and buyers on their own.
-	"own-action":   {"sessions.end", "shares.create", "profiles.rename", "profiles.revoke", "profiles.download"},
+	"own-action": {"sessions.end", "shares.create", "shares.end", "profiles.rename", "profiles.revoke",
+		"profiles.download"},
 	"agent-credit": {"agents.credit_get", "agents.credit_ledger"},
 	"everyone":     {"hello", "whoami"},
 	// A person's own sign-in and account: never through Telegram.
@@ -217,7 +219,8 @@ func TestRulesOfTheTable(t *testing.T) {
 			}
 			if (role == Agent || role == Buyer) && row.scope != ScopeRead && !strings.HasPrefix(row.name, "profiles.") &&
 				!strings.HasPrefix(row.name, "account.") && !strings.HasPrefix(row.name, "auth.") &&
-				!strings.HasPrefix(row.name, "telegram.") && row.name != "sessions.end" && row.name != "shares.create" {
+				!strings.HasPrefix(row.name, "telegram.") && row.name != "sessions.end" && row.name != "shares.create" &&
+				row.name != "shares.end" {
 				t.Errorf("until G23, %s may only read and act on their own profiles, not %s", role, row.name)
 			}
 			if role != Owner && strings.HasPrefix(row.name, "persons.") && row.scope != ScopeRead {

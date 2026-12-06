@@ -1,0 +1,41 @@
+{
+  "request": {
+    "verb": "persons.add",
+    "request_id": "r-persons.add",
+    "session": {
+      "token": "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu",
+      "channel": "vpn",
+      "address": "10.8.0.2"
+    },
+    "recheck": {
+      "password": "a long new passphrase",
+      "code": "492817"
+    },
+    "params": {
+      "name": "Reza",
+      "role": "agent",
+      "setup_link": true
+    }
+  },
+  "response": {
+    "request_id": "r-persons.add",
+    "status": "ok",
+    "result": {
+      "person": {
+        "id": "9d3a7e1f5b2c48d6a0e4f7b1c3d5e826",
+        "name": "Reza",
+        "role": "agent",
+        "disabled": false,
+        "origin": "7a5c3e1f9b8d46a2c0e4f6b8d1a3c5e7",
+        "version": 1,
+        "created": 1796083200,
+        "has_password": false,
+        "totp": false
+      },
+      "setup": {
+        "code": "Zt7kQ2mW9xRb4nVc",
+        "expires": 1796086800
+      }
+    }
+  }
+}

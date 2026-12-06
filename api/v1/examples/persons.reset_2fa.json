@@ -1,0 +1,24 @@
+{
+  "request": {
+    "verb": "persons.reset_2fa",
+    "request_id": "r-persons.reset_2fa",
+    "params": {
+      "person": "0b8e4f2a6c1d49e7b3a5f8c2d6e04b19"
+    }
+  },
+  "response": {
+    "request_id": "r-persons.reset_2fa",
+    "status": "ok",
+    "result": {
+      "id": "0b8e4f2a6c1d49e7b3a5f8c2d6e04b19",
+      "name": "Owner",
+      "role": "owner",
+      "disabled": false,
+      "origin": "7a5c3e1f9b8d46a2c0e4f6b8d1a3c5e7",
+      "version": 3,
+      "created": 1788307200,
+      "has_password": true,
+      "totp": false
+    }
+  }
+}

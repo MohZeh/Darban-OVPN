@@ -1,0 +1,28 @@
+{
+  "request": {
+    "verb": "agents.credit_get",
+    "request_id": "r-agents.credit_get",
+    "session": {
+      "token": "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu",
+      "channel": "vpn",
+      "address": "10.8.0.2"
+    },
+    "params": {
+      "agent": "9d3a7e1f5b2c48d6a0e4f7b1c3d5e826"
+    }
+  },
+  "response": {
+    "request_id": "r-agents.credit_get",
+    "status": "ok",
+    "result": {
+      "agent": "9d3a7e1f5b2c48d6a0e4f7b1c3d5e826",
+      "balance": 140,
+      "cap": 40,
+      "active_users": 12,
+      "plans": [
+        "3e7b1d9f2a4c46e8b0d5f3a7c9e1b240",
+        "c4a8e2f6b0d14a7e9c3f5b1d7a2e8064"
+      ]
+    }
+  }
+}

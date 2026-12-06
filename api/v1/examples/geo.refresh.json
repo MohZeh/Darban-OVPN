@@ -1,0 +1,19 @@
+{
+  "request": {
+    "verb": "geo.refresh",
+    "request_id": "r-geo.refresh",
+    "session": {
+      "token": "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu",
+      "channel": "vpn",
+      "address": "10.8.0.2"
+    },
+    "params": {}
+  },
+  "response": {
+    "request_id": "r-geo.refresh",
+    "status": "ok",
+    "result": {
+      "job": "2c4e6a8b0d1f43e5a7c9b1d3f5e7a9c2"
+    }
+  }
+}

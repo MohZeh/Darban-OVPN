@@ -1,0 +1,31 @@
+{
+  "request": {
+    "verb": "persons.add_owner",
+    "request_id": "r-persons.add_owner",
+    "params": {
+      "name": "Owner",
+      "setup_link": true
+    }
+  },
+  "response": {
+    "request_id": "r-persons.add_owner",
+    "status": "ok",
+    "result": {
+      "person": {
+        "id": "0b8e4f2a6c1d49e7b3a5f8c2d6e04b19",
+        "name": "Owner",
+        "role": "owner",
+        "disabled": false,
+        "origin": "7a5c3e1f9b8d46a2c0e4f6b8d1a3c5e7",
+        "version": 1,
+        "created": 1796083200,
+        "has_password": false,
+        "totp": false
+      },
+      "setup": {
+        "code": "Hq4vN8pX2kLm7tRz",
+        "expires": 1796086800
+      }
+    }
+  }
+}

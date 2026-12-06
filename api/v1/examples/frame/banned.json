@@ -1,0 +1,19 @@
+{
+  "request": {
+    "verb": "auth.login",
+    "request_id": "r-auth.login",
+    "params": {
+      "person": "0b8e4f2a6c1d49e7b3a5f8c2d6e04b19",
+      "password": "wrong",
+      "channel": "internet",
+      "address": "203.0.113.9"
+    }
+  },
+  "response": {
+    "request_id": "r-auth.login",
+    "status": "failed",
+    "error": "address_banned",
+    "code": "DRB-AUTH-306",
+    "until": 1796086800
+  }
+}

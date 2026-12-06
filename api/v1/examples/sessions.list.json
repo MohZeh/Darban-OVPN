@@ -1,0 +1,35 @@
+{
+  "request": {
+    "verb": "sessions.list",
+    "request_id": "r-sessions.list",
+    "session": {
+      "token": "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu",
+      "channel": "vpn",
+      "address": "10.8.0.2"
+    },
+    "params": {
+      "user": "6f1c2a9e4b7d40e8a3c5f0b2d9e81a47"
+    }
+  },
+  "response": {
+    "request_id": "r-sessions.list",
+    "status": "ok",
+    "result": {
+      "sessions": [
+        {
+          "id": "17",
+          "user": "6f1c2a9e4b7d40e8a3c5f0b2d9e81a47",
+          "profile": "k7m2p9xq4tw8n3ra",
+          "node": "local",
+          "engine": "openvpn",
+          "transport": "udp",
+          "address": "198.51.100.23",
+          "vpn_address": "10.8.0.14",
+          "since": 1796077800,
+          "bytes_in": 734003200,
+          "bytes_out": 52428800
+        }
+      ]
+    }
+  }
+}

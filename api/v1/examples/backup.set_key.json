@@ -1,0 +1,26 @@
+{
+  "request": {
+    "verb": "backup.set_key",
+    "request_id": "r-backup.set_key",
+    "session": {
+      "token": "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu",
+      "channel": "vpn",
+      "address": "10.8.0.2"
+    },
+    "recheck": {
+      "password": "a long new passphrase",
+      "code": "492817"
+    },
+    "params": {
+      "public_key": "age1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs3290gq"
+    }
+  },
+  "response": {
+    "request_id": "r-backup.set_key",
+    "status": "ok",
+    "result": {
+      "fingerprint": "SHA256:3f9a0c1e5b7d",
+      "changed": 1796083200
+    }
+  }
+}

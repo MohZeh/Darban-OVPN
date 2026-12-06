@@ -1,0 +1,38 @@
+{
+  "request": {
+    "verb": "plans.create",
+    "request_id": "r-plans.create",
+    "session": {
+      "token": "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu",
+      "channel": "vpn",
+      "address": "10.8.0.2"
+    },
+    "params": {
+      "name": "Monthly 50 GB",
+      "kind": "base",
+      "volume": 53687091200,
+      "duration": 30,
+      "reset": "never",
+      "start": "first",
+      "profiles": 2,
+      "cost": 10
+    }
+  },
+  "response": {
+    "request_id": "r-plans.create",
+    "status": "ok",
+    "result": {
+      "id": "3e7b1d9f2a4c46e8b0d5f3a7c9e1b240",
+      "name": "Monthly 50 GB",
+      "kind": "base",
+      "version": 1,
+      "created": 1790899200,
+      "volume": 53687091200,
+      "duration": 30,
+      "reset": "never",
+      "start": "first",
+      "profiles": 2,
+      "cost": 10
+    }
+  }
+}
