@@ -43,6 +43,24 @@ func (s *Store) BySetup(code string) (string, error) {
 	return found, nil
 }
 
+// ByTelegram is the ID of the person who holds the Telegram account telegram: who writes through the bot (G8b). None
+// is ErrNotFound.
+func (s *Store) ByTelegram(telegram int64) (string, error) {
+	if telegram < 1 {
+		return "", ErrNotFound
+	}
+	d, err := load(s.Path)
+	if err != nil {
+		return "", err
+	}
+	for _, p := range d.Persons {
+		if p.Telegram == telegram {
+			return p.ID, nil
+		}
+	}
+	return "", ErrNotFound
+}
+
 // Account runs fn on the actor's own person, under the directory's lock, after the check of verb for req. When fn
 // returns true and no error, the person's version grows by one and the directory is saved; otherwise nothing is
 // written.

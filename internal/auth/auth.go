@@ -11,6 +11,8 @@
 package auth
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -181,17 +183,20 @@ func (s *Service) Login(in Login) (out Granted, err error) {
 	if err != nil {
 		return out, err
 	}
-	if err := s.verify(in.Channel, addr, in.Person, in.Password, in.Code); err != nil {
+	seen, err := s.verify(in.Channel, addr, in.Person, in.Password, in.Code)
+	if err != nil {
 		return out, err
 	}
-	return s.sessions().open(in.Person, in.Channel, addr)
+	return s.sessions().open(in.Person, in.Channel, addr, seen, s.credentials)
 }
 
 // verify checks a person's password, and their code when their TOTP is on, under the attempts of ch: the one place a
 // password is tried, so each try is counted. A wrong one slows the account down on ch and counts against the address;
-// a right one clears both.
-func (s *Service) verify(ch Channel, addr netip.Addr, person, password, code string) error {
-	return s.attempts(ch).guard(addr, person, func() error {
+// a right one clears both. It returns the stamp of the person's credentials it checked (stamp): a session opened
+// after it is refused when they changed meanwhile (B4-02).
+func (s *Service) verify(ch Channel, addr netip.Addr, person, password, code string) (string, error) {
+	var seen string
+	err := s.attempts(ch).guard(addr, person, func() error {
 		p, err := s.Identity.Secrets(person)
 		if errors.Is(err, identity.ErrNotFound) || err == nil && (p.Password == nil || p.Disabled) {
 			identity.NoMatch(password)
@@ -208,6 +213,7 @@ func (s *Service) verify(ch Channel, addr netip.Addr, person, password, code str
 			if now.Password == nil || *now.Password != *p.Password {
 				return false, ErrSignIn
 			}
+			seen = stamp(now)
 			if now.TOTP == nil || !now.TOTP.Active {
 				return false, nil
 			}
@@ -226,6 +232,38 @@ func (s *Service) verify(ch Channel, addr netip.Addr, person, password, code str
 		}
 		return err
 	})
+	if err != nil {
+		return "", err
+	}
+	return seen, nil
+}
+
+// stamp is what a session keeps of its person's credentials as they were when it began: a SHA-256 of their password
+// hash, and of their TOTP secret while TOTP is on. A reset, a new password or a change of TOTP changes it; a code
+// taken (TOTP.LastStep) or a secret still waiting for its first code (TOTP.Pending) does not, so signing in on one
+// device never ends the sessions of another. Person.Version is not used for this: it also grows at each code taken.
+func stamp(p *identity.Person) string {
+	h := sha256.New()
+	if p.Password != nil {
+		fmt.Fprintf(h, "password\x00%d\x00%s\x00%s\x00", p.Password.Iterations, p.Password.Salt, p.Password.Hash)
+	}
+	if p.TOTP != nil && p.TOTP.Active {
+		fmt.Fprintf(h, "totp\x00%s\x00", p.TOTP.Secret)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// credentials is the stamp of person as the directory holds them now, and whether they may hold a session at all:
+// they are there, not disabled, and have a password.
+func (s *Service) credentials(person string) (string, bool, error) {
+	p, err := s.Identity.Secrets(person)
+	if errors.Is(err, identity.ErrNotFound) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return stamp(&p), !p.Disabled && p.Password != nil, nil
 }
 
 // Setup is what auth.setup is given: the first sign-in code of the one-time link, and the password the person
@@ -238,18 +276,16 @@ type Setup struct {
 }
 
 // Setup is the verb auth.setup: the code is taken once, the person's password set, and a session begins. The person
-// may turn TOTP on next, from that session. A wrong or used code counts against the address.
+// may turn TOTP on next, from that session. A wrong or used code counts against the address. The new password is
+// hashed only once the request is admitted (the address is not banned) and the code is found (B4-10): a stranger
+// cannot make the core hash.
 func (s *Service) Setup(in Setup) (out Granted, err error) {
 	defer func() { s.note("auth.setup", in.Channel, in.Address, out.Person, out.Session, err) }()
 	addr, err := where(in.Channel, in.Address)
 	if err != nil {
 		return out, err
 	}
-	hash, err := identity.HashPassword(in.Password)
-	if err != nil {
-		return out, err
-	}
-	var person string
+	var person, seen string
 	err = s.attempts(in.Channel).guard(addr, "", func() error {
 		id, err := s.Identity.BySetup(in.Code)
 		if errors.Is(err, identity.ErrNotFound) {
@@ -258,11 +294,16 @@ func (s *Service) Setup(in Setup) (out Granted, err error) {
 		if err != nil {
 			return err
 		}
+		hash, err := identity.HashPassword(in.Password)
+		if err != nil {
+			return err
+		}
 		err = s.Identity.Account(panel(id), "auth.setup", func(p *identity.Person) (bool, error) {
 			if p.Setup == nil || p.Setup.Hash != identity.SetupHash(in.Code) || p.Setup.Expires <= s.now().Unix() {
 				return false, ErrSetup
 			}
 			p.Password, p.Setup = hash, nil
+			seen = stamp(p)
 			return true, nil
 		})
 		if errors.Is(err, identity.ErrForbidden) {
@@ -274,7 +315,7 @@ func (s *Service) Setup(in Setup) (out Granted, err error) {
 	if err != nil {
 		return out, err
 	}
-	return s.sessions().open(person, in.Channel, addr)
+	return s.sessions().open(person, in.Channel, addr, seen, s.credentials)
 }
 
 // Use is a request made with a session: its token, and where it came from.
@@ -304,13 +345,7 @@ func (s *Service) Session(in Use) (Current, error) {
 	} else if until > 0 {
 		return Current{}, &Refusal{Err: ErrBanned, Until: until}
 	}
-	return s.sessions().use(in.Token, in.Channel, addr, func(person string) (bool, error) {
-		v, err := s.Identity.Lookup(person)
-		if errors.Is(err, identity.ErrNotFound) {
-			return false, nil
-		}
-		return err == nil && !v.Disabled, err
-	})
+	return s.sessions().use(in.Token, in.Channel, addr, s.credentials)
 }
 
 // Logout is the verb auth.logout: the session ends.
@@ -352,7 +387,7 @@ func (s *Service) Recheck(in Recheck) (Current, error) {
 		return Current{}, err
 	}
 	addr, _ := ParseAddress(in.Address)
-	if err := s.verify(in.Channel, addr, cur.Person, in.Password, in.Code); err != nil {
+	if _, err := s.verify(in.Channel, addr, cur.Person, in.Password, in.Code); err != nil {
 		return Current{}, err
 	}
 	cur.Request.Rechecked = true

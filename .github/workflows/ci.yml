@@ -139,6 +139,10 @@ jobs:
         env:
           CGO_ENABLED: 1
         run: go test -race -count=1 ./...
+      # G8b: the parser and the admission of the machine interface, fuzzed with Go's own fuzzing for half a minute.
+      - name: 'Go: fuzz the machine interface'
+        if: steps.scope.outputs.go == 'true'
+        run: go test ./internal/api -run '^$' -fuzz '^FuzzServe$' -fuzztime 30s
       # The suite's runner, which lint.sh starts once, builds a fake server with it.
       - name: Build darban-core
         run: bash scripts/build-core.sh

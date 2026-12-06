@@ -21,7 +21,9 @@ const (
 )
 
 // hashIterations is the PBKDF2-HMAC-SHA256 work of a new hash. The tests make it smaller.
-var hashIterations = 600_000
+var hashIterations = defaultHashIterations
+
+const defaultHashIterations = 600_000
 
 // Password is a password as it is kept: PBKDF2-HMAC-SHA256, from the Go standard library, with its own salt.
 type Password struct {

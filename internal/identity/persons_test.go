@@ -263,14 +263,14 @@ func TestWhoami(t *testing.T) {
 	}
 	me, _ = s.Whoami(panel(ids[Buyer]))
 	// G19b: a buyer signs in and keeps their own account. G20: they read their own users and act on their own
-	// profiles.
+	// profiles. G8b: hello.
 	if !slices.Equal(me.Verbs, []string{"account.password", "account.sessions", "account.sessions_end",
 		"account.totp_confirm", "account.totp_disable", "account.totp_enroll", "auth.login", "auth.logout", "auth.setup",
-		"profiles.rename", "profiles.revoke", "users.get", "users.list", "whoami"}) {
+		"hello", "profiles.rename", "profiles.revoke", "users.get", "users.list", "whoami"}) {
 		t.Errorf("a buyer: %v", me.Verbs)
 	}
 	me, err = s.Whoami(Request{Channel: Telegram, Actor: Actor{Service: Sales}})
-	if err != nil || me.Person != nil || me.Role != Sales || !slices.Equal(me.Verbs, []string{"users.create", "whoami"}) {
+	if err != nil || me.Person != nil || me.Role != Sales || !slices.Equal(me.Verbs, []string{"hello", "users.create", "whoami"}) {
 		t.Errorf("sales: %+v, %v", me, err)
 	}
 }

@@ -133,7 +133,7 @@ type Response struct {
 	// Detail says more, in English, for a person to read; a program reads Code.
 	Detail string `json:"detail,omitempty"`
 	// Until is when asking again stops being refused the same way, in seconds since the epoch: address_banned,
-	// slow_down, quota_exhausted.
+	// slow_down, quota_exhausted, and request_pending while the first request may still run.
 	Until int64 `json:"until,omitempty"`
 }
 

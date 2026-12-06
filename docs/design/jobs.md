@@ -78,9 +78,16 @@ Taken in this order, never the other way round, and never twice in a process:
    is of a restore. Confirm and rollback holding the same lock is what lets only one of them end a change.
 5. **The users' lock and the identity lock** (`$USERS_DIR.lock`, `$IDENTITY_FILE.lock`): taken by `darban-core` around each
    write of the users, their profiles, the plans and the persons, and by a restore (`restore_locked`) around what it puts
-   back. Always inside the CA lock, or by a command that needs none.
-6. **The lock of the link files**, `links_locked` (`$LINK_DIR/.lock`): the innermost. The link service takes it and
-   nothing else, and nothing run under it takes any lock above.
+   back. Always inside the CA lock, or by a command that needs none. The attempts lock of a channel of the panel's
+   sign-in (`attempts-CHANNEL.json.lock`, `internal/auth`) comes just before the identity lock: a sign-in holds it while
+   it checks the password, and takes the identity lock inside it, and nothing else.
+6. **The lock of the link files**, `links_locked` (`$LINK_DIR/.lock`): the innermost of the manager's. The link service
+   takes it and nothing else, and nothing run under it takes any lock above.
+7. **The panel's sessions and the stores of the machine interface** (G8b, `docs/design/machine-api.md`):
+   `sessions.json.lock` beside the identity directory, and `access.json.lock`, `rate.json.lock`, `requests.json.lock`
+   and `audit.jsonl.lock` in `/var/lib/darban/api`. Each is held for one read and one write of its own file, with no
+   other lock taken under it, and never while a verb runs: a request running is the state `pending` of its request
+   ID, not a held lock. A restore takes the sessions' lock inside the CA lock, to end every session (B4-04).
 
 A job never holds a lock while waiting for a person: its process asks nobody, and what it runs reaches no prompt (the
 check of `scripts/check-modules.py` covers the `act_` functions; `scr_restore_from` takes its answers as options).

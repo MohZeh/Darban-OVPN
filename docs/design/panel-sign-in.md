@@ -33,6 +33,12 @@ There is no default account and no default password. A server without persons re
   and returns a session token: 32 random bytes, shown once.
 - A session lasts 30 minutes after its last use and 12 hours in all. A token works only on the channel it was given on.
   Each use checks again that the person is there and not disabled.
+- A session keeps a stamp of the credentials its sign-in checked: a SHA-256 of the password hash, and of the TOTP
+  secret while TOTP is on. Opening the session and each use compare it with the directory as it is now, and refuse a
+  session whose credentials changed. So a sign-in checked just before a reset of the password or of TOTP never makes a
+  session after it, even when the reset lands between the check and the session (B4-02). A code taken does not change
+  the stamp, so signing in on one device never ends another's session. A person's own change of password or TOTP ends
+  their other sessions and gives the one that made it the new stamp.
 - `sessions.json` keeps only the SHA-256 of each token, with the session's public ID, the person, the channel, the
   last address, and when it began and was last used. Root's only, read strictly, written on the ledger layer.
 - A person has at most 20 sessions; the oldest ends when they open one more.
@@ -91,14 +97,17 @@ Wrong attempts never lock an account.
 ## The record of each request
 
 Each verb records an entry: the time, the verb, the channel, the address, the person and the session when known, and
-the result. G8b writes them to the audit log through the service's `Record` hook.
+the result, through the service's `Record` hook. Through the machine interface, the frame writes one audit entry for
+every request itself, these verbs included (`docs/design/machine-api.md`), and leaves the hook empty.
 
 ## Backup
 
 `sessions.json` and the attempts files are not backed up. A restored token would bring back a session that was
 ended, and the attempts only matter for minutes or hours. Every use of a session checks the person against the
 directory as it is now, so a session never outlives a restore that removed or disabled its person, and a role
-restored is the role checked.
+restored is the role checked. Beyond that, a restore that puts an identity directory in place (or puts the old one
+back when it is undone) removes `sessions.json` under its lock, so every panel session ends and each person signs in
+again (B4-04).
 
 ## Root over SSH
 
