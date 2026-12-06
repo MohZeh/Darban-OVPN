@@ -3800,7 +3800,7 @@ test_release_assets_know_their_version() {
     mkdir -p "$copy" && git -C "$REPO" archive HEAD | tar -x -C "$copy"; rc_is 'a copy of the commit' 0 "$?"
     find "$copy" -type f -exec touch -d '2001-02-03 04:05:06' {} +
     # The suite runs on the commit's own tree: only an uncommitted change could make the two builds differ.
-    if [[ -z $(git -C "$REPO" status --porcelain -- VERSION bin lib setup systemd scripts README.md README.fa.md CHANGELOG.md LICENSE go.mod cmd internal) ]]; then
+    if [[ -z $(git -C "$REPO" status --porcelain -- VERSION bin lib setup systemd scripts README.md README.fa.md CHANGELOG.md LICENSE go.mod cmd internal api) ]]; then
         SOURCE_DATE_EPOCH=$when bash "$copy/scripts/build-release.sh" "$WORK/release-again" >/dev/null 2>&1
         rc_is 'the second build' 0 "$?"
         rc_is 'two builds of one commit, one checksum' "$(sha256sum <"$out/SHA256SUMS")" "$(sha256sum <"$WORK/release-again/SHA256SUMS")"
@@ -9785,6 +9785,7 @@ test_g15_a_failed_job_says_why_with_a_code() {
 test_g15_an_update_job_finishes_after_darban_core_is_replaced() {
     local id out rc gen_manager=$E/manager-gen.sh
     # A manager with a generation, as an install makes it, and the installed one with the same.
+    mkdir -p "$E/sbin"
     printf "DARBAN_GEN='g1:0'\n" >"$E/sbin/darban"
     sed "s/^DARBAN_GEN=''\$/DARBAN_GEN='g1:0'/" "$E/manager.sh" >"$gen_manager"
     grep -q "^DARBAN_GEN='g1:0'" "$gen_manager"; rc_is 'the manager has a generation' 0 "$?"
