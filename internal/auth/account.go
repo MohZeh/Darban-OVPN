@@ -14,15 +14,15 @@ type ChangePassword struct {
 }
 
 // Password is the verb account.password. The core refuses a short or common new password, and every other session
-// of the person ends.
+// of the person ends. The new password is hashed only after the old one is checked (B4-10).
 func (s *Service) Password(in ChangePassword) (err error) {
 	var cur Current
 	defer func() { s.note("account.password", in.Channel, in.Address, cur.Person, cur.Session, err) }()
-	hash, err := identity.HashPassword(in.New)
-	if err != nil {
+	if cur, err = s.Recheck(in.Recheck); err != nil {
 		return err
 	}
-	if cur, err = s.Recheck(in.Recheck); err != nil {
+	hash, err := identity.HashPassword(in.New)
+	if err != nil {
 		return err
 	}
 	var seen string

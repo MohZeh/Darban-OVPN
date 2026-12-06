@@ -174,6 +174,10 @@ func TestSetupLinkWorksOnce(t *testing.T) {
 	if _, err := f.Setup(Setup{Code: late.Code, Password: password, Channel: Local, Address: home}); !errors.Is(err, ErrSetup) {
 		t.Errorf("an expired link: %v", err)
 	}
+	// B4-10: nothing is hashed before the code is found, so a wrong code with a weak password is a wrong code.
+	if _, err := f.Setup(Setup{Code: strings.Repeat("0", 40), Password: "password12", Channel: Local, Address: home}); !errors.Is(err, ErrSetup) {
+		t.Errorf("a wrong code with a weak password: %v", err)
+	}
 }
 
 func TestSessionLife(t *testing.T) {

@@ -276,14 +276,12 @@ type Setup struct {
 }
 
 // Setup is the verb auth.setup: the code is taken once, the person's password set, and a session begins. The person
-// may turn TOTP on next, from that session. A wrong or used code counts against the address.
+// may turn TOTP on next, from that session. A wrong or used code counts against the address. The new password is
+// hashed only once the request is admitted (the address is not banned) and the code is found (B4-10): a stranger
+// cannot make the core hash.
 func (s *Service) Setup(in Setup) (out Granted, err error) {
 	defer func() { s.note("auth.setup", in.Channel, in.Address, out.Person, out.Session, err) }()
 	addr, err := where(in.Channel, in.Address)
-	if err != nil {
-		return out, err
-	}
-	hash, err := identity.HashPassword(in.Password)
 	if err != nil {
 		return out, err
 	}
@@ -293,6 +291,10 @@ func (s *Service) Setup(in Setup) (out Granted, err error) {
 		if errors.Is(err, identity.ErrNotFound) {
 			return ErrSetup
 		}
+		if err != nil {
+			return err
+		}
+		hash, err := identity.HashPassword(in.Password)
 		if err != nil {
 			return err
 		}
