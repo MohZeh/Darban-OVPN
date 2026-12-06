@@ -46,7 +46,6 @@ type server struct {
 	engine       *engine
 	mine, theirs member
 	sara, omid   string // the users of mine and of theirs
-	saraP, omidP string // their profiles
 	asked        [][]string
 	answer       string
 }
