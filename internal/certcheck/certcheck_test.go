@@ -153,7 +153,7 @@ func TestInfoFields(t *testing.T) {
 	if len(fingerprint(l.cert)) != 95 || fingerprint(l.cert)[2] != ':' || fingerprint(l.cert) != strings.ToUpper(fingerprint(l.cert)) {
 		t.Fatalf("fingerprint is not in the form openssl prints: %q", fingerprint(l.cert))
 	}
-	if got["issuer"][0] != "issuer\tCN=TestCA" {
+	if got["issuer"][0] != "issuer\tCN = TestCA" {
 		t.Fatalf("issuer: %q", got["issuer"])
 	}
 	if len(got["san"]) != 2 || got["san"][0] != "san\tdns\tvpn.example.com" || got["san"][1] != "san\tip\t192.0.2.7" {
