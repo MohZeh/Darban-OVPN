@@ -171,10 +171,19 @@ func TestEveryRoleChannelAndVerb(t *testing.T) {
 	if err := f.WriteAccess(identity.Telegram, ChannelAccess{Open: true, Scopes: ceiling[Bot]}); err != nil {
 		t.Fatal(err)
 	}
+	// Every verb the core has built gets a handler, the frame's own and those G8c will answer, so that root, whose
+	// verbs are the persons' and the users' only (internal/identity), is in the table too.
 	calls := map[string]int{}
 	f.Handlers = map[string]Handler{}
+	for _, name := range identity.Verbs() {
+		if identity.Built(name) {
+			f.Handlers[name] = stub(calls)
+		}
+	}
 	for name := range handlers {
-		f.Handlers[name] = stub(calls)
+		if f.Handlers[name] == nil {
+			t.Fatalf("%s has a handler but is not built in internal/identity", name)
+		}
 	}
 
 	type caller struct {
