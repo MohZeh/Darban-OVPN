@@ -575,13 +575,25 @@ scr_set_vpn_network() {
     act_set_vpn_network "$candidate" "$current"
 }
 act_set_vpn_network() {
-    # act_set_vpn_network <new network A.B.C.0> <current network A.B.C.0>: NAT and server.conf move to the new /24
-    # together, or not at all, and DNS on this server with them. Record: setting vpn_network <network>/24.
-    # ACT_INVALID: not a private /24; ACT_CONFLICT: it overlaps a route; 1: nothing was changed.
-    local candidate=$1 current=$2 clash nat=$CONFIG_DIR/nat.nft nat_saved rc=0
+    # act_set_vpn_network <new network A.B.C.0> <network the person saw A.B.C.0>: NAT and server.conf move to the new
+    # /24 together, or not at all, and DNS on this server with them. The current network is read from server.conf under
+    # the lock; the second argument is only what the screen showed. Record: setting vpn_network <network>/24.
+    # ACT_INVALID: not a private /24; ACT_CONFLICT: it overlaps a route, or the network is no longer the one shown;
+    # 1: nothing was changed.
+    local candidate=$1 seen=$2 current mask clash nat=$CONFIG_DIR/nat.nft nat_saved rc=0
     valid_subnet "$candidate" || { warn 'Enter a private network ending in .0, such as 10.9.0.0.'; return "$ACT_INVALID"; }
     if clash=$(subnet_conflict "$candidate"); then warn "$candidate/24 overlaps the existing route $clash. Nothing changed."; return "$ACT_CONFLICT"; fi
     ca_lock || return 1
+    read -r current mask < <(awk '$1=="server" {print $2, $3; exit}' "$DARBAN_SERVER_CONF") || true
+    if ! valid_ipv4 "${current:-}" || [[ ${mask:-} != 255.255.255.0 ]]; then
+        fail "server.conf no longer has a single 'server A.B.C.0 255.255.255.0' line. Nothing was changed."
+        return 1
+    fi
+    if [[ $current != "$seen" ]]; then
+        warn "The VPN network is now $current/24, not $seen/24: another session changed it. Nothing was changed; open the screen again."
+        return "$ACT_CONFLICT"
+    fi
+    if [[ $candidate == "$current" ]]; then info 'Same as the current network; nothing changed.'; return 0; fi
     # Everything is prepared before anything changes. Then NAT and server.conf change together, or not at all,
     # and Ctrl+C cannot stop it in between.
     new_conf_file || return 1

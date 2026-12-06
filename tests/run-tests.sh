@@ -1771,6 +1771,22 @@ test_advanced_settings_are_applied_and_rolled_back() {
     has 'the network change is confirmed' 'Applied: VPN network 10.50.0.0/24' "$out"
     conf_has '^server 10.50.0.0 255.255.255.0'; rc_is 'server.conf has the new network' 0 "$?"
     grep -q 'ip saddr 10.50.0.0/24' "$E/cfg/nat.nft"; rc_is 'NAT follows the new network' 0 "$?"
+    # The network changes between the screen and the action: nothing is changed, and nothing is taken from the screen.
+    cp "$SERVER_CONF" "$E/conf.before"
+    cp "$E/cfg/nat.nft" "$E/nat.before"
+    out=$(FLOCK_HOOK="sed -i 's/^server 10.50.0.0/server 10.60.0.0/' '$SERVER_CONF'" menu '7
+6
+3
+10.70.0.0
+2
+0
+0
+0
+')
+    has 'a network changed meanwhile is refused' 'another session changed it. Nothing was changed' "$out"
+    conf_has '^server 10.60.0.0 255.255.255.0'; rc_is 'server.conf is the one the other session left' 0 "$?"
+    cmp -s "$E/cfg/nat.nft" "$E/nat.before"; rc_is 'and NAT is untouched' 0 "$?"
+    sed -i 's/^server 10.60.0.0/server 10.50.0.0/' "$SERVER_CONF"
 
     out=$(menu '7\n6\n4\nBF-CBC\n\n0\n0\n0\n')
     has 'a non-AEAD cipher is refused' 'or only AES-256-GCM, AES-128-GCM and CHACHA20-POLY1305' "$out"
@@ -2029,7 +2045,7 @@ unbound_here() {
 }
 
 test_dns_on_this_server() {
-    local out conf=$E/unbound/darban.conf nat=$E/cfg/nat.nft
+    local out step conf=$E/unbound/darban.conf nat=$E/cfg/nat.nft
     built_server
     unbound_here
     out=$(menu '7\n0\n0\n')
@@ -2154,6 +2170,20 @@ test_dns_change_is_taken_back_when_a_step_fails() {
     has 'a setting that is not saved is said' 'The setting could not be saved, so Unbound and the rules were put back as they were.' "$out"
     cmp -s "$conf" "$E/conf.before"; rc_is "Unbound's file is the one that ran" 0 "$?"
     cmp -s "$nat" "$E/nat.before"; rc_is 'and so are the rules' 0 "$?"
+    # A step that does not come back is said, and "put back" is not.
+    for step in dns_back_conf dns_back_rpz dns_back_restart dns_back_redirect; do
+        out=$(DARBAN_TEST_FAIL=save_config,$step menu '7
+8
+5
+2
+0
+0
+0
+')
+        has "a rollback that fails is said ($step)" 'did not come back' "$out"
+        lacks "and it is not called put back ($step)" 'put back as they were' "$out"
+        cp "$E/conf.before" "$conf"; cp "$E/nat.before" "$nat"
+    done
     if grep -q '^DNS_DNSSEC=no$' "$E/cfg/config"; then result 0 'the setting is not in the file'; else result 1 'the setting is not in the file'; fi
     out=$(DARBAN_TEST_FAIL=dns_redirect menu '7
 8
@@ -2303,7 +2333,7 @@ PY
 }
 
 test_dns_blocks_names() {
-    local out zone=$E/unbound-zone/darban.rpz conf=$E/unbound/darban.conf responder
+    local out step zone=$E/unbound-zone/darban.rpz conf=$E/unbound/darban.conf responder
     built_server
     unbound_here
     geo_source 600
@@ -2369,6 +2399,19 @@ saved.example
 0
 ')
     has 'a name that is not saved says the previous ones were put back' 'The setting could not be saved, so the previous blocked names were put back.' "$out"
+    for step in names_back_zone names_back_unbound; do
+        out=$(DARBAN_TEST_FAIL=save_config,$step menu '7
+8
+7
+saved2.example
+0
+0
+0
+')
+        has "a names rollback that fails is said ($step)" 'did not come back' "$out"
+        lacks "and it is not called put back ($step)" 'previous blocked names were put back' "$out"
+        cp "$E/zone.before" "$zone"; cp "$E/conf.before" "$conf"
+    done
     cmp -s "$zone" "$E/zone.before"; rc_is 'the zone is the one that ran' 0 "$?"
     cmp -s "$conf" "$E/conf.before"; rc_is "and so is Unbound's file" 0 "$?"
     if grep -q 'saved.example' "$E/cfg/config" "$zone"; then result 0 'the name is in neither the settings nor the zone'; else result 1 'the name is in neither the settings nor the zone'; fi

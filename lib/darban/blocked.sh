@@ -139,25 +139,42 @@ blocked_commit() {
     direct_write
 }
 direct_write() {
-    # The two routes files from the lists and the setting in memory, each replaced in one step; gone when it is off.
+    # The routes files from the lists and the setting in memory, replaced together; gone when it is off.
     # Clients get them when they next connect.
-    local android=yes cc lists=() out info
+    local android=yes cc lists=() out new_small new_big new_info
     if [[ -z $BLOCK_COUNTRIES || $COUNTRY_DIRECT == no ]]; then
         rm -f -- "$DIRECT_ROUTES" "$DIRECT_ROUTES_SMALL" "$DIRECT_INFO"
         return 0
     fi
     if [[ $COUNTRY_DIRECT == no-android ]]; then android=no; fi
     for cc in $BLOCK_COUNTRIES; do lists+=(--list "$(country_list "$cc")"); done
-    if ! "$DARBAN_CORE" geo routes "${lists[@]}" --out "$DIRECT_ROUTES_SMALL" --android "$android" --budget "$DIRECT_BUDGET_SMALL" >/dev/null \
-        || ! out=$("$DARBAN_CORE" geo routes "${lists[@]}" --out "$DIRECT_ROUTES" --android "$android" --budget "$DIRECT_BUDGET"); then
-        fail "Could not write the routes for their sites to $DIRECT_ROUTES; see: sudo darban status"
+    # All three files are written under temporary names first and renamed only when every one is ready, so they are
+    # never a mix of new and old.
+    new_small=$DIRECT_ROUTES_SMALL.new new_big=$DIRECT_ROUTES.new new_info=$DIRECT_INFO.new
+    darban_tmp_register "$new_small"
+    darban_tmp_register "$new_big"
+    darban_tmp_register "$new_info"
+    if darban_failpoint direct_write_build \
+        || ! "$DARBAN_CORE" geo routes "${lists[@]}" --out "$new_small" --android "$android" --budget "$DIRECT_BUDGET_SMALL" >/dev/null \
+        || ! out=$("$DARBAN_CORE" geo routes "${lists[@]}" --out "$new_big" --android "$android" --budget "$DIRECT_BUDGET"); then
+        rm -f -- "$new_small" "$new_big" "$new_info"
+        fail "Could not write the routes for their sites to $DIRECT_ROUTES; the previous routes stay as they were. See: sudo darban status"
         return 1
     fi
     # One line for each country: its code, its ranges, how many go outside the VPN, and the share of its addresses.
-    info=$(mktemp "$GEO_DIR/.direct.XXXXXXXX") || return 1
-    darban_tmp_register "$info"
-    sed -n 's#^list=.*/\([a-z][a-z]\)\.v4 ranges=\([0-9]*\) sent=\([0-9]*\) share=\([0-9.]*\)$#\1 \2 \3 \4#p' <<<"$out" >"$info" \
-        && chmod 600 "$info" && mv -f -- "$info" "$DIRECT_INFO"
+    if ! sed -n 's#^list=.*/\([a-z][a-z]\)\.v4 ranges=\([0-9]*\) sent=\([0-9]*\) share=\([0-9.]*\)$#\1 \2 \3 \4#p' <<<"$out" >"$new_info" \
+        || ! chmod 600 "$new_info"; then
+        rm -f -- "$new_small" "$new_big" "$new_info"
+        fail "Could not write the routes for their sites; the previous routes stay as they were. See: sudo darban status"
+        return 1
+    fi
+    if darban_failpoint direct_write_rename \
+        || ! mv -f -- "$new_small" "$DIRECT_ROUTES_SMALL" || ! mv -f -- "$new_big" "$DIRECT_ROUTES" || ! mv -f -- "$new_info" "$DIRECT_INFO"; then
+        # Part of the files may be new and part old; none is left, so the next run builds all of them again.
+        rm -f -- "$new_small" "$new_big" "$new_info" "$DIRECT_ROUTES" "$DIRECT_ROUTES_SMALL" "$DIRECT_INFO"
+        fail "The routes for their sites could not be put in place, so all of their files were removed and are built again the next time; see: sudo darban status"
+        return 1
+    fi
 }
 direct_coverage() {
     # A line for each country that does not fit whole: the rest of it stays blocked.

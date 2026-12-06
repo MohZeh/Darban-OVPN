@@ -50,8 +50,13 @@ capture_records() {
 }
 darban_failpoint() {
     # For the tests only: DARBAN_TEST_FAIL=<step> makes that step fail once, as a full disk or a refused rule would.
-    [[ ${DARBAN_TEST_FAIL:-} == "$1" ]] || return 1
-    unset DARBAN_TEST_FAIL
+    # Several steps can be named, separated by commas: each one fails once.
+    local list=",${DARBAN_TEST_FAIL:-},"
+    [[ $list == *",$1,"* ]] || return 1
+    list=${list/,$1,/,}
+    list=${list#,}
+    list=${list%,}
+    if [[ -n $list ]]; then DARBAN_TEST_FAIL=$list; else unset DARBAN_TEST_FAIL; fi
     return 0
 }
 ca_lock() {
