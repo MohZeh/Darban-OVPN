@@ -1441,7 +1441,7 @@ if systemctl is-active --quiet "$UNIT"; then echo 'FAIL: OpenVPN still runs afte
 if systemctl is-active --quiet darban-expire.timer; then echo 'FAIL: the timer for kept files is still set after removal.'; exit 1; fi
 for path in /root/pki /etc/openvpn/server /root/openvpn-clients /etc/darban /usr/local/sbin/darban /etc/apt/sources.list.d/openvpn-aptrepo.list /var/log/darban-setup.log \
     "$EVENT_SCRIPT" "$LEDGER" /etc/systemd/system/darban-events.path /etc/systemd/system/darban-sweep.timer /etc/systemd/system/darban-expire.service '/etc/systemd/system/run-darban\x2devents.mount' \
-    /etc/systemd/system/darban-geo.service /etc/systemd/system/darban-geo.timer; do
+    /etc/systemd/system/darban-geo.service /etc/systemd/system/darban-geo.timer /etc/systemd/system/darban-settings-boot.service; do
     if [[ -e $path ]]; then echo "FAIL: still present after removal: $path"; exit 1; fi
 done
 if dpkg-query -W -f='${Status}' openvpn 2>/dev/null | grep 'install ok installed' >/dev/null; then echo 'FAIL: the openvpn package is still installed.'; exit 1; fi
