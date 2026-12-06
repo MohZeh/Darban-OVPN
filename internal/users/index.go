@@ -56,15 +56,21 @@ func (ix index) bytes() []byte {
 	return []byte(b.String())
 }
 
-// indexOf is the index made from users: each profile of each user, removed ones too.
-func indexOf(users []*User) index {
+// indexOf is the index made from users: each profile of each user, removed ones too. A profile that two users hold
+// is damage, not a choice: no winner is picked, and the error, which wraps ledger.ErrDamaged, names the profile and
+// both users.
+func indexOf(path string, users []*User) (index, error) {
 	ix := index{}
 	for _, u := range users {
 		for _, p := range u.Profiles {
+			if other, held := ix[p.ID]; held && other != u.ID {
+				return nil, ledger.Damaged(path,
+					"the profile %s is held by two users, %s and %s; the index of the profiles cannot be made until one of them lets it go", p.ID, other, u.ID)
+			}
 			ix[p.ID] = u.ID
 		}
 	}
-	return ix
+	return ix, nil
 }
 
 // loadIndex reads the index, or makes it from the users when it is not there. One that cannot be read is an error
@@ -86,7 +92,8 @@ func (s *Store) loadIndex() (ix index, made bool, err error) {
 	if len(damaged) > 0 {
 		return nil, false, ledger.Damaged(s.userPath(damaged[0]), "the index of the profiles cannot be made without it")
 	}
-	return indexOf(users), true, nil
+	ix, err = indexOf(s.indexPath(), users)
+	return ix, true, err
 }
 
 func (s *Store) saveIndex(ix index) error {

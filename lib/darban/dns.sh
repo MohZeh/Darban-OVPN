@@ -445,8 +445,12 @@ dns_unit_state() {
 dns_restore_back() {
     # dns_restore_back <folder> <Unbound "active enabled"> <unbound-resolvconf "active enabled">: what
     # dns_restore_take kept, each file through a temp file beside it, synced, then renamed; a file that was not
-    # there is taken away. Then Unbound as it ran. True only when every file is as it was.
-    local item file temp failed=0
+    # there is taken away. Then Unbound as it ran. True only when every file is as it was and every service step
+    # worked and left the unit as it was; otherwise DNS_RB_WHY says which did not, one sentence for each, and the
+    # caller does not call the DNS "as it was". Every step is tried, so a run again finishes what one left. Failpoints,
+    # for the tests: dns_rb_enable, dns_rb_disable, dns_rb_stop, dns_rb_restart, dns_rb_active, dns_rb_resolvconf.
+    local item file temp failed=0 bad=''
+    DNS_RB_WHY=''
     for item in conf rpz redirect dropin; do
         file=$(dns_restore_path "$item")
         if [[ -f $1/dns.$item ]]; then
@@ -463,19 +467,31 @@ dns_restore_back() {
             [[ ! -e $file ]] || failed=1
         fi
     done
+    (( ! failed )) || bad+="Unbound's files, the zone of blocked names or the flag that sends DNS here were not put back. "
     if unbound_installed; then
         systemctl daemon-reload >/dev/null 2>&1 || true
-        if [[ ${2#* } == yes ]]; then systemctl enable unbound.service >/dev/null 2>&1 || true; else systemctl disable unbound.service >/dev/null 2>&1 || true; fi
+        if [[ ${2#* } == yes ]]; then
+            if darban_failpoint dns_rb_enable || ! systemctl enable unbound.service >/dev/null 2>&1; then bad+='Unbound could not be enabled at boot again. '; fi
+        elif darban_failpoint dns_rb_disable || ! systemctl disable unbound.service >/dev/null 2>&1; then
+            bad+='Unbound could not be disabled at boot again. '
+        fi
         if [[ ${2% *} != yes ]]; then
-            systemctl stop unbound.service >/dev/null 2>&1 || true
-        elif ! systemctl restart unbound.service >/dev/null 2>&1; then
-            warn 'Unbound did not start again with its previous file; see: journalctl -u unbound'
+            if darban_failpoint dns_rb_stop || ! systemctl stop unbound.service >/dev/null 2>&1; then bad+='Unbound could not be stopped again. '; fi
+        elif darban_failpoint dns_rb_restart || ! systemctl restart unbound.service >/dev/null 2>&1; then
+            bad+='Unbound did not start again with its previous file; see: journalctl -u unbound. '
+        fi
+        # Checked, not assumed: the unit is running when it ran, and is not when it did not.
+        if darban_failpoint dns_rb_active || [[ $(dns_unit_state unbound.service | cut -d' ' -f1) != "${2% *}" ]]; then
+            if [[ ${2% *} == yes ]]; then bad+='Unbound is not running, as it did before the restore. '; else bad+='Unbound runs, though it did not before the restore. '; fi
         fi
         # unbound_apply turns Ubuntu's unbound-resolvconf off; it comes back only when it was on.
-        if [[ ${3#* } == yes ]]; then systemctl enable unbound-resolvconf.service >/dev/null 2>&1 || true; fi
-        if [[ ${3% *} == yes ]]; then systemctl start unbound-resolvconf.service >/dev/null 2>&1 || true; fi
+        if [[ ${3#* } == yes ]]; then
+            if darban_failpoint dns_rb_resolvconf || ! systemctl enable unbound-resolvconf.service >/dev/null 2>&1; then bad+='unbound-resolvconf could not be enabled again. '; fi
+        fi
+        if [[ ${3% *} == yes ]] && ! systemctl start unbound-resolvconf.service >/dev/null 2>&1; then bad+='unbound-resolvconf could not be started again. '; fi
     fi
-    (( ! failed ))
+    DNS_RB_WHY=${bad% }
+    [[ -z $bad ]]
 }
 dns_restore_check() {
     # After a restore: a server.conf that tells clients to ask a DNS on this server, which this server does not run,

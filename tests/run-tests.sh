@@ -2343,6 +2343,81 @@ test_restore_rollback_puts_dns_back() {
     cmp -s "$conf" "$E/conf.before"; rc_is "and Unbound's file" 0 "$?"
 }
 
+test_restore_dns_rollback_names_each_failing_service_step() {
+    # B4-07: the rollback of a restore puts Unbound back as it ran; a service step that fails is a failure that names
+    # the step, never a warning, and never "as it was".
+    local out step want state rstate
+    mkdir -p "$E/stage"
+    unbound_here
+    action_harness 'rc=0; dns_restore_back "$E/stage" "$DNS_WAS" "${DNS_RS:-no no}" || rc=$?' 'echo "status $rc [$DNS_RB_WHY]"' > "$E/harness.sh"
+    out=$(DNS_WAS='yes yes' bash "$E/harness.sh" 2>&1 </dev/null)
+    has 'every step worked: status 0, nothing named' 'status 0 []' "$out"
+    for step in enable disable stop restart active resolvconf; do
+        state='yes yes'; rstate='no no'
+        case $step in
+            enable) want='Unbound could not be enabled at boot again.' ;;
+            disable) want='Unbound could not be disabled at boot again.'; state='yes no' ;;
+            stop) want='Unbound could not be stopped again.'; state='no yes' ;;
+            restart) want='Unbound did not start again with its previous file; see: journalctl -u unbound.' ;;
+            active) want='Unbound is not running, as it did before the restore.' ;;
+            resolvconf) want='unbound-resolvconf could not be enabled again.'; rstate='yes yes' ;;
+        esac
+        out=$(DARBAN_TEST_FAIL=dns_rb_$step DNS_WAS=$state DNS_RS=$rstate bash "$E/harness.sh" 2>&1 </dev/null)
+        has "$step fails: status 1" 'status 1 [' "$out"
+        has "$step is named" "$want" "$out"
+        lacks "$step does not say as they were" 'as they were' "$out"
+    done
+    # A restart that really fails, with no failpoint.
+    out=$(FAIL_RESTART=1 DNS_WAS='yes yes' bash "$E/harness.sh" 2>&1 </dev/null)
+    has 'a restart that fails is a failure' 'status 1 [Unbound did not start again' "$out"
+}
+
+test_restore_rollback_with_unbound_failing_is_partial_and_keeps_the_journal() {
+    # B4-07: Unbound that does not start again leaves the rollback unfinished: the journal stays, the DNS part is
+    # named, and the next rollback tries the step again.
+    local out fp
+    template_server
+    unbound_here
+    sed -i '/dhcp-option DNS/d' "$SERVER_CONF"
+    printf 'push "dhcp-option DNS 10.8.0.1"\n' >> "$SERVER_CONF"
+    printf 'DNS_SERVER=yes\nDNS_UPSTREAM=9.9.9.9\nNAMES_BLOCK=x.example\n' >> "$E/cfg/config"
+    backup_key_set
+    menu '1\nbob\n0\n' >/dev/null
+    (cd "$E" && opened_backup "$E/backup.tar")
+    fp=$(ca_fp)
+    mkdir -p "$E/unbound" "$E/unbound-zone"
+    printf 'server:\n    interface: 10.8.0.1\n' > "$E/unbound/darban.conf"
+    out=$(printf '2\n' | DARBAN_TEST_RESTORE_FAIL=dns DARBAN_TEST_FAIL=dns_rb_restart bash "$E/manager.sh" restore "$E/backup.tar" --ca-fingerprint "$fp" 2>&1); rc_is 'a restore whose rollback cannot restart Unbound' 1 "$?"
+    has 'the DNS part is named' 'DNS on this server, which is not as it was before the restore: Unbound did not start again with its previous file' "$out"
+    lacks 'it does not say the restore was undone' 'The restore was undone' "$out"
+    ok_if 'the journal stays' test -e "$E/varlib/restore.journal"
+    out=$(mgr restore --rollback); rc_is 'the next rollback finishes it' 0 "$?"
+    has 'and says it was undone' 'The restore was undone' "$out"
+    ok_if 'the journal is gone' test ! -e "$E/varlib/restore.journal"
+}
+
+test_restore_refuses_a_profile_two_users_would_hold() {
+    # B4-03: a backup of another server, whose user holds a profile a user here holds too, is refused before anything
+    # changes; the two users are named.
+    local out fp before
+    template_server
+    backup_key_set
+    menu '1\nbob\n0\n' >/dev/null
+    (cd "$E" && opened_backup "$E/backup.tar")
+    fp=$(ca_fp)
+    # This server's users are made again, as another server's would be: the same client, held by another user.
+    rm -rf "$E/varlib/users"
+    menu '0\n' >/dev/null
+    before=$(find "$E/varlib/users" -type f | sort | xargs sha256sum)
+    out=$(printf '2\n' | bash "$E/manager.sh" restore "$E/backup.tar" --ca-fingerprint "$fp" 2>&1); rc_is 'the restore is refused' 1 "$?"
+    has 'it names the profile' 'Not restored: the profile ' "$out"
+    has 'and both users' ' is held by the user ' "$out"
+    has 'the one in the backup' ' in the backup. Both would hold it after the restore' "$out"
+    has 'nothing changed' 'Nothing on this server was changed.' "$out"
+    ok_if 'no journal' test ! -e "$E/varlib/restore.journal"
+    [[ $(find "$E/varlib/users" -type f | sort | xargs sha256sum) == "$before" ]]; rc_is 'the users are as they were' 0 "$?"
+}
+
 name_sources() {
     # The name lists where the tool downloads them: ads (with a keyword line DNS cannot use), the three of malware,
     # and Iran's list, whose names a stand-in DNS answers.
