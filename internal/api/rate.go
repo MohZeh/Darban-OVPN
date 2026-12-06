@@ -64,9 +64,9 @@ func callerKey(way Way, req *v1.Request) string {
 		if req.Session != nil {
 			return "panel-address:" + req.Session.Address
 		}
-		// auth.login and auth.setup: the address is in their params, which are not parsed yet; the panel's own
-		// connection is the caller then.
-		return "panel-address:-"
+		// auth.login and auth.setup: the address is in their params, read here only for the bucket; they are parsed
+		// strictly next, and a wrong one is refused there.
+		return "panel-address:" + preSessionAddress(req)
 	case Bot:
 		if req.Actor != nil {
 			return fmt.Sprintf("bot-actor:%d:%s", req.Actor.Telegram, req.Actor.Service)
