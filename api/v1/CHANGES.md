@@ -38,3 +38,15 @@ why, and that the panel agreed. Additions are written here too. After `v1.1.0` t
   another program holds; their codes and meanings are the same, only their "reserved" notes changed. `SettingsPlan`'s
   `sessions_cut` is the number of clients connected now; the core gives no number when OpenVPN's management interface
   cannot say, and G8b reads that as unknown. No type changed.
+- G17 (#124), every setting through the machine interface: `settings.get`, `settings.set` (group 2), `settings.plan`,
+  `settings.apply`, `settings.confirm`, `settings.pending`, `dns.lists`, `dns.refresh` and `geo.refresh` have
+  handlers. One schema in `internal/settings` checks a setting for the menu and for the interface alike. `Setting`
+  gains `hint`, set on `server_address` when it holds an IP address, since a DNS name lets the server move without
+  new profiles. `SettingsPlan`'s `sessions_cut` is now nullable (`*int`): null when OpenVPN cannot say how many
+  clients are connected. A plan's `where` may now be `config` (the settings file) or `domain` (the server address)
+  as well as `server.conf` and `nat`; its new keys are `udp_port`, `tcp_port`, `protocol`, `link_port`, `tcp_mss`,
+  `server_address` and `restart`. `plan_stale`, `confirm_expired` and `port_in_use` are raised now through the
+  interface; their codes and meanings are the same. `dns.lists` gives each list's `kind`, `downloaded` or `own`.
+  `dns.refresh` refreshes every list that is on and refuses a request that names lists (`invalid`). No code is added
+  or reused. The keys of the examples changed to match the schema. These are additions, except `sessions_cut`, whose
+  type widens; the panel's agreement is asked in the pull request.

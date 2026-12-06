@@ -10228,6 +10228,141 @@ STUB
     has 'and a partial record says DNS did not' $'partial\tdns\tvpn_network\tDNS on this server still answers on the old address' "$out"
 }
 
+# ---------- G17: every setting through the machine interface ----------
+test_g17_group_two_through_the_interface_gives_the_menus_file() {
+    # A setting of group 2 changed by darban settings set, as settings.set runs it, gives the file the same change in
+    # the menu gives.
+    local out rc
+    cp "$E/cfg/config" "$E/config.start"
+    menu '7\n3\n6\n0\n0\n' >/dev/null
+    menu '7\n6\n7\n400\n0\n0\n0\n' >/dev/null
+    grep -q '^LINK_HOURS=6$' "$E/cfg/config" && grep -q '^CLIENT_CERT_DAYS=400$' "$E/cfg/config"; rc_is 'the menu changes both' 0 "$?"
+    cp "$E/cfg/config" "$E/config.menu"
+    cp "$E/config.start" "$E/cfg/config"
+    out=$(mgr settings set link_hours=6 client_days=400 --json); rc=$?
+    rc_is 'darban settings set changes both' 0 "$rc"
+    has 'and records each' '"name":"client_days"' "$out"
+    cmp -s "$E/cfg/config" "$E/config.menu"; rc_is 'the file is the one the menu writes' 0 "$?"
+    out=$(mgr settings set link_hours=6); rc=$?
+    rc_is 'the value it has already is no error' 0 "$rc"
+    has 'and it says so' 'link_hours is 6 already; nothing changed.' "$out"
+    # The schema refuses what the menu refuses, and a setting of group 3 goes only through a plan.
+    out=$(mgr settings set link_hours=73 --json); rc=$?
+    rc_is 'a value out of range fails' 1 "$rc"
+    has 'as invalid' '"reason":"invalid"' "$out"
+    out=$(mgr settings set tcp_mss=1400); rc=$?
+    rc_is 'a setting of group 3 is refused' 2 "$rc"
+    has 'it names the keys it takes' 'is not KEY=VALUE with a key of: download_ssh_host' "$out"
+    cmp -s "$E/cfg/config" "$E/config.menu"; rc_is 'nothing changed then' 0 "$?"
+    has 'the schema refuses as the menu does' 'REFUSED' "$("$E/lib/darban-core" config check --key link_hours --value 73 2>&1)"
+}
+
+test_g17_group_three_through_a_plan_gives_the_menus_files() {
+    # A setting of group 3 planned, applied and confirmed gives the files the same change in the menu gives.
+    local out id
+    g16_network
+    cp "$E/cfg/config" "$E/config.start"
+    cp "$E/cfg/nat.nft" "$E/nat.start"
+    menu '7\n6\n9\n1400\n0\n0\n0\n' >/dev/null
+    menu '7\n4\n8444\n0\n0\n' >/dev/null
+    grep -q '^TCP_MSS=1400$' "$E/cfg/config" && grep -q '^LINK_PORT=8444$' "$E/cfg/config"; rc_is 'the menu changes both' 0 "$?"
+    cp "$E/cfg/config" "$E/config.menu"
+    cp "$E/cfg/nat.nft" "$E/nat.menu"
+    cp "$E/config.start" "$E/cfg/config"
+    cp "$E/nat.start" "$E/cfg/nat.nft"
+    out=$(mgr settings plan tcp_mss=1400 link_port=8444)
+    id=$(sed -n 's/.*Plan \([0-9a-f]\{32\}\), good for.*/\1/p' <<<"$out")
+    [[ $id =~ ^[0-9a-f]{32}$ ]]; rc_is 'a plan of both is made' 0 "$?"
+    has 'it shows the settings file' 'settings: TCP_MSS, none to 1400' "$out"
+    has 'and the NAT rules' 'NAT: tcp_mss, 1330 to 1400' "$out"
+    mgr settings apply "$id" >/dev/null; rc_is 'it is applied' 0 "$?"
+    mgr settings confirm "$id" >/dev/null; rc_is 'and confirmed' 0 "$?"
+    cmp -s "$E/cfg/config" "$E/config.menu"; rc_is 'the settings file is the one the menu writes' 0 "$?"
+    cmp -s "$E/cfg/nat.nft" "$E/nat.menu"; rc_is 'and so are the NAT rules' 0 "$?"
+    # Not confirmed, it is rolled back with the rest.
+    id=$(g16_plan link_port=8445 restart=yes)
+    mgr settings apply "$id" >/dev/null; rc_is 'a second change is applied' 0 "$?"
+    grep -q '^LINK_PORT=8445$' "$E/cfg/config"; rc_is 'the new link port is in place' 0 "$?"
+    mgr settings rollback "$id" >/dev/null; rc_is 'and rolled back' 0 "$?"
+    cmp -s "$E/cfg/config" "$E/config.menu"; rc_is 'the settings file is as it was' 0 "$?"
+}
+
+test_g17_blocked_destinations_never_claim_rules_they_did_not_put_back() {
+    # N30-04: a save that fails puts the previous rules back and says so. When they cannot be put back either, it says
+    # that plainly, nothing claims they are back, and the action is done in part, with a partial record.
+    local out rc nat=$E/cfg/nat.nft
+    built_server
+    cp "$nat" "$E/nat.before"
+    out=$(DARBAN_TEST_FAIL=save_config menu '7\n7\n3\n1.2.3.4\n0\n0\n0\n')
+    has 'a setting not saved is said' 'The setting could not be saved, so the previous rules were put back.' "$out"
+    if grep -q '1\.2\.3\.4/32' "$nat"; then result 0 'and the previous rules are back'; else result 1 'and the previous rules are back'; fi
+    if grep -q '^BLOCK_EXTRA=' "$E/cfg/config"; then result 0 'nothing is saved'; else result 1 'nothing is saved'; fi
+    out=$(DARBAN_TEST_FAIL=save_config,blocked_back menu '7\n7\n3\n1.2.3.4\n0\n0\n0\n')
+    has 'rules not put back are said' 'and the previous rules could not be put back either' "$out"
+    lacks 'and nothing says they are back' 'so the previous rules were put back' "$out"
+    grep -q '1\.2\.3\.4/32' "$nat"; rc_is 'the new rules are the ones in use' 0 "$?"
+    cp "$E/nat.before" "$nat"
+    out=$(DARBAN_TEST_FAIL=save_config,blocked_back mgr settings set blocked_addresses=5.6.7.8 --json); rc=$?
+    rc_is 'through darban settings set it is done in part' 3 "$rc"
+    has 'with a partial record' '"id":"rules","what":"blocked"' "$(tr -d ' \n' <<<"$out")"
+    out=$(DARBAN_TEST_FAIL=save_config mgr settings set blocked_addresses=5.6.7.8 --json); rc=$?
+    rc_is 'rules that are back are a plain failure' 1 "$rc"
+    if grep -q '5\.6\.7\.8/32' "$nat"; then result 0 'with the previous rules in use'; else result 1 'with the previous rules in use'; fi
+    out=$(mgr settings set blocked_addresses=5.6.7.8 --json); rc=$?
+    rc_is 'and without a fault the address is blocked' 0 "$rc"
+    grep -q '^BLOCK_EXTRA=5.6.7.8/32$' "$E/cfg/config"; rc_is 'as its network' 0 "$?"
+}
+
+test_g17_a_settings_file_darban_core_cannot_judge_is_never_written_over() {
+    # Without darban-core, load_config cannot judge the file: none of its values is used, and nothing is saved over it.
+    local out
+    cp "$E/cfg/config" "$E/config.start"
+    out=$(bash -c 'source <(sed "\$d" "$E/manager.sh"); set +eu; DARBAN_CORE=$E/no-darban-core; load_config; printf "%s\n" "${CONFIG_ISSUES[@]}"; LINK_HOURS=6; save_config; echo "save $?"' 2>&1 </dev/null)
+    has 'it says why' 'could not check' "$out"
+    has 'and nothing is saved' 'save 1' "$out"
+    cmp -s "$E/cfg/config" "$E/config.start"; rc_is 'the file is as it was' 0 "$?"
+    # A darban-core that says 1 ("refused") but names no key has not judged the file either: that is never read as
+    # "nothing refused", so the file's values are not taken unchecked.
+    g17_core_config_exits 1
+    out=$(bash -c 'source <(sed "\$d" "$E/manager.sh"); set +eu; load_config; printf "%s\n" "${CONFIG_ISSUES[@]}"; echo "unchecked $CONFIG_UNCHECKED"; LINK_HOURS=6; save_config; echo "save $?"' 2>&1 </dev/null)
+    g17_core_back
+    has '1 with no key is said' 'could not check' "$out"
+    has 'and is not judged good' 'unchecked 1' "$out"
+    has 'and nothing is saved over it' 'save 1' "$out"
+    cmp -s "$E/cfg/config" "$E/config.start"; rc_is 'the file is still as it was' 0 "$?"
+}
+
+g17_core_config_exits() {
+    # g17_core_config_exits <code>: darban-core answers "config ..." with that code and nothing else, as an older
+    # darban-core without the settings would, and hands every other command to the real one.
+    mv "$E/lib/darban-core" "$E/lib/darban-core.real"
+    printf '#!/bin/bash\nif [[ $1 == config ]]; then exit %d; fi\nexec "%s" "$@"\n' "$1" "$E/lib/darban-core.real" >"$E/lib/darban-core"
+    chmod 755 "$E/lib/darban-core"
+}
+g17_core_back() { mv -f "$E/lib/darban-core.real" "$E/lib/darban-core"; }
+
+test_g17_settings_that_were_not_checked_never_build_the_rules() {
+    # The settings in memory are only the defaults when darban-core could not check the file: the rules built from
+    # them would silently take away every blocked destination. So blocking an address is refused, and the rules, the
+    # list of blocked destinations and the settings file stay as they were.
+    local out out2 rc nat=$E/cfg/nat.nft
+    built_server
+    out=$(mgr settings set blocked_addresses=5.6.7.8 --json); rc=$?
+    rc_is 'an address is blocked first' 0 "$rc"
+    cp "$nat" "$E/nat.before"; cp "$E/cfg/blocked.v4" "$E/blocked.before"; cp "$E/cfg/config" "$E/config.before"
+    g17_core_config_exits 2
+    out=$(menu '7\n7\n3\n1.2.3.4\n0\n0\n0\n')
+    out2=$(mgr settings set blocked_addresses=1.2.3.4 --json); rc=$?
+    g17_core_back
+    has 'the menu says why' 'could not check' "$out"
+    rc_is 'darban settings set is refused' 1 "$rc"
+    has 'as unavailable' '"reason":"unavailable"' "$(tr -d ' \n' <<<"$out2")"
+    cmp -s "$nat" "$E/nat.before"; rc_is 'the rules are as they were' 0 "$?"
+    cmp -s "$E/cfg/blocked.v4" "$E/blocked.before"; rc_is 'the blocked destinations are as they were' 0 "$?"
+    cmp -s "$E/cfg/config" "$E/config.before"; rc_is 'the settings file is as it was' 0 "$?"
+    lacks 'nothing claims the rules are back' 'so the previous rules were put back' "$out"
+}
+
 # RUN_TESTS_EXTRA=<file>: more tests, for Lint's checks of this runner itself.
 # shellcheck source=/dev/null  # The file is named only at run time.
 if [[ -n ${RUN_TESTS_EXTRA:-} ]]; then source "$RUN_TESTS_EXTRA"; fi

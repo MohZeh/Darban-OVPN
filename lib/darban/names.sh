@@ -63,6 +63,7 @@ names_fetch() {
 names_zone_write() {
     # The zone from the lists on and the owner's names, replaced in one step; gone when there is nothing to block.
     local list lists=()
+    config_checked || { NAMES_WHY=$CONFIG_WHY; return 1; }
     if ! names_in_use; then rm -f -- "$UNBOUND_RPZ"; return 0; fi
     for list in $NAME_LISTS; do
         [[ -s $(name_list_file "$list") ]] || { NAMES_WHY="the list $(name_list_title "$list") is not on this server"; return 1; }

@@ -235,3 +235,15 @@ verbs the table already has. Until then a verb without a handler here is `not_av
   the connections again before it ends one, and a session that is gone, or no longer the caller's, is `not_found`.
 - **Jobs.** No verb of G8c starts a job. A later verb that does starts it outside the service of the connection, as
   `docs/design/jobs.md` says, and answers with the job's ID.
+
+## What G17 adds
+
+Every setting through the interface, checked by one schema (`internal/settings`) that the menu uses too:
+`load_config` hands the settings file to `darban-core config check --file -`, and the `act_set_*` checks call
+`darban-core config check --key K --value V`. When `darban-core` cannot judge the file, its settings are not used and
+nothing is written over it. `settings.get` reads the files as the menu reads them; `settings.set` changes group 2
+(`darban settings set KEY=VALUE...`) and refuses every key of group 3, which changes only through a plan
+(`docs/design/plan-apply-confirm.md`). `dns.lists` gives the downloaded lists and the server's own, and `dns.refresh`
+and `geo.refresh` start a job (`docs/design/jobs.md`). The endpoint list of G4 is read only, and `server_address`
+carries a hint when it is an IP address: a DNS name lets the server move without new profiles. Each group has a test
+that gives the same files through the menu and through the interface.

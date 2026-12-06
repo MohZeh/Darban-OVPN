@@ -69,6 +69,7 @@ blocked_apply() {
     # transaction. When anything fails, the rules that ran and both files stay as they were. Needs the lock.
     local nat=$CONFIG_DIR/nat.nft net iface cc lists=() block_new nat_new nat_old block_old had_block=0
     change_held || return 1
+    config_checked || { fail "$CONFIG_WHY.${BLOCKED_NOTE- Nothing was changed.}"; return 1; }
     if [[ ! -f $nat ]]; then
         fail "NAT on this server was not set up by this tool, so it cannot block destinations.${BLOCKED_NOTE- Nothing was changed.}"
         return 1
@@ -116,7 +117,8 @@ blocked_apply() {
 blocked_commit() {
     # blocked_commit <countries> <own ranges> [no|yes|no-android]: the rules from these settings, then the settings
     # saved, then the routes for their sites outside the VPN. A save that fails takes the rules back, so the file and
-    # the kernel never disagree. Without a country, nothing goes outside the VPN either.
+    # the kernel never disagree; when they cannot be taken back, ACT_PARTIAL, with a partial record that says so.
+    # Without a country, nothing goes outside the VPN either.
     # A value passed as this process holds it is not a change: it is taken as the file holds it under the lock, so a
     # change another session made meanwhile stays (M24-01). The daily update passes both lists as it read them before
     # its download.
@@ -133,7 +135,13 @@ blocked_commit() {
     if ! blocked_apply; then BLOCK_COUNTRIES=$old_countries BLOCK_EXTRA=$old_extra COUNTRY_DIRECT=$old_direct; return 1; fi
     if ! save_config; then
         BLOCK_COUNTRIES=$old_countries BLOCK_EXTRA=$old_extra COUNTRY_DIRECT=$old_direct
-        blocked_apply || true
+        # Only when the previous rules are back is it said that they are (N30-04): otherwise the rules in use are
+        # the new ones while the file holds the old settings, and the action is done in part.
+        if darban_failpoint blocked_back || ! BLOCKED_NOTE='' blocked_apply; then
+            urgent 'The setting could not be saved, and the previous rules could not be put back either: the new rules are in use, while the settings file still holds the previous settings. Check: nft list ruleset'
+            record partial blocked rules 'the setting was not saved, and the previous rules were not put back' || true
+            return "$ACT_PARTIAL"
+        fi
         fail 'The setting could not be saved, so the previous rules were put back.'
         return 1
     fi
@@ -275,7 +283,7 @@ act_set_countries() {
     done
     new="${kept[*]}"
     if [[ $new == "$BLOCK_COUNTRIES" ]]; then fail 'Nothing was changed.'; return 1; fi
-    blocked_commit "$new" "$BLOCK_EXTRA" || return 1
+    blocked_commit "$new" "$BLOCK_EXTRA" || return
     if [[ -n $BLOCK_COUNTRIES ]]; then
         if ! systemctl enable --now darban-geo.timer >/dev/null 2>&1; then
             warn 'The daily update of the lists did not start, so they stay as they are now. See: systemctl status darban-geo.timer'
@@ -322,7 +330,7 @@ act_set_country_mode() {
     # the VPN, for every client or all but Android. Record: setting country_direct <mode>.
     local choice=$1
     case $choice in no|yes|no-android) ;; *) warn 'Choose no, yes or no-android.'; return "$ACT_INVALID" ;; esac
-    blocked_commit "$BLOCK_COUNTRIES" "$BLOCK_EXTRA" "$choice" || return 1
+    blocked_commit "$BLOCK_COUNTRIES" "$BLOCK_EXTRA" "$choice" || return
     record setting country_direct "$choice"
     audit "blocked destinations: their sites $(mode_label)"
     if [[ $choice == no ]]; then ok 'Saved: their sites are blocked.'; return 0; fi
@@ -350,7 +358,7 @@ act_block_address() {
     if (( $(blocked_extra_count) >= BLOCK_EXTRA_MAX )); then fail "At most $BLOCK_EXTRA_MAX addresses of your own can be blocked. Unblock one first."; return "$ACT_CONFLICT"; fi
     entry=$("$DARBAN_CORE" geo entry "$1") || return 1
     if [[ " $BLOCK_EXTRA " == *" $entry "* ]]; then info "$entry is already blocked; nothing changed."; return 0; fi
-    blocked_commit "$BLOCK_COUNTRIES" "${BLOCK_EXTRA:+$BLOCK_EXTRA }$entry" || return 1
+    blocked_commit "$BLOCK_COUNTRIES" "${BLOCK_EXTRA:+$BLOCK_EXTRA }$entry" || return
     record blocked "$entry"
     audit "blocked destinations: $entry blocked"
     ok "Blocked: $entry. Applied at once."
@@ -373,7 +381,7 @@ act_unblock_address() {
     read -ra words <<<"$BLOCK_EXTRA"
     [[ " $BLOCK_EXTRA " == *" $entry "* ]] || { info "$entry is not blocked; nothing changed."; return "$ACT_NOT_FOUND"; }
     for word in "${words[@]}"; do [[ $word == "$entry" ]] || kept+=("$word"); done
-    blocked_commit "$BLOCK_COUNTRIES" "${kept[*]}" || return 1
+    blocked_commit "$BLOCK_COUNTRIES" "${kept[*]}" || return
     record unblocked "$entry"
     audit "blocked destinations: $entry unblocked"
     ok "Unblocked: $entry. Applied at once."
@@ -387,7 +395,7 @@ act_update_lists() {
         info 'No country is blocked, so no list is used. Item 1 chooses them.'
         # The owner's own ranges are written and loaded again, as after a restore, which brings the settings only.
         if [[ -n $BLOCK_EXTRA ]]; then
-            blocked_commit '' "$BLOCK_EXTRA" || return 1
+            blocked_commit '' "$BLOCK_EXTRA" || return
             ok 'Your own addresses are loaded again.'
         fi
         return 0
@@ -403,7 +411,7 @@ act_update_lists() {
             audit "blocked destinations: the list of $(country_name "$cc") was not updated: $GEO_WHY"
         fi
     done
-    blocked_commit "$BLOCK_COUNTRIES" "$BLOCK_EXTRA" || return 1
+    blocked_commit "$BLOCK_COUNTRIES" "$BLOCK_EXTRA" || return
     (( ! failed )) || return 1
     for cc in $BLOCK_COUNTRIES; do summary+="${summary:+, }$(country_name "$cc") $(country_value "$cc" ranges) ranges"; done
     ok "The lists are up to date: $summary."

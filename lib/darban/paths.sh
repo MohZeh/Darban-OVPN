@@ -43,7 +43,9 @@ JOBS_DIR=/var/lib/darban/jobs
 CHANGE_DIR=/var/lib/darban/settings
 # The keys a plan takes; the seconds a change waits for its confirmation, a plan stays good, and between two tries of a
 # rollback that did not finish.
-CHANGE_KEYS='port routing client_dns vpn_network data_ciphers keepalive verb'
+CHANGE_KEYS='port udp_port tcp_port protocol routing client_dns vpn_network data_ciphers keepalive verb tcp_mss link_port server_address restart'
+# The keys darban settings set takes: group 2 of the schema (internal/settings), applied at once without a plan (G17).
+SETTINGS_SET_KEYS='download_ssh_host download_ssh_port download_ssh_user client_days link_hours update_check countries country_direct blocked_addresses dns_server dns_upstream dns_tls dns_force dns_dnssec name_lists names_block names_allow'
 CHANGE_WAIT=120
 CHANGE_PLAN_LIFE=600
 CHANGE_RETRY=30
@@ -207,6 +209,10 @@ CONFIG_ISSUES=()
 CONFIG_KEYS='DOWNLOAD_SSH_HOST DOWNLOAD_SSH_PORT DOWNLOAD_SSH_USER CLIENT_CERT_DAYS LINK_PORT LINK_HOURS UPDATE_CHECK BLOCK_COUNTRIES BLOCK_EXTRA COUNTRY_DIRECT DNS_SERVER DNS_UPSTREAM DNS_TLS DNS_FORCE DNS_DNSSEC NAME_LISTS NAMES_BLOCK NAMES_ALLOW TCP_MSS'
 declare -gA CONFIG_SEEN=()
 CONFIG_READ=0
+# 1 when darban-core could not judge the settings file: its values are not used, nothing is saved over it, and
+# nothing is built from them (config_checked). CONFIG_WHY says so, for the caller's message.
+CONFIG_UNCHECKED=0
+CONFIG_WHY=''
 # Normalized serial of the certificate OpenVPN serves; never listed, exported or revoked.
 SERVER_SERIAL=''
 # Action subshell exit codes besides 0 (done), 1 (refused/failed, reason printed) and 130 (Ctrl+C).

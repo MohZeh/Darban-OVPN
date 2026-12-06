@@ -16,14 +16,14 @@
       "lists": [
         {
           "id": "abroad",
-          "kind": "abroad",
+          "kind": "downloaded",
           "refreshed": 1796079600,
           "size": 18342
         },
         {
-          "id": "own_blocked",
-          "kind": "own_blocked",
-          "refreshed": 1795996800,
+          "id": "names_block",
+          "kind": "own",
+          "refreshed": 0,
           "size": 4
         }
       ]

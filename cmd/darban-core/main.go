@@ -47,6 +47,7 @@ import (
 	"github.com/MohZeh/Darban-OVPN/internal/linkd"
 	"github.com/MohZeh/Darban-OVPN/internal/mgmt"
 	"github.com/MohZeh/Darban-OVPN/internal/records"
+	"github.com/MohZeh/Darban-OVPN/internal/settings"
 	"github.com/MohZeh/Darban-OVPN/internal/users"
 )
 
@@ -105,7 +106,7 @@ of an action and writes its result as JSON. Both fail, and write nothing, on a r
 
 json turns the records of an action (lib/darban/core.sh, record) on standard input into a JSON array, one object a
 record. A record of a kind it does not know, or with the wrong number of fields, fails it, and nothing is written.
-` + geo.Usage + linkd.Usage + mgmt.Usage + backup.Usage + ledger.Usage + cafile.Usage + certcheck.Usage + identity.Usage + users.Usage + eventlog.Usage + auth.Usage + jobs.Usage
+` + geo.Usage + linkd.Usage + mgmt.Usage + backup.Usage + ledger.Usage + cafile.Usage + certcheck.Usage + identity.Usage + users.Usage + eventlog.Usage + auth.Usage + jobs.Usage + settings.Usage
 
 // stdin is where --online -, json, ledger events, a certificate for cert info and a password for persons read.
 var stdin io.Reader = os.Stdin
@@ -165,6 +166,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return eventlog.Run(args[1:], stdout, stderr)
 	case "job":
 		return jobs.Run(args[1:], stdin, stdout, stderr)
+	case "config":
+		return settings.Run(args[1:], stdin, stdout, stderr)
 	case "api":
 		return api.Main(args[1:], os.Stdin, stdout, stderr)
 	case "help", "-h", "--help":

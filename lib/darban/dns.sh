@@ -84,6 +84,7 @@ unbound_apply() {
     # Unbound's file and its drop-in from the settings in memory, checked, then Unbound started again with them. When
     # anything fails, the file that ran stays and so does Unbound; DNS_WHY says what failed.
     local gateway new old had_old=0 out
+    config_checked || { DNS_WHY=$CONFIG_WHY; return 1; }
     gateway=$(dns_gateway) || { DNS_WHY='server.conf has no single /24 VPN network'; return 1; }
     unbound_root_key || { DNS_WHY="the root key of DNSSEC, $UNBOUND_ROOT_KEY, is missing, and the package dns-root-data that has it is not installed"; return 1; }
     install -d -m 755 "$UNBOUND_DIR" "${UNBOUND_DROPIN%/*}" || { DNS_WHY="could not make $UNBOUND_DIR"; return 1; }
@@ -121,6 +122,7 @@ unbound_apply() {
 dns_push_file() {
     # dns_push_file <addresses>: server.conf in CONF_TEMP, pushing those DNS servers instead of the ones it pushes.
     local item
+    config_checked || { fail "$CONFIG_WHY. Nothing was changed."; return 1; }
     new_conf_file || return 1
     awk '!($1=="push" && $2=="\"dhcp-option" && $3=="DNS")' "$DARBAN_SERVER_CONF" >"$CONF_TEMP" || return 1
     for item in $1; do engine_push "dhcp-option DNS $item" >>"$CONF_TEMP" || return 1; done
@@ -271,6 +273,7 @@ act_dns_server_on() {
     # changed, or what it turned on went back.
     local gateway=$1 installed=0 record_root=0
     valid_ipv4 "$gateway" || { warn 'The gateway is not an IPv4 address.'; return "$ACT_INVALID"; }
+    config_checked || { fail "$CONFIG_WHY. Nothing was changed."; return 1; }
     if ! unbound_installed || ! dns_root_data_installed; then
         info "Installing Unbound${S_ELL}"
         # dns-root-data holds the root key of DNSSEC: Unbound does not start without it, and only recommends it.

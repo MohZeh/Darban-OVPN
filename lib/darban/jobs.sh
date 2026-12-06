@@ -218,6 +218,8 @@ job_command() {
                 [[ $verb == list && -n ${1:-} ]] || { job_bad '--state is for job list, and takes a state.'; return 2; }
                 state=$1
                 shift ;;
+            # What follows is words, never options: the machine interface passes its words after it.
+            --) words+=("$@"); break ;;
             *) words+=("$arg") ;;
         esac
     done

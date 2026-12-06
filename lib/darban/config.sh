@@ -117,7 +117,7 @@ RESTORE_SAME_CA=no RESTORE_HISTORY=unknown RESTORE_UNDONE='' RESTORE_UNDONE_SERI
 
 # ---------- configuration and server facts ----------
 load_config() {
-    local key value old_iran='' old_direct='' direct=''
+    local key value old_iran='' old_direct='' direct='' bad rc=0
     # The defaults first: the menu reads the file again after each action, and a setting returned to its
     # default has no line left in the file.
     DOWNLOAD_SSH_HOST='' DOWNLOAD_SSH_PORT=22 DOWNLOAD_SSH_USER=root CLIENT_CERT_DAYS='' LINK_PORT='' LINK_HOURS=''
@@ -155,64 +155,53 @@ load_config() {
             *) CONFIG_ISSUES+=("Unknown setting ignored in $CONFIG_FILE: $key") ;;
         esac
     done <"$CONFIG_FILE"
-    if [[ -n $DOWNLOAD_SSH_HOST ]] && ! valid_ipv4 "$DOWNLOAD_SSH_HOST" && ! valid_domain "$DOWNLOAD_SSH_HOST"; then
-        CONFIG_ISSUES+=("Invalid DOWNLOAD_SSH_HOST in $CONFIG_FILE."); DOWNLOAD_SSH_HOST=''
-    fi
-    if ! [[ $DOWNLOAD_SSH_PORT =~ ^[0-9]{1,5}$ ]] || (( 10#$DOWNLOAD_SSH_PORT < 1 || 10#$DOWNLOAD_SSH_PORT > 65535 )); then
-        CONFIG_ISSUES+=("Invalid DOWNLOAD_SSH_PORT in $CONFIG_FILE."); DOWNLOAD_SSH_HOST=''
-    fi
-    if ! [[ $DOWNLOAD_SSH_USER =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; then
-        CONFIG_ISSUES+=("Invalid DOWNLOAD_SSH_USER in $CONFIG_FILE."); DOWNLOAD_SSH_HOST=''
-    fi
-    if [[ -n $CLIENT_CERT_DAYS ]] && ! valid_client_days "$CLIENT_CERT_DAYS"; then
-        CONFIG_ISSUES+=("Invalid CLIENT_CERT_DAYS in $CONFIG_FILE; using the default."); CLIENT_CERT_DAYS=''
-    fi
-    if [[ $UPDATE_CHECK != yes && $UPDATE_CHECK != no ]]; then
-        CONFIG_ISSUES+=("Invalid UPDATE_CHECK in $CONFIG_FILE; using yes."); UPDATE_CHECK=yes
-    fi
-    if [[ -n $LINK_PORT ]] && ! valid_link_port "$LINK_PORT"; then
-        CONFIG_ISSUES+=("Invalid LINK_PORT in $CONFIG_FILE; choosing a free port."); LINK_PORT=''
-    fi
-    if [[ -n $LINK_HOURS ]] && ! valid_link_hours "$LINK_HOURS"; then
-        CONFIG_ISSUES+=("Invalid LINK_HOURS in $CONFIG_FILE; shares expire after 24 hours."); LINK_HOURS=''
-    fi
-    if [[ -n $LINK_HOURS ]]; then LINK_HOURS=$((10#$LINK_HOURS)); fi
-    if [[ $SHARE_ID_IN_PROFILE != yes && $SHARE_ID_IN_PROFILE != no ]]; then
-        CONFIG_ISSUES+=("Invalid SHARE_ID_IN_PROFILE in $CONFIG_FILE; using no."); SHARE_ID_IN_PROFILE=no
-    fi
     # The names from before other countries came, until the next save writes the new ones.
     if [[ -z $BLOCK_COUNTRIES && $old_iran == yes ]]; then BLOCK_COUNTRIES=ir; fi
     COUNTRY_DIRECT=${direct:-${old_direct:-no}}
-    if [[ -n $BLOCK_COUNTRIES && ! $BLOCK_COUNTRIES =~ ^[a-z]{2}(\ [a-z]{2}){0,9}$ ]]; then
-        CONFIG_ISSUES+=("Invalid BLOCK_COUNTRIES in $CONFIG_FILE; no country is blocked."); BLOCK_COUNTRIES=''
+    # Each value is judged by the one schema of the settings (darban-core config check, internal/settings), which
+    # the machine interface reads too, so the menu and the interface refuse the same values. A value it refuses is
+    # said and replaced by its default, as before; when it cannot judge at all, no value of the file is used, and
+    # nothing is saved over the file (save_config) until it can.
+    CONFIG_UNCHECKED=0
+    bad=$(for key in DOWNLOAD_SSH_HOST DOWNLOAD_SSH_PORT DOWNLOAD_SSH_USER CLIENT_CERT_DAYS UPDATE_CHECK LINK_PORT \
+            LINK_HOURS SHARE_ID_IN_PROFILE BLOCK_COUNTRIES COUNTRY_DIRECT DNS_SERVER DNS_TLS DNS_FORCE DNS_DNSSEC \
+            DNS_UPSTREAM NAME_LISTS NAMES_BLOCK NAMES_ALLOW BLOCK_EXTRA TCP_MSS; do
+              printf '%s=%s\n' "$key" "${!key}"
+          done | "$DARBAN_CORE" config check --file - 2>/dev/null) || rc=$?
+    # 1 means it refused the keys it printed; 1 with no key, or any other code, means it could not judge.
+    if (( rc != 0 && rc != 1 )) || { (( rc == 1 )) && [[ -z ${bad//[[:space:]]/} ]]; }; then
+        CONFIG_ISSUES+=("darban-core could not check $CONFIG_FILE, so its settings are not used and nothing is saved over it.")
+        CONFIG_UNCHECKED=1
+        DOWNLOAD_SSH_HOST='' DOWNLOAD_SSH_PORT=22 DOWNLOAD_SSH_USER=root CLIENT_CERT_DAYS='' LINK_PORT='' LINK_HOURS=''
+        UPDATE_CHECK=yes SHARE_ID_IN_PROFILE=no BLOCK_COUNTRIES='' BLOCK_EXTRA='' COUNTRY_DIRECT=no
+        DNS_SERVER=no DNS_UPSTREAM='' DNS_TLS=no DNS_FORCE=yes DNS_DNSSEC=yes NAME_LISTS='' NAMES_BLOCK='' NAMES_ALLOW=''
+        TCP_MSS='' bad=''
     fi
-    if [[ $COUNTRY_DIRECT != yes && $COUNTRY_DIRECT != no && $COUNTRY_DIRECT != no-android ]]; then
-        CONFIG_ISSUES+=("Invalid COUNTRY_DIRECT in $CONFIG_FILE; using no."); COUNTRY_DIRECT=no
-    fi
-    if [[ $DNS_SERVER != yes && $DNS_SERVER != no ]]; then CONFIG_ISSUES+=("Invalid DNS_SERVER in $CONFIG_FILE; using no."); DNS_SERVER=no; fi
-    if [[ $DNS_TLS != yes && $DNS_TLS != no ]]; then CONFIG_ISSUES+=("Invalid DNS_TLS in $CONFIG_FILE; using no."); DNS_TLS=no; fi
-    if [[ $DNS_FORCE != yes && $DNS_FORCE != no ]]; then CONFIG_ISSUES+=("Invalid DNS_FORCE in $CONFIG_FILE; using yes."); DNS_FORCE=yes; fi
-    if [[ $DNS_DNSSEC != yes && $DNS_DNSSEC != no ]]; then CONFIG_ISSUES+=("Invalid DNS_DNSSEC in $CONFIG_FILE; using yes."); DNS_DNSSEC=yes; fi
-    if [[ -n $DNS_UPSTREAM ]] && ! valid_dns "$DNS_UPSTREAM"; then
-        CONFIG_ISSUES+=("Invalid DNS_UPSTREAM in $CONFIG_FILE; using the default."); DNS_UPSTREAM=''
-    fi
-    if [[ -n $NAME_LISTS && ! $NAME_LISTS =~ ^(abroad|ads|malware)(\ (abroad|ads|malware)){0,2}$ ]]; then
-        CONFIG_ISSUES+=("Invalid NAME_LISTS in $CONFIG_FILE; no list is used."); NAME_LISTS=''
-    fi
-    # Only the form is checked here; darban-core checks each name when the zone is written.
-    if [[ -n $NAMES_BLOCK && ! $NAMES_BLOCK =~ ^[a-z0-9._-]+(\ [a-z0-9._-]+)*$ ]]; then
-        CONFIG_ISSUES+=("Invalid NAMES_BLOCK in $CONFIG_FILE; it is not used."); NAMES_BLOCK=''
-    fi
-    if [[ -n $NAMES_ALLOW && ! $NAMES_ALLOW =~ ^[a-z0-9._-]+(\ [a-z0-9._-]+)*$ ]]; then
-        CONFIG_ISSUES+=("Invalid NAMES_ALLOW in $CONFIG_FILE; it is not used."); NAMES_ALLOW=''
-    fi
-    # Only the form of a range is checked here; darban-core checks what each one is when the rules are written.
-    if [[ -n $BLOCK_EXTRA && ! $BLOCK_EXTRA =~ ^([0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2})(\ [0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2})*$ ]]; then
-        CONFIG_ISSUES+=("Invalid BLOCK_EXTRA in $CONFIG_FILE; it is not used."); BLOCK_EXTRA=''
-    fi
-    if [[ -n $TCP_MSS ]] && ! darban_valid_mss "$TCP_MSS"; then
-        CONFIG_ISSUES+=("Invalid TCP_MSS in $CONFIG_FILE; using $DARBAN_MSS_DEFAULT."); TCP_MSS=''
-    fi
+    for key in $bad; do
+        case $key in
+            DOWNLOAD_SSH_HOST) CONFIG_ISSUES+=("Invalid DOWNLOAD_SSH_HOST in $CONFIG_FILE."); DOWNLOAD_SSH_HOST='' ;;
+            DOWNLOAD_SSH_PORT) CONFIG_ISSUES+=("Invalid DOWNLOAD_SSH_PORT in $CONFIG_FILE."); DOWNLOAD_SSH_HOST='' ;;
+            DOWNLOAD_SSH_USER) CONFIG_ISSUES+=("Invalid DOWNLOAD_SSH_USER in $CONFIG_FILE."); DOWNLOAD_SSH_HOST='' ;;
+            CLIENT_CERT_DAYS) CONFIG_ISSUES+=("Invalid CLIENT_CERT_DAYS in $CONFIG_FILE; using the default."); CLIENT_CERT_DAYS='' ;;
+            UPDATE_CHECK) CONFIG_ISSUES+=("Invalid UPDATE_CHECK in $CONFIG_FILE; using yes."); UPDATE_CHECK=yes ;;
+            LINK_PORT) CONFIG_ISSUES+=("Invalid LINK_PORT in $CONFIG_FILE; choosing a free port."); LINK_PORT='' ;;
+            LINK_HOURS) CONFIG_ISSUES+=("Invalid LINK_HOURS in $CONFIG_FILE; shares expire after 24 hours."); LINK_HOURS='' ;;
+            SHARE_ID_IN_PROFILE) CONFIG_ISSUES+=("Invalid SHARE_ID_IN_PROFILE in $CONFIG_FILE; using no."); SHARE_ID_IN_PROFILE=no ;;
+            BLOCK_COUNTRIES) CONFIG_ISSUES+=("Invalid BLOCK_COUNTRIES in $CONFIG_FILE; no country is blocked."); BLOCK_COUNTRIES='' ;;
+            COUNTRY_DIRECT) CONFIG_ISSUES+=("Invalid COUNTRY_DIRECT in $CONFIG_FILE; using no."); COUNTRY_DIRECT=no ;;
+            DNS_SERVER) CONFIG_ISSUES+=("Invalid DNS_SERVER in $CONFIG_FILE; using no."); DNS_SERVER=no ;;
+            DNS_TLS) CONFIG_ISSUES+=("Invalid DNS_TLS in $CONFIG_FILE; using no."); DNS_TLS=no ;;
+            DNS_FORCE) CONFIG_ISSUES+=("Invalid DNS_FORCE in $CONFIG_FILE; using yes."); DNS_FORCE=yes ;;
+            DNS_DNSSEC) CONFIG_ISSUES+=("Invalid DNS_DNSSEC in $CONFIG_FILE; using yes."); DNS_DNSSEC=yes ;;
+            DNS_UPSTREAM) CONFIG_ISSUES+=("Invalid DNS_UPSTREAM in $CONFIG_FILE; using the default."); DNS_UPSTREAM='' ;;
+            NAME_LISTS) CONFIG_ISSUES+=("Invalid NAME_LISTS in $CONFIG_FILE; no list is used."); NAME_LISTS='' ;;
+            NAMES_BLOCK) CONFIG_ISSUES+=("Invalid NAMES_BLOCK in $CONFIG_FILE; it is not used."); NAMES_BLOCK='' ;;
+            NAMES_ALLOW) CONFIG_ISSUES+=("Invalid NAMES_ALLOW in $CONFIG_FILE; it is not used."); NAMES_ALLOW='' ;;
+            BLOCK_EXTRA) CONFIG_ISSUES+=("Invalid BLOCK_EXTRA in $CONFIG_FILE; it is not used."); BLOCK_EXTRA='' ;;
+            TCP_MSS) CONFIG_ISSUES+=("Invalid TCP_MSS in $CONFIG_FILE; using $DARBAN_MSS_DEFAULT."); TCP_MSS='' ;;
+        esac
+    done
+    if [[ -n $LINK_HOURS ]]; then LINK_HOURS=$((10#$LINK_HOURS)); fi
     if [[ -n $TCP_MSS ]]; then TCP_MSS=$((10#$TCP_MSS)); fi
     if [[ -z $DOWNLOAD_SSH_HOST ]] && (( ${#CONFIG_ISSUES[@]} == 0 )); then
         CONFIG_ISSUES+=("DOWNLOAD_SSH_HOST is not set in $CONFIG_FILE; download commands are disabled.")
@@ -398,41 +387,62 @@ address_elsewhere() {
     if grep -qxF -- "$resolved" <<<"$mine"; then return 1; fi
     printf '%s\n' "${mine%%$'\n'*}"
 }
-save_config() {
-    # Unknown lines are kept; only the settings this tool owns are rewritten. Each one this process did not change is
-    # written as the file holds it now, read again under the lock, so a change another session made meanwhile stays.
-    local temp held=$CA_LOCKED
-    if darban_failpoint save_config; then return 1; fi
-    ca_lock || return 1
-    # ca_lock read the file when it took the lock; a lock already held may be older than the last write under it.
-    if (( held )); then config_reread; fi
-    temp=$(mktemp "$CONFIG_DIR/.config.XXXXXXXX") || return 1
-    darban_tmp_register "$temp"
+config_checked() {
+    # Every writer that builds a file or rules from the settings in memory asks first. When load_config could not
+    # check the settings file, those settings are only the defaults, and what they would build would silently take
+    # away what the file holds: the blocked destinations, the blocked names, the DNS of clients. CONFIG_WHY says why.
+    (( ! CONFIG_UNCHECKED )) && return 0
+    CONFIG_WHY="darban-core could not check $CONFIG_FILE, so nothing is built from its settings until it can"
+    return 1
+}
+config_write() {
+    # config_write <file>: the settings file as save_config writes it, from the settings in memory, into <file>:
+    # the lines of $CONFIG_FILE this tool does not own kept, then each setting it owns. A plan of settings
+    # (lib/darban/change.sh) writes its copy with it too, so a plan and the menu give the same file.
+    local out=$1
     if [[ -f $CONFIG_FILE ]]; then
-        awk -F= '$1!="DOWNLOAD_SSH_HOST" && $1!="DOWNLOAD_SSH_PORT" && $1!="DOWNLOAD_SSH_USER" && $1!="CLIENT_CERT_DAYS" && $1!="LINK_PORT" && $1!="LINK_HOURS" && $1!="UPDATE_CHECK" && $1!="BLOCK_IRAN" && $1!="BLOCK_EXTRA" && $1!="IRAN_DIRECT" && $1!="BLOCK_COUNTRIES" && $1!="COUNTRY_DIRECT" && $1!="DNS_SERVER" && $1!="DNS_UPSTREAM" && $1!="DNS_TLS" && $1!="DNS_FORCE" && $1!="DNS_DNSSEC" && $1!="NAME_LISTS" && $1!="NAMES_BLOCK" && $1!="NAMES_ALLOW" && $1!="TCP_MSS"' "$CONFIG_FILE" >"$temp" || return 1
+        awk -F= '$1!="DOWNLOAD_SSH_HOST" && $1!="DOWNLOAD_SSH_PORT" && $1!="DOWNLOAD_SSH_USER" && $1!="CLIENT_CERT_DAYS" && $1!="LINK_PORT" && $1!="LINK_HOURS" && $1!="UPDATE_CHECK" && $1!="BLOCK_IRAN" && $1!="BLOCK_EXTRA" && $1!="IRAN_DIRECT" && $1!="BLOCK_COUNTRIES" && $1!="COUNTRY_DIRECT" && $1!="DNS_SERVER" && $1!="DNS_UPSTREAM" && $1!="DNS_TLS" && $1!="DNS_FORCE" && $1!="DNS_DNSSEC" && $1!="NAME_LISTS" && $1!="NAMES_BLOCK" && $1!="NAMES_ALLOW" && $1!="TCP_MSS"' "$CONFIG_FILE" >"$out" || return 1
+    else
+        : >"$out" || return 1
     fi
-    printf 'DOWNLOAD_SSH_HOST=%s\nDOWNLOAD_SSH_PORT=%s\nDOWNLOAD_SSH_USER=%s\n' "$DOWNLOAD_SSH_HOST" "$DOWNLOAD_SSH_PORT" "$DOWNLOAD_SSH_USER" >>"$temp" || return 1
-    if [[ -n $CLIENT_CERT_DAYS ]]; then printf 'CLIENT_CERT_DAYS=%s\n' "$CLIENT_CERT_DAYS" >>"$temp" || return 1; fi
-    if [[ -n $LINK_PORT ]]; then printf 'LINK_PORT=%s\n' "$LINK_PORT" >>"$temp" || return 1; fi
-    if [[ -n $LINK_HOURS ]]; then printf 'LINK_HOURS=%s\n' "$LINK_HOURS" >>"$temp" || return 1; fi
-    if [[ $UPDATE_CHECK == no ]]; then printf 'UPDATE_CHECK=no\n' >>"$temp" || return 1; fi
-    if [[ -n $BLOCK_COUNTRIES ]]; then printf 'BLOCK_COUNTRIES=%s\n' "$BLOCK_COUNTRIES" >>"$temp" || return 1; fi
-    if [[ -n $BLOCK_EXTRA ]]; then printf 'BLOCK_EXTRA=%s\n' "$BLOCK_EXTRA" >>"$temp" || return 1; fi
-    if [[ $COUNTRY_DIRECT != no ]]; then printf 'COUNTRY_DIRECT=%s\n' "$COUNTRY_DIRECT" >>"$temp" || return 1; fi
-    if [[ $DNS_SERVER == yes ]]; then printf 'DNS_SERVER=yes\n' >>"$temp" || return 1; fi
-    if [[ -n $DNS_UPSTREAM ]]; then printf 'DNS_UPSTREAM=%s\n' "$DNS_UPSTREAM" >>"$temp" || return 1; fi
-    if [[ $DNS_TLS == yes ]]; then printf 'DNS_TLS=yes\n' >>"$temp" || return 1; fi
-    if [[ $DNS_FORCE == no ]]; then printf 'DNS_FORCE=no\n' >>"$temp" || return 1; fi
-    if [[ $DNS_DNSSEC == no ]]; then printf 'DNS_DNSSEC=no\n' >>"$temp" || return 1; fi
-    if [[ -n $NAME_LISTS ]]; then printf 'NAME_LISTS=%s\n' "$NAME_LISTS" >>"$temp" || return 1; fi
-    if [[ -n $NAMES_BLOCK ]]; then printf 'NAMES_BLOCK=%s\n' "$NAMES_BLOCK" >>"$temp" || return 1; fi
-    if [[ -n $NAMES_ALLOW ]]; then printf 'NAMES_ALLOW=%s\n' "$NAMES_ALLOW" >>"$temp" || return 1; fi
+    printf 'DOWNLOAD_SSH_HOST=%s\nDOWNLOAD_SSH_PORT=%s\nDOWNLOAD_SSH_USER=%s\n' "$DOWNLOAD_SSH_HOST" "$DOWNLOAD_SSH_PORT" "$DOWNLOAD_SSH_USER" >>"$out" || return 1
+    if [[ -n $CLIENT_CERT_DAYS ]]; then printf 'CLIENT_CERT_DAYS=%s\n' "$CLIENT_CERT_DAYS" >>"$out" || return 1; fi
+    if [[ -n $LINK_PORT ]]; then printf 'LINK_PORT=%s\n' "$LINK_PORT" >>"$out" || return 1; fi
+    if [[ -n $LINK_HOURS ]]; then printf 'LINK_HOURS=%s\n' "$LINK_HOURS" >>"$out" || return 1; fi
+    if [[ $UPDATE_CHECK == no ]]; then printf 'UPDATE_CHECK=no\n' >>"$out" || return 1; fi
+    if [[ -n $BLOCK_COUNTRIES ]]; then printf 'BLOCK_COUNTRIES=%s\n' "$BLOCK_COUNTRIES" >>"$out" || return 1; fi
+    if [[ -n $BLOCK_EXTRA ]]; then printf 'BLOCK_EXTRA=%s\n' "$BLOCK_EXTRA" >>"$out" || return 1; fi
+    if [[ $COUNTRY_DIRECT != no ]]; then printf 'COUNTRY_DIRECT=%s\n' "$COUNTRY_DIRECT" >>"$out" || return 1; fi
+    if [[ $DNS_SERVER == yes ]]; then printf 'DNS_SERVER=yes\n' >>"$out" || return 1; fi
+    if [[ -n $DNS_UPSTREAM ]]; then printf 'DNS_UPSTREAM=%s\n' "$DNS_UPSTREAM" >>"$out" || return 1; fi
+    if [[ $DNS_TLS == yes ]]; then printf 'DNS_TLS=yes\n' >>"$out" || return 1; fi
+    if [[ $DNS_FORCE == no ]]; then printf 'DNS_FORCE=no\n' >>"$out" || return 1; fi
+    if [[ $DNS_DNSSEC == no ]]; then printf 'DNS_DNSSEC=no\n' >>"$out" || return 1; fi
+    if [[ -n $NAME_LISTS ]]; then printf 'NAME_LISTS=%s\n' "$NAME_LISTS" >>"$out" || return 1; fi
+    if [[ -n $NAMES_BLOCK ]]; then printf 'NAMES_BLOCK=%s\n' "$NAMES_BLOCK" >>"$out" || return 1; fi
+    if [[ -n $NAMES_ALLOW ]]; then printf 'NAMES_ALLOW=%s\n' "$NAMES_ALLOW" >>"$out" || return 1; fi
     # Only a checked whole number reaches the file, and from there the NAT rules.
     if [[ -n $TCP_MSS ]]; then
         darban_valid_mss "$TCP_MSS" || return 1
-        printf 'TCP_MSS=%d\n' "$((10#$TCP_MSS))" >>"$temp" || return 1
+        printf 'TCP_MSS=%d\n' "$((10#$TCP_MSS))" >>"$out" || return 1
     fi
-    chmod 600 "$temp" && { sync -- "$temp" 2>/dev/null || sync; } && mv -f -- "$temp" "$CONFIG_FILE" || return 1
+    chmod 600 "$out"
+}
+save_config() {
+    # Unknown lines are kept; only the settings this tool owns are rewritten. Each one this process did not change is
+    # written as the file holds it now, read again under the lock, so a change another session made meanwhile stays.
+    # A file darban-core could not judge is never written over: its values were not read (load_config).
+    local temp held=$CA_LOCKED
+    if darban_failpoint save_config; then return 1; fi
+    if (( CONFIG_UNCHECKED )); then darban_error "darban-core could not check $CONFIG_FILE, so nothing is saved over it."; return 1; fi
+    ca_lock || return 1
+    # ca_lock read the file when it took the lock; a lock already held may be older than the last write under it.
+    if (( held )); then config_reread; fi
+    if (( CONFIG_UNCHECKED )); then darban_error "darban-core could not check $CONFIG_FILE, so nothing is saved over it."; return 1; fi
+    temp=$(mktemp "$CONFIG_DIR/.config.XXXXXXXX") || return 1
+    darban_tmp_register "$temp"
+    config_write "$temp" || return 1
+    { sync -- "$temp" 2>/dev/null || sync; } && mv -f -- "$temp" "$CONFIG_FILE" || return 1
     config_snapshot
     if (( ! held )); then ca_unlock; fi
 }

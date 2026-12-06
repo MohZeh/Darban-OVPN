@@ -31,6 +31,10 @@ var reasons = map[string]error{
 	"not_found":   ErrNotFound,
 	"unavailable": ErrUnavailable,
 	"busy":        jobs.ErrBusy,
+	// darban settings (G16).
+	"plan_stale":      ErrPlanStale,
+	"confirm_expired": ErrConfirmExpired,
+	"port_in_use":     ErrPortInUse,
 }
 
 // FromResult is what a command of darban did, as a handler returns it: its partial records for a command that exited

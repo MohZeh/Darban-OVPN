@@ -7,10 +7,14 @@
 valid_name() { [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$ && $1 != server && ! $1 =~ ^[0-9]+$ ]]; }
 # Names of certificates that already exist: wider than valid_name (new clients stay strict), yet still
 # safe as a file name and as one word of an Easy-RSA argument or a management-interface command.
-valid_link_port() { [[ $1 =~ ^[0-9]{1,5}$ ]] && (( 10#$1 >= 1 && 10#$1 <= 65535 )); }
-valid_client_days() { [[ $1 =~ ^[0-9]{1,4}$ ]] && (( 10#$1 >= 1 && 10#$1 <= 3650 )); }
+# config_valid <setting> <value>: the value is allowed by the one schema of the settings (darban-core config check,
+# internal/settings), which the machine interface reads too, so the menu and the interface refuse the same values.
+# An empty value is never one a person typed: it is refused here, whatever the schema says of an empty setting.
+config_valid() { [[ -n $2 ]] && "$DARBAN_CORE" config check --key "$1" --value "$2" >/dev/null 2>&1; }
+valid_link_port() { config_valid link_port "$1"; }
+valid_client_days() { config_valid client_days "$1"; }
 # A link holds a private key and stays in chat histories, so it lasts three days at most.
-valid_link_hours() { [[ $1 =~ ^[0-9]{1,2}$ ]] && (( 10#$1 >= 1 && 10#$1 <= 72 )); }
+valid_link_hours() { config_valid link_hours "$1"; }
 link_hours() { printf '%s' "${LINK_HOURS:-24}"; }
 hours_label() { if (( $1 == 1 )); then printf '1 hour'; else printf '%s hours' "$1"; fi; }
 valid_existing_name() { [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9._@+-]{0,127}$ && $1 != server ]]; }

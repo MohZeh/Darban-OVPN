@@ -29,6 +29,11 @@ var (
 	ErrConflict    = errors.New("conflict")
 	ErrUnavailable = errors.New("unavailable")
 	ErrNotFound    = errors.New("not_found")
+	// ErrPlanStale, ErrConfirmExpired and ErrPortInUse are the reasons of darban settings (G16), through the
+	// interface since G17.
+	ErrPlanStale      = errors.New("plan_stale")
+	ErrConfirmExpired = errors.New("confirm_expired")
+	ErrPortInUse      = errors.New("port_in_use")
 	// ErrInternal: a fault of the core.
 	ErrInternal = errors.New("internal")
 )
@@ -63,6 +68,9 @@ var names = []struct {
 	{jobs.ErrBusy, "busy"},
 	{ErrConflict, "conflict"},
 	{ErrUnavailable, "unavailable"},
+	{ErrPlanStale, "plan_stale"},
+	{ErrConfirmExpired, "confirm_expired"},
+	{ErrPortInUse, "port_in_use"},
 	{users.ErrInUse, "profile_in_use"},
 	{users.ErrNoStore, "no_store"},
 	{users.ErrNotServable, "not_servable"},
