@@ -16,3 +16,8 @@ why, and that the panel agreed. Additions are written here too. After `v1.1.0` t
   never as `done`. A reader that knew four states sees a value it did not know, so a panel treats any state but
   `queued` and `running` as the end of the job. No field of `Job` changed. The row `busy` (DRB-CORE-201) is raised
   now, by `internal/jobs.ErrBusy`; its code and meaning are the same. This is an addition; the panel's agreement is asked in the pull request.
+- G16 (#123), plan, apply and confirm: `plan_stale` (DRB-NET-202) and `confirm_expired` (DRB-NET-203) are raised
+  now, by `darban settings apply` and `darban settings confirm`, and `port_in_use` (DRB-NET-201) by a plan of a port
+  another program holds; their codes and meanings are the same, only their "reserved" notes changed. `SettingsPlan`'s
+  `sessions_cut` is the number of clients connected now; the core gives no number when OpenVPN's management interface
+  cannot say, and G8b reads that as unknown. No type changed.

@@ -222,3 +222,34 @@ func TestResult(t *testing.T) {
 		}
 	}
 }
+
+// TestSettingsResult: darban settings (G16) gives its own reasons, plan_stale and confirm_expired, and a rollback that
+// did not finish is partial, never ok.
+func TestSettingsResult(t *testing.T) {
+	const id = "b7d9f1a3c5e24b6d8f0a2c4e6b8d0f13"
+	var out bytes.Buffer
+	if err := Result(strings.NewReader(""), &out, "settings apply", "failed", ExitFailed, "plan_stale"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), `"status":"failed","exit":1,"reason":"plan_stale","records":[]`) {
+		t.Errorf("a stale plan: %s", out.String())
+	}
+	out.Reset()
+	if err := Result(strings.NewReader("rolled_back\t"+id+"\n"), &out, "settings confirm", "failed", ExitFailed, "confirm_expired"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), `"reason":"confirm_expired"`) || !strings.Contains(out.String(), `"kind":"rolled_back"`) {
+		t.Errorf("a late confirm: %s", out.String())
+	}
+	out.Reset()
+	partial := "partial\tsettings\t" + id + "\trollback did not finish: OpenVPN coming back on UDP 1194\n"
+	if err := Result(strings.NewReader(partial), &out, "settings rollback", "ok", ExitOK, ""); err == nil || out.Len() != 0 {
+		t.Errorf("a rollback that did not finish was written as done: %s", out.String())
+	}
+	if err := Result(strings.NewReader(partial), &out, "settings rollback", "partial", ExitPartial, "error"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), `"status":"partial","exit":3`) {
+		t.Errorf("a rollback that did not finish: %s", out.String())
+	}
+}

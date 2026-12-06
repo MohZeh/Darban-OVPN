@@ -92,10 +92,12 @@ var Errors = []ErrorDef{
 
 	// NET.
 	{"invalid_name", "DRB-NET-101", "a name for a setting or a list is not valid", []string{"reserved (G17)"}},
-	{"port_in_use", "DRB-NET-201", "the port is in use by another service", []string{"reserved (G16, G17)"}},
-	{"plan_stale", "DRB-NET-202", "the settings changed since the plan was made", []string{"reserved (G16)"}},
+	{"port_in_use", "DRB-NET-201", "the port is in use by another service",
+		[]string{"darban settings plan port=N: reason port_in_use (G16)", "reserved (G17): the other ports"}},
+	{"plan_stale", "DRB-NET-202", "the settings changed since the plan was made",
+		[]string{"darban settings apply: reason plan_stale (G16)"}},
 	{"confirm_expired", "DRB-NET-203", "the change was not confirmed in time and was rolled back",
-		[]string{"reserved (G16)"}},
+		[]string{"darban settings confirm: reason confirm_expired (G16)"}},
 	{NotFound, "DRB-NET-204", "no such plan, setting or list", []string{"internal/identity.ErrNotFound"}},
 
 	// VPN.

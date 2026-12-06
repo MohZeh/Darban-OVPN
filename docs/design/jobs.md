@@ -73,6 +73,9 @@ Taken in this order, never the other way round, and never twice in a process:
    runs `darban restore --resume`, which takes it itself. A restore takes it in `act_restore_apply`,
    `act_restore_resume` and `act_restore_rollback` and keeps it through the whole restore, with its journal as the
    mark of an unfinished one. While a journal is there, no other process takes it (`darban_lock` refuses), but the restore.
+   A change of settings (G16, `docs/design/plan-apply-confirm.md`) adds no lock: its plan, apply, confirm and rollback
+   each take the CA lock, and its pending record is the mark of a change not yet confirmed or rolled back, as the journal
+   is of a restore. Confirm and rollback holding the same lock is what lets only one of them end a change.
 5. **The users' lock and the identity lock** (`$USERS_DIR.lock`, `$IDENTITY_FILE.lock`): taken by `darban-core` around each
    write of the users, their profiles, the plans and the persons, and by a restore (`restore_locked`) around what it puts
    back. Always inside the CA lock, or by a command that needs none.

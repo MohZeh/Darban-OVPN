@@ -59,6 +59,15 @@ var Kinds = map[string][]string{
 	"partial": {"what", "id", "detail"},
 	// darban job start: the job that was started, by its ID, and its kind (G15).
 	"job": {"id", "what"},
+	// darban settings (G16): a plan, with its expiry and its effects, and each line of its difference; a change applied,
+	// with the deadline of its confirmation; its end, confirmed or rolled back; and the change that waits, with the
+	// seconds left. sessions_cut is null when OpenVPN cannot say how many are connected.
+	"plan":        {"id", "expires", "sessions_cut?", "resend_profiles"},
+	"change":      {"where", "field", "old?", "new?"},
+	"applied":     {"plan", "deadline"},
+	"confirmed":   {"plan"},
+	"rolled_back": {"plan"},
+	"waiting":     {"plan", "deadline", "left"},
 }
 
 // MaxInput is the most JSON reads.

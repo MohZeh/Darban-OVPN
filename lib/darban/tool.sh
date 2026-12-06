@@ -269,6 +269,7 @@ scr_restore_previous() {
     say
     # Said before it asks: the action checks again under the lock.
     if restore_format_refused "$newest" "$version"; then return "$ACT_UNAVAILABLE"; fi
+    change_held_version || return "$ACT_CONFLICT"
     info 'Only this tool is replaced. OpenVPN is not restarted, and clients, the PKI and the CRL stay as they are.'
     # A version without connection events: their units go first, by this version, which knows them.
     if events_units_installed && [[ ! -e $newest/units/darban-events.path ]]; then
@@ -294,6 +295,7 @@ act_restore_previous() {
     # the version the latest update replaced, put back, under the CA lock. Record: restored_version <version>.
     # 1: nothing was changed, or the restore did not finish and the files are still in the folder.
     # ACT_UNAVAILABLE: that version cannot read this server's data format (B4-01); nothing was changed.
+    # ACT_CONFLICT: a change of settings waits for its confirmation (lib/darban/change.sh); nothing was changed.
     # ACT_PARTIAL: it is back, but the link service that ran did not come back, and the folder is kept for it.
     # Records: restored_version <version>, or partial links <version> <what failed>.
     local newest=$1 version=$2 without_events=$3 core_new='' links_back=1
@@ -302,6 +304,8 @@ act_restore_previous() {
     # Judged by the format of the data, and not by the version number, again under the lock: an update may have raised
     # it since the screen looked.
     if restore_format_refused "$newest" "$version"; then return "$ACT_UNAVAILABLE"; fi
+    # Under the lock too: a change is applied under it.
+    change_held_version || return "$ACT_CONFLICT"
     # Its darban-core, when it has one, runs once from a copy beside the installed one before anything changes: one
     # that does not run here leaves this version whole. A version without one leaves this one's, which it never runs.
     if [[ -e $newest/lib/darban-core ]]; then
@@ -318,6 +322,11 @@ act_restore_previous() {
     if [[ ! -e $newest/units/darban-geo.service ]]; then
         systemctl disable --now darban-geo.timer >/dev/null 2>&1 || true
         rm -f -- "$UNIT_DIR/darban-geo.timer" "$UNIT_DIR/darban-geo.service"
+    fi
+    # And for the rollback at boot of a change of settings, which calls "darban settings".
+    if [[ ! -e $newest/units/darban-settings-boot.service ]]; then
+        systemctl disable darban-settings-boot.service >/dev/null 2>&1 || true
+        rm -f -- "$UNIT_DIR/darban-settings-boot.service"
     fi
     # The library, with the modules of the manager, before the manager that sources them. Each file by one rename, as
     # an update puts them, never a copy over a file a running script reads: a run that starts meanwhile and meets two

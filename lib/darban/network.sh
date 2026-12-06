@@ -134,11 +134,11 @@ conf_port_share() {
         END { if (bad || n > 1) exit 2; if (!n) exit 1; print port }' "${1:-$DARBAN_SERVER_CONF}"
 }
 conf_listeners_file() {
-    # conf_listeners_file <udp port or ''> <tcp port or ''> <port-share local port or ''> <output>: server.conf with
-    # those listeners, in the form of server_listeners, where its listener lines were. explicit-exit-notify stays
-    # with a UDP listener, in its place, or comes back after keepalive as the setup writes it; TCP alone has none.
-    # So UDP only to TCP and back gives the same file, byte for byte.
-    local udp=$1 tcp=$2 share=$3 out=$4 block een=0
+    # conf_listeners_file <udp port or ''> <tcp port or ''> <port-share local port or ''> <output> [input]: server.conf,
+    # or the input given (a plan's copy), with those listeners, in the form of server_listeners, where its listener
+    # lines were. explicit-exit-notify stays with a UDP listener, in its place, or comes back after keepalive as the
+    # setup writes it; TCP alone has none. So UDP only to TCP and back gives the same file, byte for byte.
+    local udp=$1 tcp=$2 share=$3 out=$4 in=${5:-$DARBAN_SERVER_CONF} block een=0
     if [[ -n $udp && -n $tcp ]]; then block="local * $udp udp\\nlocal * $tcp tcp"
     elif [[ -n $udp ]]; then block="port $udp\\nproto udp4"
     else block="port $tcp\\nproto tcp4-server"; fi
@@ -150,7 +150,7 @@ conf_listeners_file() {
         $1 == "explicit-exit-notify" { if (een && !put) print; put = 1; next }
         { print }
         $1 == "keepalive" && een && !had && !put { print "explicit-exit-notify 1"; put = 1 }
-        END { if (!done) print block; if (een && !put) print "explicit-exit-notify 1" }' "$DARBAN_SERVER_CONF" "$DARBAN_SERVER_CONF" >"$out"
+        END { if (!done) print block; if (een && !put) print "explicit-exit-notify 1" }' "$in" "$in" >"$out"
 }
 tcp_port_problem() {
     # tcp_port_problem <port> <current OpenVPN TCP port or ''>: why it cannot be the OpenVPN TCP port; nothing when
@@ -342,6 +342,10 @@ protocol_port() {
         tcp=$PICKED_PORT
     fi
     if [[ -n $tcp ]]; then share=$(conf_port_share 2>/dev/null) || share=''; fi
+    if [[ $mode != both ]]; then
+        say
+        change_show "port=$PICKED_PORT"
+    fi
     protocol_confirm "$mode" "$mode" "$udp" "$tcp" "$which" || return 0
     act_set_listeners "OpenVPN port: $(listeners_text "$udp" "$tcp")" "$udp" "$tcp" "$share"
 }
@@ -419,6 +423,7 @@ restart_notice() {
 conf_apply() {
     # conf_apply <description> <prepared file>: applies it with a backup, a restart and a rollback.
     local description=$1 temp=$2 backup rc=0
+    change_held || return 1
     server_listeners >/dev/null || return 1
     backup="$DARBAN_SERVER_CONF.darban-backup.$(date -u +%Y%m%dT%H%M%S.%N)"
     cp -a -- "$DARBAN_SERVER_CONF" "$backup" || return 1
@@ -432,12 +437,15 @@ conf_apply() {
     ok "Applied: $description. OpenVPN is listening on $(listeners_label)."
 }
 conf_set_directive() {
-    # conf_set_directive <key> <value> <output>: one line for the key, in its old place or at the end.
-    awk -v k="$1" -v v="$2" '$1==k {if (!done) print k " " v; done=1; next} {print} END {if (!done) print k " " v}' "$DARBAN_SERVER_CONF" >"$3"
+    # conf_set_directive <key> <value> <output> [input]: one line for the key, in its old place or at the end, of
+    # server.conf, or of the input given (a plan's copy, lib/darban/change.sh).
+    awk -v k="$1" -v v="$2" '$1==k {if (!done) print k " " v; done=1; next} {print} END {if (!done) print k " " v}' "${4:-$DARBAN_SERVER_CONF}" >"$3"
 }
 new_conf_file() {
-    # Taken before the file is read, so the change starts from the current configuration.
+    # Taken before the file is read, so the change starts from the current configuration. A change that waits for its
+    # confirmation (lib/darban/change.sh) holds server.conf until it is confirmed or rolled back.
     ca_lock || return 1
+    change_held || return 1
     CONF_TEMP=$(mktemp "$DARBAN_SERVER_DIR/.darban-serverconf.XXXXXXXX") || return 1
     darban_tmp_register "$CONF_TEMP"
 }
@@ -454,6 +462,7 @@ scr_set_routing() {
         restart_notice
         bullet 'clients keep their own internet path and DNS'
         say
+        change_show routing=split
         confirm_choice 'Switch to split tunnel?' 'No, keep the full tunnel' 'Switch to split tunnel' caution split || { cancelled; return 0; }
         act_set_routing split
         return
@@ -465,6 +474,7 @@ scr_set_routing() {
     bullet "clients send all IPv4 traffic through this server; DNS: $DEFAULT_CLIENT_DNS unless already set"
     warn 'The server must do NAT for the VPN network, or clients lose their internet.'
     say
+    change_show routing=full
     confirm_choice 'Switch to full tunnel?' 'No, keep the split tunnel' 'Switch to full tunnel' caution full || { cancelled; return 0; }
     act_set_routing full
 }
@@ -518,6 +528,7 @@ scr_set_dns() {
     say
     restart_notice
     say
+    change_show "client_dns=$DNS_LIST"
     confirm_choice "Use $DNS_LIST for clients?" 'No, keep the current DNS' 'Apply and restart OpenVPN' caution "$DNS_LIST" || { cancelled; return 0; }
     act_set_client_dns "$DNS_LIST"
 }
@@ -571,18 +582,19 @@ scr_set_vpn_network() {
         warn 'Fixed client addresses (client-config-dir, ifconfig-pool-persist) are not updated. Check them afterwards.'
     fi
     say
+    change_show "vpn_network=$candidate"
     confirm_choice "Move the VPN to $candidate/24?" 'No, keep the current network' 'Apply and restart OpenVPN' caution "$candidate" || { cancelled; return 0; }
     act_set_vpn_network "$candidate" "$current"
 }
 act_set_vpn_network() {
     # act_set_vpn_network <new network A.B.C.0> <network the person saw A.B.C.0>: NAT and server.conf move to the new
-    # /24 together, or not at all, and DNS on this server with them. The current network is read from server.conf under
-    # the lock; the second argument is only what the screen showed. Record: setting vpn_network <network>/24.
-    # ACT_INVALID: not a private /24; ACT_CONFLICT: it overlaps a route, or the network is no longer the one shown;
-    # 1: nothing was changed.
-    local candidate=$1 seen=$2 current mask clash nat=$CONFIG_DIR/nat.nft nat_saved rc=0
+    # /24 together, or not at all, and DNS on this server with them. The current network and the routes it must not
+    # overlap are read under the lock; the second argument is only what the screen showed. Record: setting vpn_network
+    # <network>/24. ACT_INVALID: not a private /24; ACT_CONFLICT: it overlaps a route, or the network is no longer the one
+    # shown; 1: nothing was changed; ACT_PARTIAL: the network moved, but DNS on this server still answers on the old
+    # address (a partial record says so).
+    local candidate=$1 seen=$2 current mask clash nat=$CONFIG_DIR/nat.nft nat_saved rc=0 dns_moved=1
     valid_subnet "$candidate" || { warn 'Enter a private network ending in .0, such as 10.9.0.0.'; return "$ACT_INVALID"; }
-    if clash=$(subnet_conflict "$candidate"); then warn "$candidate/24 overlaps the existing route $clash. Nothing changed."; return "$ACT_CONFLICT"; fi
     ca_lock || return 1
     read -r current mask < <(awk '$1=="server" {print $2, $3; exit}' "$DARBAN_SERVER_CONF") || true
     if ! valid_ipv4 "${current:-}" || [[ ${mask:-} != 255.255.255.0 ]]; then
@@ -594,6 +606,7 @@ act_set_vpn_network() {
         return "$ACT_CONFLICT"
     fi
     if [[ $candidate == "$current" ]]; then info 'Same as the current network; nothing changed.'; return 0; fi
+    if clash=$(subnet_conflict "$candidate"); then warn "$candidate/24 overlaps the existing route $clash. Nothing changed."; return "$ACT_CONFLICT"; fi
     # Everything is prepared before anything changes. Then NAT and server.conf change together, or not at all,
     # and Ctrl+C cannot stop it in between.
     new_conf_file || return 1
@@ -614,18 +627,21 @@ act_set_vpn_network() {
         return 1
     fi
     conf_apply "VPN network $candidate/24" "$CONF_TEMP" || rc=$?
-    # Unbound answers on the new address from now on; until it does, clients cannot open any name.
-    if (( rc == 0 )) && [[ $DNS_SERVER == yes ]] && ! unbound_apply; then
-        warn "DNS on this server still answers on the old address: $DNS_WHY. Clients cannot open names until it is fixed $S_ARROW sudo darban, then Settings > DNS on this server > 2"
-    fi
     if (( rc != 0 )); then
         cp -- "$nat_saved" "$nat" || true
         nft -f "$nat" || urgent 'Could not restore the previous NAT rule. Check: nft list ruleset'
         critical_end
         return 1
     fi
+    # Unbound answers on the new address from now on; until it does, clients cannot open any name.
+    if [[ $DNS_SERVER == yes ]] && ! unbound_apply; then dns_moved=0; fi
     critical_end
     record setting vpn_network "$candidate/24"
+    if (( ! dns_moved )); then
+        warn "DNS on this server still answers on the old address: $DNS_WHY. Clients cannot open names until it is fixed $S_ARROW sudo darban, then Settings > DNS on this server > 2"
+        record partial dns vpn_network "DNS on this server still answers on the old address: $(safe_text "$DNS_WHY")" || true
+        return "$ACT_PARTIAL"
+    fi
 }
 valid_ciphers() {
     # AEAD ciphers only: anything else would turn DCO off.
@@ -655,6 +671,7 @@ scr_set_ciphers() {
     restart_notice
     warn 'Clients whose .ovpn has no cipher in common with the new list cannot connect until shared again (menu 5).'
     say
+    change_show "data_ciphers=$value"
     confirm_choice "Use $value?" 'No, keep the current ciphers' 'Apply and restart OpenVPN' caution "$value" || { cancelled; return 0; }
     act_set_ciphers "$value"
 }
@@ -686,6 +703,7 @@ scr_set_keepalive() {
     say
     restart_notice
     say
+    change_show "keepalive=$value"
     confirm_choice "Use keepalive $value?" 'No, keep the current value' 'Apply and restart OpenVPN' caution "$value" || { cancelled; return 0; }
     act_set_keepalive "$value"
 }
@@ -711,6 +729,7 @@ scr_set_verb() {
     say
     restart_notice
     say
+    change_show "verb=$value"
     confirm_choice "Use log detail $value?" 'No, keep the current value' 'Apply and restart OpenVPN' caution "$value" || { cancelled; return 0; }
     act_set_verb "$value"
 }
@@ -729,6 +748,7 @@ mss_apply() {
     # and the rules loaded in one transaction. When anything fails, the rules, the file and the setting stay as they
     # were. Needs the lock.
     local nat=$CONFIG_DIR/nat.nft net iface nat_new nat_old old=$TCP_MSS
+    change_held || return 1
     if [[ ! -f $nat ]]; then
         fail 'NAT on this server was not set up by this tool, so it has no TCP MSS rule to change. Nothing was changed.'
         return 1

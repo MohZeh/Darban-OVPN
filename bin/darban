@@ -58,6 +58,8 @@ source /usr/local/lib/darban/modules/events.sh
 source /usr/local/lib/darban/modules/network.sh
 # shellcheck source=lib/darban/settings.sh
 source /usr/local/lib/darban/modules/settings.sh
+# shellcheck source=lib/darban/change.sh
+source /usr/local/lib/darban/modules/change.sh
 # shellcheck source=lib/darban/tool.sh
 source /usr/local/lib/darban/modules/tool.sh
 # shellcheck source=lib/darban/persons.sh
@@ -115,6 +117,8 @@ Commands:
   restore    restore the CA from an opened backup: restore <file.tar> --ca-fingerprint <SHA-256>
              (or --ca-from <profile.ovpn>); --resume or --rollback a restore that stopped; --acknowledge
   job        long-running jobs: job start KIND | get ID | list (darban job --help); one runs at a time
+  settings   a change that stays only when confirmed: settings plan KEY=VALUE | apply PLAN | confirm PLAN
+             | pending (darban settings --help); without confirm within 120 seconds it is rolled back
   persons    the persons of the web panel: persons list | add-owner [--setup-link] | reset-password ID
              | reset-2fa ID
   user       users without the menu: user create | rename | add-days | add-volume (darban user --help)
@@ -165,6 +169,14 @@ main() {
                 shift
                 load_config
                 job_command "$@" || exit $?
+                exit 0 ;;
+            # A change of settings with a plan, a confirmation and a rollback (lib/darban/change.sh). "settings rollback"
+            # is what its timer and the boot unit darban-settings-boot.service run; they need nothing of the menu.
+            settings)
+                darban_require_root || exit 1
+                shift
+                load_config
+                settings_command "$@" || exit $?
                 exit 0 ;;
             # It takes the rest of the line as its own.
             restore) cmd=restore; shift; RESTORE_ARGS=("$@"); break ;;
