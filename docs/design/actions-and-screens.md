@@ -52,6 +52,31 @@ before there were actions.
 - An action that only reads, as `act_client_table` and `act_sessions`, can be called in a command substitution with
   its records on standard output and its messages on the terminal: `{ data=$(act_x 3>&1 1>&4); } 4>&1`.
 
+## Commands without the menu
+
+`darban user`, `darban profile` and `darban expiring` (`lib/darban/cli.sh`, G7) are a second kind of caller of the same
+actions: they read the command line, find the user or the profile, call the action, and say what its records say.
+Nothing in them asks, and none writes JSON. The rules, which N30-13 of the external review made explicit:
+
+- **Success is exit status 0, and nothing else is.** A command ends with 0 done, 1 failed, 2 usage (decided before
+  anything is read or changed), or 3 done in part. The status of an action decides: 0 is 0, `ACT_PARTIAL` is 3, every
+  other failure is 1, with the reason (`invalid`, `conflict`, `not_found`, `unavailable`, `error`) in the JSON. A
+  half-done result also writes a record of kind `partial` (`what`, `id`, `detail`), which the text and the JSON both
+  show; an action that returns `ACT_PARTIAL` writes one, and `cli_report` adds a general one when it did not.
+- **An action checks all its preconditions again under the lock.** The menu may check them first, to say so before it
+  asks; the action checks them again whatever the caller did. The command line gives only what is to be done: a
+  revocation reads the serials of the certificate itself (`revoke_preconditions`, the same function the menu calls
+  before its question), a name's use is read under the lock (`act_client_create ... auto`), and `add-days` adds to the
+  days the store holds when its lock is taken.
+- **No question is left in an action.** What `act_profile_add` needs from the user, the name of the profile, and the
+  name of the client, it reads under the lock itself.
+- **A name is found only by the lookup the menu uses**, and only when exactly one user, or one profile of the given
+  user, has it, in any letter case. An ID is exact. Two of the same name is `ACT_CONFLICT`, with their IDs.
+- **JSON is made by `darban-core`** from typed structs (`internal/clijson`): `list --json`, `expiring --json` and
+  `status --json` have a `version` and a `kind` each, and so has the result of a command, from its records
+  (`darban-core cli result`). The records of the commands are `user <ID> created|renamed`, `member <user> <profile>
+  added|renamed|removed`, `limit <user> <what> <value>` and `partial`, besides those above.
+
 ## What is split
 
 Every screen but the setup of a server, uninstalling this tool, and Remove everything:

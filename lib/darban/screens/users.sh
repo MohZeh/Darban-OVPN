@@ -172,7 +172,7 @@ pick_profile() {
 scr_profile_add() {
     # scr_profile_add <user> <user's name>: a new certificate, the profile of one more device, then shared as a new
     # client is. Its name is asked first and checked before anything is issued.
-    local user=$1 uname=$2 name data client keep rows valid in_use used reused=0
+    local user=$1 uname=$2 name data client rows valid in_use used reused=0
     profile_preconditions || return 1
     if ! ask 'Name of the new profile, such as tablet (Enter = the next of P1, P2...): '; then cancelled; return 0; fi
     if ! data=$(users_core profile-name --id "$user" --name "$REPLY" 2>&1); then
@@ -181,8 +181,7 @@ scr_profile_add() {
     fi
     name=${data#name$'\t'}
     # The client's name, as menus 4, 5 and 6 show it: the user's and the profile's, 64 characters at most.
-    keep=$((63 - ${#name}))
-    if (( keep > 0 )); then client="${uname:0:keep}" client="${client%"${client##*[![:space:]]}"} $name"; else client=$name; fi
+    client=$(profile_client_name "$uname" "$name")
     rows=$(client_name_check "$client") || rows=''
     read -r _ valid in_use used _ <<<"${rows%%$'\n'*}"
     if [[ ${valid:-} != valid || ${in_use:-} == in-use ]]; then

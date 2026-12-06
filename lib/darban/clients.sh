@@ -405,32 +405,59 @@ download_command() {
         sftp) printf 'sftp://%s:%s%s' "$target" "$DOWNLOAD_SSH_PORT" "$fetch" ;;
     esac
 }
+client_index_options() {
+    # client_index_options: fills CLIENT_INDEX_OPTIONS with what darban-core index needs besides its view to read the
+    # clients: who is connected now, when each was last seen, the records of revoked clients not blocked yet, and the
+    # profiles kept on the server. The table of darban list and its JSON are both made from it, in one call each.
+    local now
+    CLIENT_INDEX_OPTIONS=()
+    printf -v now '%(%s)T' -1
+    # Who is connected now, when the server can say: darban-core asks in the same call, one look, not one per client.
+    if engine_sessions_available; then
+        engine_sessions_option
+        CLIENT_INDEX_OPTIONS+=("${ENGINE_SESSIONS_OPTION[@]}")
+    fi
+    # When each was last seen, from its connection events; never means not since they were turned on.
+    if events_lines_on; then CLIENT_INDEX_OPTIONS+=(--events); fi
+    # The revoked clients not blocked yet come in the same call, as revocation_pending_names gives them: only a CRL
+    # this CA signed counts, and one darban-core cannot read gives none.
+    CLIENT_INDEX_OPTIONS+=(--now "$now" --server-serial "$SERVER_SERIAL" --ledger "$LEDGER_DIR" --pending --profiles "$OUT_DIR"
+        --warn-days "$EXPIRY_WARN_DAYS")
+    if darban_crl_signature_ok "$DARBAN_CRL"; then CLIENT_INDEX_OPTIONS+=(--crl "$DARBAN_CRL"); fi
+    if (( LIST_ALL )); then CLIENT_INDEX_OPTIONS+=(--all); fi
+}
 act_client_table() {
     # act_client_table: the table of darban list, laid out by darban-core in one call (index --view table) from
     # the index, the certificates, the records of when each client was seen and the profiles kept on the server,
     # with who is connected now: its records on fd 3. When setup left the CA key for later, the first record says
     # whether darban-core found it is the CA's key, "cakey ok", or openssl must tell, "cakey unknown".
-    local now key probe=$'\xc3\xa9'
+    local key probe=$'\xc3\xa9'
     local -a options=()
-    printf -v now '%(%s)T' -1
-    # Who is connected now, when the server can say: darban-core asks in the same call, one look, not one per client.
-    if engine_sessions_available; then
-        engine_sessions_option
-        options+=("${ENGINE_SESSIONS_OPTION[@]}")
-    fi
-    # When each was last seen, from its connection events; never means not since they were turned on.
-    if events_lines_on; then options+=(--events); fi
-    # The revoked clients not blocked yet come in the same call, as revocation_pending_names gives them: only a CRL
-    # this CA signed counts, and one darban-core cannot read gives none.
-    options+=(--now "$now" --server-serial "$SERVER_SERIAL" --ledger "$LEDGER_DIR" --pending --profiles "$OUT_DIR"
-        --warn-days "$EXPIRY_WARN_DAYS")
-    if darban_crl_signature_ok "$DARBAN_CRL"; then options+=(--crl "$DARBAN_CRL"); fi
-    if (( LIST_ALL )); then options+=(--all); fi
+    client_index_options
+    options=("${CLIENT_INDEX_OPTIONS[@]}")
     # A name is counted as Bash counts it here: in bytes when the locale is not UTF-8.
     if (( ${#probe} != 1 )); then options+=(--bytes); fi
     for key in C_BOLD C_RESET C_GREEN C_DIM C_RED C_YELLOW S_SEP S_ELL S_OK S_DOT; do options+=(--style "$key=${!key}"); done
     if (( SERVER_CHECK_LATER )); then options+=(--ca-key "$DARBAN_PKI/private/ca.key" --ca-cert "$DARBAN_PKI/ca.crt"); fi
     core_index table "${options[@]}" >&3
+}
+act_client_json() {
+    # act_client_json: darban list --json, one JSON document made by darban-core (index --view json, internal/clijson)
+    # from the same options as the table, on fd 3. Nothing is laid out here, and nothing is parsed.
+    client_index_options
+    core_index json "${CLIENT_INDEX_OPTIONS[@]}" >&3
+}
+act_expiring() {
+    # act_expiring <days> <1 for JSON, else 0>: what ends within <days> days: the valid certificates, and the users
+    # whose time limit has started and ends then or has ended, as text or as one JSON document, on fd 3
+    # (darban-core index --view expiring).
+    local days=$1 json=$2 now
+    local -a options=()
+    printf -v now '%(%s)T' -1
+    options=(--now "$now" --server-serial "$SERVER_SERIAL" --ledger "$LEDGER_DIR" --warn-days "$EXPIRY_WARN_DAYS" --days "$days"
+        --users "$USERS_DIR" --identity "$IDENTITY_FILE")
+    if (( json )); then options+=(--json); fi
+    core_index expiring "${options[@]}" >&3
 }
 # A CA's ID, ca_id, is the SHA-256 of its certificate (darban-core ca). Every client record says which CA issued its
 # certificate; there is one today, so the CRL and revocation have one too.
@@ -447,11 +474,23 @@ users_migrate() {
 }
 users_ready() { [[ -e $USERS_DIR/profiles.index ]] || users_migrate; }
 users_add_client() {
-    # users_add_client <ID> <name>: the new client, whose certificate is issued, a user with that one profile. Without
-    # a store ready, the migration makes it a user with the others.
-    if [[ -e $USERS_DIR/profiles.index ]]; then
-        users_core create --name "$2" --profile "$1" --ledger "$LEDGER_DIR" >/dev/null 2>&1 && return 0
+    # users_add_client <ID> <name> [<option of users create>...]: the new client, whose certificate is issued, a user with
+    # that one profile, with the plan or the limits the options give. Sets USER_MADE to the user's ID. Without a store
+    # ready, the migration makes it a user with the others, and with none of the options: so with options, or with
+    # CREATE_USER_STRICT, which the commands of lib/darban/cli.sh set, a store not ready is a failure, never a user
+    # made with other values than were asked for.
+    local id=$1 name=$2 out line
+    shift 2
+    USER_MADE=''
+    # DARBAN_TEST_FAIL=users_create makes the store refuse once, as a full disk would.
+    if [[ -e $USERS_DIR/profiles.index ]] && ! darban_failpoint users_create; then
+        if out=$(users_core create --name "$name" --profile "$id" --ledger "$LEDGER_DIR" "$@" 2>/dev/null); then
+            line=${out%%$'\n'*}
+            USER_MADE=${line#user$'\t'}
+            return 0
+        fi
     fi
+    if (( $# || CREATE_USER_STRICT )); then return 1; fi
     users_migrate
 }
 users_say_refusal() {
@@ -471,9 +510,28 @@ act_users_change() {
     # act_users_change <command of darban-core users> <option>...: a change of a user or of a profile, and why it was
     # refused. ACT_NOT_FOUND: the user or the profile is not there any more; ACT_INVALID: another refusal of the rules,
     # as a name with a line break; 1: the store could not be read or written.
-    local out rc=0
-    out=$(users_core "$@" 2>&1 >/dev/null) || rc=$?
-    if (( rc == 0 )); then return 0; fi
+    local out rc=0 verb=$1 user line what value profile='' arg prev=''
+    for arg in "$@"; do
+        if [[ ${prev:-} == --profile ]]; then profile=$arg; fi
+        prev=$arg
+    done
+    # DARBAN_TEST_FAIL=users_change makes the store refuse once, as a full disk would.
+    if darban_failpoint users_change; then warn 'The users could not be changed.'; return 1; fi
+    out=$(users_core "$@" 2>&1) || rc=$?
+    if (( rc == 0 )); then
+        # Records of what changed: user <ID> renamed, member <user> <profile> renamed|removed, limit <user> <what> <value>.
+        IFS=$'\t' read -r _ user _ <<<"${out%%$'\n'*}"
+        case $verb in
+            rename) record user "$user" renamed ;;
+            profile-rename) record member "$user" "$profile" renamed ;;
+            profile-remove) record member "$user" "$profile" removed ;;
+            add-days|add-volume)
+                line=$(sed -n 's/^limit\t//p' <<<"$out")
+                IFS=$'\t' read -r what value <<<"$line"
+                record limit "$user" "$what" "$value" ;;
+        esac
+        return 0
+    fi
     users_say_refusal "$out"
     case $out in
         'REFUSED: not_found'*) return "$ACT_NOT_FOUND" ;;
@@ -482,16 +540,41 @@ act_users_change() {
     return 1
 }
 act_client_create() {
-    # act_client_create <name> <1 when the name was used before, else 0> [<user> <profile name>]: makes the record of
-    # a new client under a random ID, with its name and the CA that issues it, then the certificate and the profile,
-    # under the CA lock. The client becomes a user with this one profile, or, given a user, one more profile of that
-    # user, under the profile name profile-name gave. Sets CREATED_ID. Record: client <ID> created|created-again.
-    # ACT_INVALID: a name valid_client_name refuses; ACT_CONFLICT: another session gave a valid client this name
-    # meanwhile; 1: no certificate was issued; ACT_PARTIAL: it was, but its profile was not written.
-    local name=$1 reused=$2 user=${3:-} profile=${4:-} rc=0 id offered row
+    # act_client_create <name> <1 when the name was used before, 0 when not, or auto> [<user> <profile name>]: makes the
+    # record of a new client under a random ID, with its name and the CA that issues it, then the certificate and the
+    # profile, under the CA lock. The client becomes a user with this one profile, or, given a user, one more profile
+    # of that user, under the profile name profile-name gave. With auto the name is checked again under the lock and
+    # whether it was used before is read there, not taken from the caller. CREATE_USER_OPTIONS (a plan or limits for
+    # the new user) are checked before anything is issued. With CREATE_USER_STRICT a user that could not be made, or a
+    # profile that could not be added to its user, is a partial result, never a success. Sets CREATED_ID. Records:
+    # client <ID> created|created-again, user <ID> created, member <user> <ID> added, and partial <what> <ID> <detail>.
+    # ACT_INVALID: a name valid_client_name refuses, or a plan or a limit the store refuses; ACT_CONFLICT: another
+    # session gave a valid client this name meanwhile; 1: no certificate was issued; ACT_PARTIAL: it was, but its
+    # user, or its profile, was not made.
+    local name=$1 reused=$2 user=${3:-} profile=${4:-} rc=0 id offered row names valid in_use used out unfinished=0
     CREATED_ID=''
     valid_client_name "$name" || { warn "\"$(safe_text "$name")\" is not a name for a new client."; return "$ACT_INVALID"; }
     ca_lock || return 1
+    # What a profile needs, checked under the lock and before any certificate is issued: the menu asks it earlier, and
+    # a command without the menu has no earlier.
+    profile_preconditions || return 1
+    if [[ $reused == auto ]]; then
+        names=$(client_name_check "$name") || names=''
+        read -r _ valid in_use used _ <<<"${names%%$'\n'*}"
+        if [[ -z ${used:-} ]]; then fail 'The names of the clients could not be read. Nothing was created.'; return 1; fi
+        if [[ $valid != valid ]]; then warn "\"$(safe_text "$name")\" is not a name for a new client."; return "$ACT_INVALID"; fi
+        if [[ $in_use == in-use ]]; then warn "\"$(safe_text "$name")\" cannot be used: it still has a valid certificate."; return "$ACT_CONFLICT"; fi
+        if [[ $used == used ]]; then reused=1; else reused=0; fi
+    fi
+    # The plan and the limits of the new user, checked under the lock and before any certificate is issued, so that
+    # a refused one leaves nothing behind.
+    if [[ -z $user ]] && (( ${#CREATE_USER_OPTIONS[@]} )); then
+        out=$(users_core create-check --name "$name" "${CREATE_USER_OPTIONS[@]}" 2>&1 >/dev/null) || {
+            users_say_refusal "$out"
+            case $out in REFUSED:*) return "$ACT_INVALID" ;; esac
+            return 1
+        }
+    fi
     # One call: the name checked again under the lock, a free random ID, and the record (darban-core ledger client new).
     row=$("$DARBAN_CORE" ledger client new --dir "$LEDGER_DIR" --pki "$DARBAN_PKI" --name "$name" --ca "$DARBAN_PKI/ca.crt" 2>/dev/null) || rc=$?
     if (( rc == 4 )); then warn "\"$name\" was created by another session just now. Choose another name."; return "$ACT_CONFLICT"; fi
@@ -509,31 +592,85 @@ act_client_create() {
         fail 'Certificate issuance failed. Inspect the PKI state before trying again.'; return 1
     fi
     if [[ -n $user ]]; then
-        users_core profile-add --id "$user" --profile "$id" --ledger "$LEDGER_DIR" --name "$profile" >/dev/null 2>&1 \
-            || warn "The certificate of $name is issued, but it could not be added to its user. It connects all the same; revoke it from menu 4 if it is not wanted."
+        if users_core profile-add --id "$user" --profile "$id" --ledger "$LEDGER_DIR" --name "$profile" >/dev/null 2>&1; then
+            record member "$user" "$id" added
+        else
+            warn "The certificate of $name is issued, but it could not be added to its user. It connects all the same; revoke it from menu 4 if it is not wanted."
+            if (( CREATE_USER_STRICT )); then unfinished=1; record partial user "$id" 'the certificate is issued, but it was not added to its user'; fi
+        fi
         audit "profile added: $name ($id) to user $user"
     else
-        users_add_client "$id" "$name" || warn "$name is not among the users yet: the menu adds it the next time it opens."
+        if users_add_client "$id" "$name" "${CREATE_USER_OPTIONS[@]}"; then
+            if [[ -n $USER_MADE ]]; then record user "$USER_MADE" created; fi
+        else
+            warn "$name is not among the users yet: the menu adds it the next time it opens."
+            if (( CREATE_USER_STRICT )); then unfinished=1; record partial user "$id" 'the certificate is issued, but its user was not made'; fi
+        fi
         if (( reused )); then audit "client created again with a used name: $name ($id)"; else audit "client created: $name ($id)"; fi
     fi
     CREATED_ID=$id
     info "Building the .ovpn profile${S_ELL}"
     if ! write_profile "$id" no; then
-        fail 'The certificate was issued but the .ovpn export failed. Use Share (menu 5) instead of creating it again.'; return "$ACT_PARTIAL"
+        fail 'The certificate was issued but the .ovpn export failed. Use Share (menu 5) instead of creating it again.'
+        record partial profile "$id" 'the certificate is issued, but its .ovpn file was not written'
+        return "$ACT_PARTIAL"
     fi
     if (( reused )); then record client "$id" created-again; else record client "$id" created; fi
     backup_auto "client created: $name ($id)"
     ca_unlock
     backup_hooks_start
+    if (( unfinished )); then return "$ACT_PARTIAL"; fi
+}
+revoke_preconditions() {
+    # revoke_preconditions <name>: all that must hold before a certificate is revoked: it is the one valid certificate of
+    # a client that can be revoked here, not the server's, the CRL is configured and agrees with the CA database, and the
+    # serial of its file is the one the database lists. Sets REVOKE_SERIAL to the serial of its file and REVOKE_DB_SERIAL
+    # to the one the database lists. Says why not, and fails. The menu asks it before its question, and the action asks
+    # it again under the lock, when no serials were given.
+    local name=$1 label reason state unknown
+    REVOKE_SERIAL='' REVOKE_DB_SERIAL=''
+    label=$(client_label "$name")
+    if ! can_revoke "$name"; then
+        reason=$(revoke_block_reason "$name") || reason=''
+        warn "$(safe_text "$label") cannot be revoked here${reason:+: $reason}."
+        return 1
+    fi
+    state=$(client_index_status "$name")
+    [[ $state == V ]] || { warn "Client is not uniquely valid: ${state:-not found}"; return 1; }
+    client_cert_safe "$name" || {
+        warn 'Refused: this is the OpenVPN server certificate or a certificate usable for server authentication.'; return 1;
+    }
+    darban_crl_configured || { warn "server.conf lacks a single 'crl-verify $DARBAN_CRL'; revocation would not be enforced. Fix the server first."; return 1; }
+    # Publishing would be refused after the permanent step, so a rolled-back database stops it here.
+    if darban_crl_signature_ok "$DARBAN_CRL"; then
+        unknown=$(darban_crl_unknown_serials "$DARBAN_CRL") || { fail 'Could not compare the CA database with the published CRL. No changes made.'; return 1; }
+        if [[ -n $unknown ]]; then fail "No changes made. $(darban_rollback_hint)"; return 1; fi
+    fi
+    # A broken CRL must not block an emergency revocation: a complete new CRL is generated and verified below.
+    if ! darban_verify_crl "$DARBAN_CRL"; then
+        warn 'The published CRL is currently unhealthy; this revocation will replace it with a freshly generated, fully verified CRL.'
+    fi
+    darban_cert_facts "$DARBAN_PKI/issued/$name.crt" || return 1
+    REVOKE_SERIAL=$DCF_SERIAL
+    REVOKE_DB_SERIAL=$(client_index_serial "$name")
+    [[ $(darban_norm_serial "$REVOKE_SERIAL") == "$(darban_norm_serial "$REVOKE_DB_SERIAL")" ]] || {
+        warn 'Client certificate serial does not match the CA index. No changes made.'; return 1;
+    }
 }
 act_client_revoke() {
-    # act_client_revoke <name> <serial of its certificate file> <serial the CA index lists>: revokes it, under the CA
-    # lock, ends its links, files and session. Records: revoked <name> <serial>, and open_session <name> when only a
-    # restart of OpenVPN would end its session now. ACT_CONFLICT: the client changed since the serials were read, and
-    # nothing was revoked; 1: the revocation failed; ACT_PARTIAL: it is revoked, but some of its links are still
-    # open, and the repair of Maintenance removes them.
-    local name=$1 client_serial=$2 db_serial=$3 path rc=0 links_left=0 issuer mine
+    # act_client_revoke <name> [<serial of its certificate file> <serial the CA index lists>]: revokes it, under the CA
+    # lock, ends its links, files and session. Given the serials, as the menu does after a question, it checks that the
+    # client still has them; without them, it reads them itself under the lock, after every precondition of
+    # revoke_preconditions. Records: revoked <name> <serial>, and open_session <name> when only a restart of OpenVPN
+    # would end its session now, and partial links <name> <detail> when it is revoked but its links are not all gone.
+    # ACT_CONFLICT: the client changed since the serials were read, and nothing was revoked; 1: it was not revoked;
+    # ACT_PARTIAL: it is revoked, but some of its links are still open, and the repair of Maintenance removes them.
+    local name=$1 client_serial=${2:-} db_serial=${3:-} path rc=0 links_left=0 issuer mine
     ca_lock || return 1
+    if [[ -z $client_serial ]]; then
+        revoke_preconditions "$name" || return 1
+        client_serial=$REVOKE_SERIAL db_serial=$REVOKE_DB_SERIAL
+    fi
     # Checked again under the lock: another session may have changed this client during the question.
     if [[ $(client_index_status "$name") != V || $(client_index_serial "$name") != "$db_serial" ]]; then
         warn "$name changed while this question was open. Nothing was revoked."
@@ -570,18 +707,66 @@ act_client_revoke() {
     if (( rc == ACT_PARTIAL )); then record open_session "$name"; fi
     if (( links_left )); then
         audit "revocation cleanup unfinished, links still open: $name"
+        record partial links "$name" 'it is revoked, but some of its links are still open: sudo darban repair-crl'
         return "$ACT_PARTIAL"
     fi
 }
 act_profile_write() {
-    # act_profile_write <name> [what the audit log says] [auto|udp|tcp]: builds the profile of a valid client again,
-    # under the CA lock, as a new share, with all the endpoints of the server or those of one protocol. Record:
+    # act_profile_write <name> [what the audit log says] [auto|udp|tcp] [copy]: builds the profile of a valid client
+    # again, under the CA lock, as a new share, with all the endpoints of the server or those of one protocol. With
+    # copy, the copy for the SSH user is made under the same lock, and the record names the file to download. Record:
     # profile <name> <path>. 1: it was not written.
+    local file=$OUT_DIR/$1.ovpn
     ca_lock || return 1
     write_profile "$1" yes "${3:-auto}" || return 1
+    if [[ ${4:-} == copy ]]; then
+        prepare_download_copy "$file"
+        if [[ -n $DOWNLOAD_FILE ]]; then file=$DOWNLOAD_FILE; fi
+    fi
     ca_unlock
-    record profile "$1" "$OUT_DIR/$1.ovpn"
+    record profile "$1" "$file"
     if [[ -n ${2:-} ]]; then audit "$2: $1"; fi
+}
+profile_client_name() {
+    # profile_client_name <user's name> <profile name>: the name of the client a profile is, as menus 4, 5 and 6 show it:
+    # the user's and the profile's, 64 characters at most.
+    local uname=$1 name=$2 keep client
+    keep=$((63 - ${#name}))
+    if (( keep > 0 )); then client="${uname:0:keep}" client="${client%"${client##*[![:space:]]}"} $name"; else client=$name; fi
+    printf '%s\n' "$client"
+}
+act_profile_add() {
+    # act_profile_add <user> [profile name]: one more profile for a user, a new certificate, under the CA lock. The user,
+    # its name and its state, the profile's name and the client's name are all read here, under the lock, and checked
+    # before anything is issued; then it is act_client_create. Sets CREATED_ID. Records as act_client_create's.
+    # ACT_NOT_FOUND: no such user; ACT_INVALID: a name no profile can have, or a user that is not active; ACT_CONFLICT: a
+    # client has that name; and what act_client_create returns.
+    local user=$1 pname=${2:-} out kind id state owner name uname='' ustate='' client rows valid in_use used reused=0
+    ca_lock || return 1
+    profile_preconditions || return 1
+    if ! out=$(users_core get --id "$user" 2>&1); then
+        users_say_refusal "$out"
+        case $out in 'REFUSED: not_found'*) return "$ACT_NOT_FOUND" ;; REFUSED:*) return "$ACT_INVALID" ;; esac
+        return 1
+    fi
+    while IFS=$'\t' read -r kind id state owner _ _ _ _ _ _ _ name; do
+        if [[ $kind == user ]]; then uname=$name ustate=$state; fi
+    done <<<"$out"
+    if [[ $ustate != active ]]; then
+        warn "The user $(safe_text "$uname") is not active, so no profile was added."
+        return "$ACT_INVALID"
+    fi
+    out=$(users_core profile-name --id "$user" --name "$pname" 2>&1) || { users_say_refusal "$out"; return "$ACT_INVALID"; }
+    pname=${out#name$'\t'}
+    client=$(profile_client_name "$uname" "$pname")
+    rows=$(client_name_check "$client") || rows=''
+    read -r _ valid in_use used _ <<<"${rows%%$'\n'*}"
+    if [[ ${valid:-} != valid || ${in_use:-} == in-use ]]; then
+        warn "A client is already called \"$(safe_text "$client")\", or it cannot be a client's name. Choose another name for the profile."
+        return "$ACT_CONFLICT"
+    fi
+    if [[ ${used:-} == used ]]; then reused=1; fi
+    act_client_create "$client" "$reused" "$user" "$pname"
 }
 act_file_delete() {
     # act_file_delete <name>: the profile kept on the server for <name>, and the copy made for the SSH user, under the

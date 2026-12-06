@@ -124,7 +124,7 @@ scr_create_client() {
 }
 scr_revoke_client() {
     # scr_revoke_client [ID]: the client chosen from the list, or the one given, a profile of the users' screen.
-    local name label state client_serial db_serial pending unknown data reason rc=0
+    local name label client_serial db_serial pending data rc=0
     pending=$(revocation_pending_names | join_lines) || pending=''
     if [[ -n $pending ]]; then
         urgent "Revoked but NOT blocked yet: $(safe_text "$pending"). Finish this first: Maintenance $S_CRUMB 2, or: sudo darban repair-crl"
@@ -132,37 +132,14 @@ scr_revoke_client() {
     fi
     if [[ -n ${1:-} ]]; then
         name=$1
-        if ! can_revoke "$name"; then
-            reason=$(revoke_block_reason "$name") || reason=''
-            warn "$(safe_text "$(client_label "$name")") cannot be revoked here${reason:+: $reason}."
-            return 1
-        fi
     else
         pick_client 'Revoke which client?' can_revoke revoke_block_reason || return 0
         name=$PICKED
     fi
     label=$(client_label "$name")
-    state=$(client_index_status "$name")
-    [[ $state == V ]] || { warn "Client is not uniquely valid: ${state:-not found}"; return 1; }
-    client_cert_safe "$name" || {
-        warn 'Refused: this is the OpenVPN server certificate or a certificate usable for server authentication.'; return 1;
-    }
-    darban_crl_configured || { warn "server.conf lacks a single 'crl-verify $DARBAN_CRL'; revocation would not be enforced. Fix the server first."; return 1; }
-    # Publishing would be refused after the permanent step, so a rolled-back database stops it here.
-    if darban_crl_signature_ok "$DARBAN_CRL"; then
-        unknown=$(darban_crl_unknown_serials "$DARBAN_CRL") || { fail 'Could not compare the CA database with the published CRL. No changes made.'; return 1; }
-        if [[ -n $unknown ]]; then fail "No changes made. $(darban_rollback_hint)"; return 1; fi
-    fi
-    # A broken CRL must not block an emergency revocation: a complete new CRL is generated and verified below.
-    if ! darban_verify_crl "$DARBAN_CRL"; then
-        warn 'The published CRL is currently unhealthy; this revocation will replace it with a freshly generated, fully verified CRL.'
-    fi
-    darban_cert_facts "$DARBAN_PKI/issued/$name.crt" || return 1
-    client_serial=$DCF_SERIAL
-    db_serial=$(client_index_serial "$name")
-    [[ $(darban_norm_serial "$client_serial") == "$(darban_norm_serial "$db_serial")" ]] || {
-        warn 'Client certificate serial does not match the CA index. No changes made.'; return 1;
-    }
+    # Everything that must hold, before the question; the action asks it again under the lock.
+    revoke_preconditions "$name" || return 1
+    client_serial=$REVOKE_SERIAL db_serial=$REVOKE_DB_SERIAL
     say
     printf '%sRevoking %s is PERMANENT:%s\n' "$C_BOLD" "$label" "$C_RESET"
     bullet 'every copy of its .ovpn profile stops working for new connections'

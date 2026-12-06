@@ -113,3 +113,49 @@ func TestTableUsageErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestTheJSONViewsAndTheCliCommand(t *testing.T) {
+	dir := t.TempDir()
+	// A client valid until 2029, one revoked, and the server.
+	index := "V\t291231235959Z\t\t0A\tunknown\t/CN=server\nV\t291231235959Z\t\t0C\tunknown\t/CN=ali\nR\t291231235959Z\t261101000000Z\t0B\tunknown\t/CN=gone\n"
+	if err := os.WriteFile(filepath.Join(dir, "index.txt"), []byte(index), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rc, out, errText := call("index", "--pki", dir, "--view", "json", "--now", "1795392000", "--server-serial", "0a")
+	if rc != 0 || errText != "" || !strings.HasPrefix(out, `{"version":1,"kind":"list","generated":1795392000,`) ||
+		!strings.Contains(out, `"summary":{"valid":1,"revoked":1,"expired":0,"expiring_soon":0}`) || !strings.Contains(out, `"hidden":1`) {
+		t.Errorf("json view: %d %q %q", rc, out, errText)
+	}
+	rc, out, _ = call("index", "--pki", dir, "--view", "expiring", "--days", "3000", "--json", "--now", "1795392000", "--server-serial", "0a")
+	if rc != 0 || !strings.HasPrefix(out, `{"version":1,"kind":"expiring","generated":1795392000,"days":3000,`) || !strings.Contains(out, `"id":"ali"`) {
+		t.Errorf("expiring --json: %d %q", rc, out)
+	}
+	rc, out, _ = call("index", "--pki", dir, "--view", "expiring", "--now", "1795392000", "--server-serial", "0a")
+	if rc != 0 || out != "Nothing expires within 30 days.\n" {
+		t.Errorf("expiring as text: %d %q", rc, out)
+	}
+	for _, args := range [][]string{
+		{"index", "--pki", dir, "--view", "expiring", "--days", "-1"},
+		{"index", "--pki", dir, "--view", "expiring", "--users", dir},
+		{"index", "--pki", dir, "--view", "expiring", "--identity", dir},
+		{"cli"}, {"cli", "other"}, {"cli", "status", "--exit", "0"}, {"cli", "result"}, {"cli", "result", "--command", "x", "--status", "ok"},
+		{"cli", "result", "--command", "x", "--status", "ok", "--exit", "0", "--now", "1"}, {"cli", "status", "extra"},
+	} {
+		if rc, out, _ := call(args...); rc != 2 || out != "" {
+			t.Errorf("%q: rc %d, out %q", args, rc, out)
+		}
+	}
+	defer func(saved io.Reader) { stdin = saved }(stdin)
+	stdin = strings.NewReader("check\tOpenVPN\tok\tService active\nnetwork\t10.8.0.0/24\t-\n")
+	if rc, out, _ := call("cli", "status", "--now", "5"); rc != 0 || !strings.HasPrefix(out, `{"version":1,"kind":"status","generated":5,"ok":true,`) {
+		t.Errorf("cli status: %d %q", rc, out)
+	}
+	stdin = strings.NewReader("cancelled\tali\n")
+	if rc, out, _ := call("cli", "result", "--command", "link cancel", "--status", "ok", "--exit", "0"); rc != 0 || !strings.Contains(out, `"records":[{"kind":"cancelled","fields":{"name":"ali"}}]`) {
+		t.Errorf("cli result: %d %q", rc, out)
+	}
+	stdin = strings.NewReader("nonsense\n")
+	if rc, out, errText := call("cli", "result", "--command", "x", "--status", "ok", "--exit", "0"); rc != 1 || out != "" || !strings.HasPrefix(errText, "ERROR: ") {
+		t.Errorf("cli result of a kind it does not know: %d %q %q", rc, out, errText)
+	}
+}

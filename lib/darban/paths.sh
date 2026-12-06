@@ -207,6 +207,17 @@ ACT_NOT_FOUND=42
 ACT_PARTIAL=43
 ACT_UNAVAILABLE=44
 ACTION_RC=0
+ACTION_RAW_RC=0
+# What darban user create gives the new user: the options of darban-core users create (a plan, or limits), which
+# act_client_create checks before it issues a certificate. With CREATE_USER_STRICT a user that cannot be made is a
+# partial result, not a warning. USER_MADE is the ID of the user users_add_client made.
+CREATE_USER_OPTIONS=()
+CREATE_USER_STRICT=0
+USER_MADE=''
+# What revoke_preconditions read: the serial of the certificate file and the one the CA database lists.
+REVOKE_SERIAL='' REVOKE_DB_SERIAL=''
+# What client_index_options fills.
+CLIENT_INDEX_OPTIONS=()
 DARBAN_INT=0
 SESSIONS_RESTARTED=0
 ACTION_RUNNING=0
@@ -221,8 +232,12 @@ SHARED=0
 DOWNLOAD_FILE=''
 HEALTH_BAD=0 HEALTH_WARN=0 HEALTH_OK=0
 HEALTH_PROBLEMS=()
+HEALTH_GROUP=''
 # Revoked clients are history: scr_list hides them unless LIST_ALL is set, and counts them in LIST_HIDDEN.
 LIST_ALL=0
+# darban list --json and darban status --json; the commands of lib/darban/cli.sh read their own --json (CLI_JSON).
+LIST_JSON=0
+CLI_JSON=0
 LIST_HIDDEN=0
 PROFILE_PASSWORD=''
 # The protocol a profile is shared for: auto, udp or tcp. Menu 5 asks only when the server listens on both.

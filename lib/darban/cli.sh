@@ -1,0 +1,363 @@
+#!/usr/bin/env bash
+# The commands without the menu (G7, #111): darban user, darban profile and darban expiring, and the JSON of darban list
+# and darban status. Each command that changes something is the same action the menu runs, an act_ function; this file only
+# reads the command line, finds the user or the profile, and says what the action did. Nothing here asks a question or
+# reads the terminal, and nothing here writes JSON: darban-core makes it (internal/clijson) from the records the actions
+# write, as docs/design/actions-and-screens.md describes.
+#
+# The exit status of a command that changes something (documented in docs/en/usage.md):
+#   0  it did what was asked
+#   1  it failed: nothing was changed, or the action could not finish; the reason is printed (JSON: "failed", with a reason)
+#   2  usage: a missing or wrong argument, or no --yes where one is needed; nothing was read and nothing was changed
+#   3  partial: some of it was done and some was not (JSON: "partial", with a record of kind "partial" that says which)
+# A half-done result is never 0. Every action checks all its preconditions again under the CA lock, and reads the current
+# value of whatever it changes itself under the lock: the command line gives only what is to be done, never what is now.
+# A part of bin/darban, which sources it after lib/darban/paths.sh and lib/darban/config.sh.
+
+cli_usage() {
+    cat <<'EOF'
+Usage: darban user create NAME [--plan ID] [--volume BYTES] [--days N] [--reset never|30d] [--start first|created]
+       darban user rename USER NAME
+       darban user add-days USER DAYS
+       darban user add-volume USER BYTES
+       darban profile add USER [NAME]
+       darban profile rename PROFILE NAME [--user USER]
+       darban profile revoke PROFILE --yes [--user USER]
+       darban profile remove PROFILE --yes [--user USER]
+       darban profile share PROFILE [--protocol auto|udp|tcp] [--user USER]
+       darban expiring [--days N]
+Add --json to any of them for one JSON document instead of text (also: darban list --json, darban status --json).
+USER is a user's ID, or its name when exactly one user has it; PROFILE is a profile's ID, or, with --user, its name in that
+user's profiles. Revoking and removing a profile are permanent, so they need --yes.
+Exit status: 0 done, 1 failed, 2 usage, 3 done in part: the record "partial" says what is left.
+EOF
+}
+cli_bad() {
+    # cli_bad <what is wrong>: says so and how the command is used, on standard error.
+    printf 'ERROR: %s\n\n' "$1" >&2
+    cli_usage >&2
+}
+cli_allow() {
+    # cli_allow <option>...: fails when an option other than these was given; CLI_GIVEN lists the ones that were.
+    local given allowed
+    for given in $CLI_GIVEN; do
+        for allowed in "$@"; do if [[ $given == "$allowed" ]]; then continue 2; fi; done
+        cli_bad "$CLI_COMMAND does not take --$given."
+        return 1
+    done
+}
+cli_parse() {
+    # cli_parse <user|profile|expiring> [argument]...: reads the command line into CLI_COMMAND (words, as the JSON says it),
+    # CLI_REF, CLI_NAME, CLI_NUMBER, CLI_USER_REF, CLI_PLAN, CLI_VOLUME, CLI_DAYS, CLI_RESET, CLI_START, CLI_PROTOCOL,
+    # CLI_JSON and CLI_YES. Before anything is read or changed: says what is wrong, with the usage, and returns 2.
+    local group=$1 verb='' arg value
+    local -a words=()
+    shift
+    case ${1:-} in -h|--help|help) cli_usage; exit 0 ;; esac
+    CLI_JSON=0 CLI_YES=0 CLI_PLAN='' CLI_VOLUME='' CLI_DAYS='' CLI_RESET='' CLI_START='' CLI_PROTOCOL=auto CLI_USER_REF=''
+    CLI_REF='' CLI_NAME='' CLI_NUMBER='' CLI_GIVEN='' CLI_COMMAND=$group
+    if [[ $group != expiring ]]; then
+        verb=${1:-}
+        if (( $# )); then shift; fi
+        CLI_COMMAND="$group $verb"
+    fi
+    while (( $# )); do
+        arg=$1
+        shift
+        case $arg in
+            --json) CLI_JSON=1 ;;
+            --yes) CLI_YES=1 ;;
+            --plan|--volume|--days|--reset|--start|--protocol|--user)
+                if (( ! $# )); then cli_bad "$arg needs a value."; return 2; fi
+                value=$1
+                shift
+                CLI_GIVEN+=" ${arg#--}"
+                case $arg in
+                    --plan) CLI_PLAN=$value ;;
+                    --volume) CLI_VOLUME=$value ;;
+                    --days) CLI_DAYS=$value ;;
+                    --reset) CLI_RESET=$value ;;
+                    --start) CLI_START=$value ;;
+                    --protocol) CLI_PROTOCOL=$value ;;
+                    --user) CLI_USER_REF=$value ;;
+                esac ;;
+            --) words+=("$@"); break ;;
+            -*) cli_bad "Unknown option: $(safe_text "$arg")"; return 2 ;;
+            *) words+=("$arg") ;;
+        esac
+    done
+    if [[ $CLI_PLAN != '' && ! $CLI_PLAN =~ ^[0-9a-f]{32}$ ]]; then cli_bad '--plan is a plan ID: 32 hexadecimal digits.'; return 2; fi
+    if [[ $CLI_VOLUME != '' && ! $CLI_VOLUME =~ ^[0-9]{1,19}$ ]]; then cli_bad '--volume is a number of bytes.'; return 2; fi
+    if [[ $CLI_DAYS != '' && ! $CLI_DAYS =~ ^[0-9]{1,6}$ ]]; then cli_bad '--days is a number of days.'; return 2; fi
+    if [[ $CLI_RESET != '' && $CLI_RESET != never && $CLI_RESET != 30d ]]; then cli_bad '--reset is never or 30d.'; return 2; fi
+    if [[ $CLI_START != '' && $CLI_START != first && $CLI_START != created ]]; then cli_bad '--start is first or created.'; return 2; fi
+    case $CLI_PROTOCOL in auto|udp|tcp) ;; *) cli_bad '--protocol is auto, udp or tcp.'; return 2 ;; esac
+    case $CLI_COMMAND in
+        'user create')
+            cli_allow plan volume days reset start || return 2
+            (( ${#words[@]} == 1 )) || { cli_bad 'user create takes the name of the user.'; return 2; }
+            CLI_NAME=${words[0]} ;;
+        'user rename')
+            cli_allow || return 2
+            (( ${#words[@]} == 2 )) || { cli_bad 'user rename takes the user and the new name.'; return 2; }
+            CLI_REF=${words[0]} CLI_NAME=${words[1]} ;;
+        'user add-days'|'user add-volume')
+            cli_allow || return 2
+            (( ${#words[@]} == 2 )) || { cli_bad "$CLI_COMMAND takes the user and a number."; return 2; }
+            if [[ ! ${words[1]} =~ ^[0-9]{1,19}$ || ${words[1]} =~ ^0+$ ]]; then cli_bad "$CLI_COMMAND adds a number above 0."; return 2; fi
+            CLI_REF=${words[0]} CLI_NUMBER=${words[1]} ;;
+        'profile add')
+            cli_allow || return 2
+            (( ${#words[@]} == 1 || ${#words[@]} == 2 )) || { cli_bad 'profile add takes the user, and a name for the profile.'; return 2; }
+            CLI_REF=${words[0]} CLI_NAME=${words[1]:-} ;;
+        'profile rename')
+            cli_allow user || return 2
+            (( ${#words[@]} == 2 )) || { cli_bad 'profile rename takes the profile and the new name.'; return 2; }
+            CLI_REF=${words[0]} CLI_NAME=${words[1]} ;;
+        'profile revoke'|'profile remove')
+            cli_allow user || return 2
+            (( ${#words[@]} == 1 )) || { cli_bad "$CLI_COMMAND takes the profile."; return 2; }
+            CLI_REF=${words[0]}
+            if (( ! CLI_YES )); then cli_bad "$CLI_COMMAND is permanent: nothing was changed. Say --yes to do it."; return 2; fi ;;
+        'profile share')
+            cli_allow user protocol || return 2
+            (( ${#words[@]} == 1 )) || { cli_bad 'profile share takes the profile.'; return 2; }
+            CLI_REF=${words[0]} ;;
+        expiring)
+            cli_allow days || return 2
+            (( ${#words[@]} == 0 )) || { cli_bad 'expiring takes no argument.'; return 2; }
+            if [[ -n $CLI_DAYS ]] && (( 10#$CLI_DAYS > 36500 )); then cli_bad '--days is at most 36500.'; return 2; fi ;;
+        *) cli_bad "No such command: $CLI_COMMAND"; return 2 ;;
+    esac
+    if [[ $group == profile && $CLI_COMMAND != 'profile add' && -z $CLI_REF ]]; then cli_bad 'Give the profile.'; return 2; fi
+    return 0
+}
+
+# ---------- finding the user or the profile ----------
+cli_find_user() {
+    # cli_find_user <ID or name>: sets CLI_USER_ID. An ID is checked to be there. A name is looked for as the users' menu
+    # searches, then must be exactly one user's, in any letter case: no name that two users have is ever taken for one of
+    # them. Says why not, and returns ACT_NOT_FOUND, ACT_CONFLICT for a name that is not one user's, or 1.
+    local ref=$1 out kind id state count owner name page=1 pages=1
+    local -a found=()
+    CLI_USER_ID=''
+    if [[ $ref =~ ^[0-9a-f]{32}$ ]]; then
+        if ! out=$(users_core get --id "$ref" 2>&1); then
+            users_say_refusal "$out"
+            case $out in 'REFUSED: not_found'*) return "$ACT_NOT_FOUND" ;; esac
+            return 1
+        fi
+        CLI_USER_ID=$ref
+        return 0
+    fi
+    while :; do
+        if ! out=$(users_core list --search "$ref" --per-page 500 --page "$page" 2>&1); then users_say_refusal "$out"; return 1; fi
+        while IFS=$'\t' read -r kind id state count owner name; do
+            case $kind in
+                user) if [[ ${name,,} == "${ref,,}" ]]; then found+=("$id"); fi ;;
+                page) pages=$state ;;
+            esac
+        done <<<"$out"
+        if (( page >= pages )); then break; fi
+        page=$((page + 1))
+    done
+    case ${#found[@]} in
+        0) warn "No user is called \"$(safe_text "$ref")\". Give the ID of the user, as menu 2 shows it."; return "$ACT_NOT_FOUND" ;;
+        1) CLI_USER_ID=${found[0]} ;;
+        *) warn "More than one user is called \"$(safe_text "$ref")\": ${found[*]}. Nothing was changed. Give the ID of one."; return "$ACT_CONFLICT" ;;
+    esac
+}
+cli_find_profile() {
+    # cli_find_profile <ID or name> [<user ID or name> [need]]: sets CLI_PROFILE_ID and, when it is known, CLI_PROFILE_USER and
+    # CLI_PROFILE_STATE (active, revoked). With a user, the profile is one of its profiles, by ID or by name in any letter
+    # case, as the users' menu picks it; a name two profiles have is no profile. Without, it is an ID, and its user is looked
+    # for among those that match it. With need, a profile no user holds is an error. Returns ACT_NOT_FOUND, ACT_CONFLICT, 1.
+    local ref=$1 userref=${2:-} need=${3:-} out kind id state ca name uid
+    local -a found=() states=() holders=()
+    CLI_PROFILE_ID='' CLI_PROFILE_USER='' CLI_PROFILE_STATE=''
+    if [[ -n $userref ]]; then
+        cli_find_user "$userref" || return
+        holders=("$CLI_USER_ID")
+    else
+        if ! valid_existing_name "$ref"; then warn 'Give the ID of the profile, or its name with --user.'; return "$ACT_INVALID"; fi
+        if ! out=$(users_core list --search "$ref" --per-page 50 2>&1); then users_say_refusal "$out"; return 1; fi
+        while IFS=$'\t' read -r kind id _; do if [[ $kind == user ]]; then holders+=("$id"); fi; done <<<"$out"
+    fi
+    for uid in "${holders[@]}"; do
+        out=$(users_core get --id "$uid" 2>&1) || continue
+        while IFS=$'\t' read -r kind id state ca name; do
+            [[ $kind == profile ]] || continue
+            if [[ $id == "$ref" || -n $userref && ${name,,} == "${ref,,}" ]]; then found+=("$id") states+=("$state") CLI_PROFILE_USER=$uid; fi
+        done <<<"$out"
+    done
+    case ${#found[@]} in
+        0)
+            if [[ -z $userref && -z $need ]]; then CLI_PROFILE_ID=$ref; return 0; fi
+            warn "No profile \"$(safe_text "$ref")\" is listed${userref:+ for that user}. Menu 2 shows them."
+            return "$ACT_NOT_FOUND" ;;
+        1) CLI_PROFILE_ID=${found[0]} CLI_PROFILE_STATE=${states[0]} ;;
+        *) warn "More than one profile is called \"$(safe_text "$ref")\": ${found[*]}. Nothing was changed. Give the ID of one."; CLI_PROFILE_USER=''; return "$ACT_CONFLICT" ;;
+    esac
+}
+
+# ---------- what each command does ----------
+cli_do_user_create() {
+    local rc=0
+    users_ready || { fail 'The users are not ready yet. Run sudo darban once, or look at sudo darban status.'; return 1; }
+    CREATE_USER_OPTIONS=()
+    if [[ -n $CLI_PLAN ]]; then CREATE_USER_OPTIONS+=(--plan "$CLI_PLAN"); fi
+    if [[ -n $CLI_VOLUME ]]; then CREATE_USER_OPTIONS+=(--bytes "$CLI_VOLUME"); fi
+    if [[ -n $CLI_DAYS ]]; then CREATE_USER_OPTIONS+=(--days "$CLI_DAYS"); fi
+    if [[ -n $CLI_RESET ]]; then CREATE_USER_OPTIONS+=(--reset "$CLI_RESET"); fi
+    if [[ -n $CLI_START ]]; then CREATE_USER_OPTIONS+=(--start "$CLI_START"); fi
+    CREATE_USER_STRICT=1
+    act_client_create "$CLI_NAME" auto || rc=$?
+    if [[ -n $CREATED_ID ]]; then
+        info "The profile is kept on the server: $OUT_DIR/$CREATED_ID.ovpn. To hand it out: sudo darban profile share $CREATED_ID"
+    fi
+    return "$rc"
+}
+cli_do_user_rename() {
+    users_ready || true
+    cli_find_user "$CLI_REF" || return
+    act_users_change rename --id "$CLI_USER_ID" --name "$CLI_NAME" || return
+    ok "The user is now called \"$(safe_text "$CLI_NAME")\"."
+}
+cli_do_user_add_days() {
+    users_ready || true
+    cli_find_user "$CLI_REF" || return
+    act_users_change add-days --id "$CLI_USER_ID" --days "$CLI_NUMBER"
+}
+cli_do_user_add_volume() {
+    users_ready || true
+    cli_find_user "$CLI_REF" || return
+    act_users_change add-volume --id "$CLI_USER_ID" --bytes "$CLI_NUMBER"
+}
+cli_do_profile_add() {
+    local rc=0
+    users_ready || true
+    cli_find_user "$CLI_REF" || return
+    CREATE_USER_STRICT=1
+    act_profile_add "$CLI_USER_ID" "$CLI_NAME" || rc=$?
+    if [[ -n $CREATED_ID ]]; then
+        info "The profile is kept on the server: $OUT_DIR/$CREATED_ID.ovpn. To hand it out: sudo darban profile share $CREATED_ID"
+    fi
+    return "$rc"
+}
+cli_do_profile_rename() {
+    users_ready || true
+    cli_find_profile "$CLI_REF" "$CLI_USER_REF" || return
+    act_users_change profile-rename ${CLI_PROFILE_USER:+--id "$CLI_PROFILE_USER"} --profile "$CLI_PROFILE_ID" --name "$CLI_NAME" || return
+    ok "The profile is now called \"$(safe_text "$CLI_NAME")\"."
+}
+cli_do_profile_revoke() {
+    users_ready || true
+    cli_find_profile "$CLI_REF" "$CLI_USER_REF" || return
+    act_client_revoke "$CLI_PROFILE_ID"
+}
+cli_do_profile_remove() {
+    # A profile that is active is revoked first, as menu 2 does; then it is hidden from every list. When the first is done
+    # and the second is not, the result is partial, and the same command finishes it.
+    local rc=0
+    users_ready || true
+    cli_find_profile "$CLI_REF" "$CLI_USER_REF" need || return
+    if [[ $CLI_PROFILE_STATE == active ]]; then
+        act_client_revoke "$CLI_PROFILE_ID" || return
+    fi
+    act_users_change profile-remove --id "$CLI_PROFILE_USER" --profile "$CLI_PROFILE_ID" || rc=$?
+    if (( rc != 0 )); then
+        if [[ $CLI_PROFILE_STATE == active ]]; then
+            record partial profile "$CLI_PROFILE_ID" 'it is revoked, but it is still listed: run the same command again'
+            return "$ACT_PARTIAL"
+        fi
+        return "$rc"
+    fi
+    ok 'The profile is removed from the lists.'
+}
+cli_do_profile_share() {
+    # The profile as a file kept on the server, with the copy for the SSH user and the commands that fetch it: what menu 5
+    # does for "keep it on the server". A temporary link needs a port and a certificate for it, and stays in the menu.
+    local file kind
+    users_ready || true
+    cli_find_profile "$CLI_REF" "$CLI_USER_REF" || return
+    act_profile_write "$CLI_PROFILE_ID" 'profile shared on the command line' "$CLI_PROTOCOL" copy || return
+    file=$OUT_DIR/$CLI_PROFILE_ID.ovpn
+    if [[ -n $DOWNLOAD_FILE ]]; then file=$DOWNLOAD_FILE; fi
+    info "Kept on the server: $file. $(kept_until "$CLI_PROFILE_ID")"
+    if [[ -n $DOWNLOAD_SSH_HOST ]]; then
+        for kind in windows unix sftp; do say "  $(download_command "$kind" "$file")"; done
+    fi
+}
+
+# ---------- running them ----------
+cli_report() {
+    # cli_report <the action's status> <its records>: the end of a command. A person reads what was done, and what was not
+    # (a "partial" record); with --json the document is made by darban-core cli result, on the real standard output (fd 5),
+    # whatever the action said went to standard error.
+    local rc=$1 data=$2 status=ok exit=0 reason='' kind a b c d
+    case $rc in
+        0) ;;
+        "$ACT_PARTIAL") status=partial exit=3 reason=error ;;
+        *)
+            status=failed exit=1
+            case $rc in
+                "$ACT_INVALID") reason=invalid ;;
+                "$ACT_CONFLICT") reason=conflict ;;
+                "$ACT_NOT_FOUND") reason=not_found ;;
+                "$ACT_UNAVAILABLE") reason=unavailable ;;
+                *) reason=error ;;
+            esac ;;
+    esac
+    if [[ $status == partial && $'\n'$data != *$'\npartial\t'* ]]; then
+        data+=${data:+$'\n'}$'partial\tcommand\t-\tit stopped half way: see the messages above'
+    fi
+    if (( CLI_JSON )); then
+        { if [[ -n $data ]]; then printf '%s\n' "$data"; fi; } \
+            | "$DARBAN_CORE" cli result --command "$CLI_COMMAND" --status "$status" --exit "$exit" ${reason:+--reason "$reason"} >&5 \
+            || darban_error 'The result could not be written as JSON.'
+        return 0
+    fi
+    while IFS=$'\t' read -r kind a b c d; do
+        case $kind in
+            user) ok "User $a: $b." ;;
+            client) ok "Certificate $a: $b." ;;
+            member) ok "Profile $b of user $a: $c." ;;
+            limit) ok "User $a: $b is now $c." ;;
+            revoked) ok "Revoked: $(safe_text "$(client_label "$a")")." ;;
+            open_session) info "Its connection stays open until OpenVPN restarts: sudo systemctl restart $DARBAN_UNIT" ;;
+            partial) warn "NOT FINISHED ($a $b): $c" ;;
+        esac
+    done <<<"$data"
+    if [[ $status == partial ]]; then warn "Done in part (exit code 3): the lines above say what is left."; fi
+}
+cli_exec() {
+    # cli_exec: runs the command parsed by cli_parse, in the subshell of run_action. Returns the status of its action, which
+    # run_action keeps in ACTION_RAW_RC for cli_command.
+    local data='' rc=0 action
+    if (( CLI_JSON )); then exec 5>&1 1>&2; fi
+    action=${CLI_COMMAND// /_}
+    capture_records data "cli_do_${action//-/_}" || rc=$?
+    cli_report "$rc" "$data"
+    return "$rc"
+}
+cli_command() {
+    # cli_command <user|profile> [argument]...: darban user and darban profile, after cli_parse. Its exit status is the
+    # one the top of this file describes.
+    run_action cli_exec
+    case $ACTION_RAW_RC in
+        0) return 0 ;;
+        "$ACT_PARTIAL") return 3 ;;
+    esac
+    if (( ACTION_RC == 0 )); then return 1; fi
+    return "$ACTION_RC"
+}
+cli_expiring_run() { act_expiring "$((10#${CLI_DAYS:-$EXPIRY_WARN_DAYS}))" "$CLI_JSON" 3>&1; }
+cli_list_json() { act_client_json 3>&1; }
+cli_status_json() {
+    # cli_status_json: darban status --json. The same checks as darban status, as records, made into one document by
+    # darban-core cli status; the exit status is darban status's: 1 when a check is bad.
+    local data rc=0
+    capture_records data act_status_records || rc=$?
+    { if [[ -n $data ]]; then printf '%s\n' "$data"; fi; } | "$DARBAN_CORE" cli status || return 1
+    return "$rc"
+}
