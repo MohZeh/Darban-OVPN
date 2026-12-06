@@ -26,8 +26,17 @@ var (
 // maxReply bounds what one command may bring back.
 const maxReply = 4 << 20
 
-// lockName is the lock file, beside server.conf, which every caller reads.
-const lockName = ".darban-mgmt.lock"
+// LockFile is the lock every caller shares. It is under /run, which stays writable for the units that run with
+// /etc read-only (ProtectSystem=full), and it is not in /run/openvpn-server, which OpenVPN removes on a restart.
+// DARBAN_MGMT_LOCK replaces it, for tests only.
+const LockFile = "/run/darban-mgmt.lock"
+
+func lockPath() string {
+	if p := os.Getenv("DARBAN_MGMT_LOCK"); p != "" {
+		return p
+	}
+	return LockFile
+}
 
 // Endpoint is the management interface of a server.conf: a unix socket, or a TCP port on localhost.
 type Endpoint struct {
@@ -71,10 +80,10 @@ func FromConf(serverConf string) *Endpoint {
 		if !filepath.IsAbs(address) {
 			address = filepath.Join(dir, address)
 		}
-		return &Endpoint{"unix", address, filepath.Join(dir, lockName)}
+		return &Endpoint{"unix", address, lockPath()}
 	}
 	if (address == "127.0.0.1" || address == "localhost" || address == "::1") && isDigits(port) {
-		return &Endpoint{"tcp", net.JoinHostPort(address, port), filepath.Join(dir, lockName)}
+		return &Endpoint{"tcp", net.JoinHostPort(address, port), lockPath()}
 	}
 	return nil
 }

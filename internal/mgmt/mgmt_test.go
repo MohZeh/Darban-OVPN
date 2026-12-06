@@ -26,6 +26,14 @@ type fake struct {
 	commands  chan string
 }
 
+func TestMain(m *testing.M) {
+	dir, _ := os.MkdirTemp("", "ml")
+	os.Setenv("DARBAN_MGMT_LOCK", filepath.Join(dir, "lock"))
+	code := m.Run()
+	os.RemoveAll(dir)
+	os.Exit(code)
+}
+
 func newFake(t *testing.T, handle func(conn net.Conn, command string)) *fake {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "m")
@@ -202,6 +210,21 @@ func TestBusyWhenTheLockStaysHeld(t *testing.T) {
 	var out, errOut bytes.Buffer
 	if got := Run([]string{"status", "--conf", f.conf, "--timeout", "0.6"}, &out, &errOut); got != exitBusy || !strings.Contains(errOut.String(), "busy") {
 		t.Errorf("exit %d: %s", got, errOut.String())
+	}
+}
+
+func TestLockIsNotBesideServerConf(t *testing.T) {
+	// Units that run with /etc read-only still take the lock: it is under /run, whatever server.conf says.
+	os.Unsetenv("DARBAN_MGMT_LOCK")
+	defer os.Setenv("DARBAN_MGMT_LOCK", filepath.Join(t.TempDir(), "lock"))
+	dir := t.TempDir()
+	conf := filepath.Join(dir, "server.conf")
+	for _, line := range []string{"management m.sock unix", "management 127.0.0.1 7505"} {
+		os.WriteFile(conf, []byte(line+"\n"), 0o600)
+		e := FromConf(conf)
+		if e == nil || e.Lock != "/run/darban-mgmt.lock" || strings.HasPrefix(e.Lock, dir) {
+			t.Errorf("%s: lock %+v", line, e)
+		}
 	}
 }
 

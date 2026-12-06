@@ -50,7 +50,9 @@ fresh() {
     # A client made in a test has a random ID: cn_of (tests/lib-ids.sh) finds it by its name.
     CN_OF_CORE=$E/lib/darban-core CN_OF_LEDGER=$E/varlib/clients CN_OF_PKI=$PKI
     EASYRSA_PKI=$PKI EASYRSA_BATCH=1
-    export PATH SERVER_CONF STUB_LOG E EASYRSA_PKI EASYRSA_BATCH
+    # The management lock is under /run on a server; the tests keep it in their own folder.
+    DARBAN_MGMT_LOCK=$E/mgmt.lock
+    export PATH SERVER_CONF STUB_LOG E EASYRSA_PKI EASYRSA_BATCH DARBAN_MGMT_LOCK
     unset FAIL_GENCRL
 }
 result() { if (( $1 )); then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); FAILED+=("$CURRENT: $2"); printf '  FAIL %s\n' "$2"; fi; }

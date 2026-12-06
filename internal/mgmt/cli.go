@@ -13,7 +13,7 @@ import (
 // Usage is the part of darban-core's usage about mgmt.
 const Usage = `
 mgmt talks to OpenVPN's management interface, taken from the one "management" line of server.conf (a unix socket,
-or TCP on localhost). It holds a lock beside server.conf, so two callers never mix their replies. The exit status
+or TCP on localhost). It holds one lock under /run, so two callers never mix their replies. The exit status
 says what happened: 0 done, 1 failed, 2 no usable interface, 3 kill: no such session, 4 busy.
   darban-core mgmt available --conf FILE
   darban-core mgmt status --conf FILE [--timeout SECONDS]    the reply of "status 3", ending with END
