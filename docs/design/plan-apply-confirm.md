@@ -92,6 +92,14 @@ The transient timer does not outlive a reboot. `darban-settings-boot.service` (o
 is pending, before OpenVPN starts: whatever its deadline, a change that was not confirmed before the reboot is rolled back.
 When the rollback does not finish, the unit arms the same transient timer, which tries again every 30 seconds.
 
+At boot the rollback only puts the old files back (and loads the NAT file, which replaces its own table whole, so a second
+load by `darban-nat.service` is harmless). It restarts nothing and waits for no listener: the unit is ordered before
+`openvpn-server@server.service`, `darban-nat.service` and `unbound.service`, whose start jobs wait for it, so a blocking
+`systemctl restart` there would wait for a job that waits for it, until the unit's timeout killed it with the record still
+there. Those services start after it with the old files; Unbound's file is written, checked and renamed without starting
+Unbound. A service that is somehow running already is only queued to restart (`--no-block`), and so is the timer that
+tries again.
+
 ## What else is refused while a change waits
 
 A rollback puts back whole files. So while `pending/` exists, every other writer of `server.conf` and of the NAT file

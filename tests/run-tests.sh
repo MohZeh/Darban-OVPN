@@ -9917,7 +9917,7 @@ test_g16_a_change_not_confirmed_is_rolled_back_and_recorded() {
     [[ $(g16_outcomes_of "$id") == rolled_back ]]; rc_is 'and as its outcome' 0 "$?"
     ok_if 'nothing waits any more' test ! -e "$E/varlib/settings/pending"
     has 'pending says so' 'No change waits' "$(mgr settings pending)"
-    has 'the timer is stopped' "systemctl stop darban-settings-rollback-$id.timer" "$(cat "$STUB_LOG")"
+    has 'the timer is stopped' "systemctl --no-block stop darban-settings-rollback-$id.timer" "$(cat "$STUB_LOG")"
 }
 test_g16_a_confirmed_change_stays() {
     local out rc id
@@ -9928,7 +9928,7 @@ test_g16_a_confirmed_change_stays() {
     rc_is 'it is confirmed' 0 "$rc"
     has 'as ok' '"status":"ok"' "$(tr -d ' \n' <<<"$out")"
     has 'with its record' '"kind":"confirmed"' "$(tr -d ' \n' <<<"$out")"
-    has 'its timer is stopped' "systemctl stop darban-settings-rollback-$id.timer" "$(cat "$STUB_LOG")"
+    has 'its timer is stopped' "systemctl --no-block stop darban-settings-rollback-$id.timer" "$(cat "$STUB_LOG")"
     [[ $(g16_outcomes_of "$id") == confirmed ]]; rc_is 'its outcome is confirmed' 0 "$?"
     # The timer fires all the same, as one stopped too late would: the change stays.
     out=$(mgr settings rollback "$id"); rc=$?
@@ -9979,9 +9979,38 @@ test_g16_a_change_pending_at_a_reboot_is_rolled_back_at_boot() {
     id=$(g16_plan 'data_ciphers=AES-256-GCM')
     mgr settings apply "$id" >/dev/null
     : > "$STUB_LOG"
-    out=$(FAIL_RESTART=1 mgr settings rollback --boot); rc=$?
+    out=$(DARBAN_TEST_FAIL=change_put_server.conf mgr settings rollback --boot); rc=$?
     rc_is 'a boot rollback that cannot finish is partial' 3 "$rc"
-    has 'and arms the timer again' "--unit=darban-settings-rollback-$id" "$(cat "$STUB_LOG")"
+    has 'and arms the timer again' "systemd-run --no-block --quiet --collect --unit=darban-settings-rollback-$id" "$(cat "$STUB_LOG")"
+}
+test_g16_the_boot_rollback_never_waits_for_openvpn() {
+    local out rc id before unit=$REPO/systemd/darban-settings-boot.service
+    g16_network
+    before=$(cat "$E/cfg/nat.nft" "$SERVER_CONF" | sha256sum)
+    id=$(g16_plan vpn_network=10.77.0.0)
+    mgr settings apply "$id" >/dev/null; rc_is 'the change is applied' 0 "$?"
+    # The reboot: OpenVPN's start waits for the boot unit, so it is not running yet.
+    systemctl stop openvpn-server@server.service
+    : > "$STUB_LOG"
+    out=$(mgr settings rollback --boot); rc=$?
+    rc_is 'the boot unit rolls it back' 0 "$rc"
+    [[ $before == "$(cat "$E/cfg/nat.nft" "$SERVER_CONF" | sha256sum)" ]]; rc_is 'server.conf and NAT are as before' 0 "$?"
+    grep -q "^nft -f $E/cfg/nat.nft" "$STUB_LOG"; rc_is 'the old NAT rules are loaded' 0 "$?"
+    ! grep -Eq '^systemctl (restart|start|reload|try-restart|reload-or-restart) ' "$STUB_LOG"; rc_is 'nothing is restarted or started and waited for' 0 "$?"
+    lacks 'OpenVPN, which starts after it, is not restarted' 'restart openvpn-server@server.service' "$(cat "$STUB_LOG")"
+    [[ $(g16_outcomes_of "$id") == rolled_back ]]; rc_is 'its outcome is written' 0 "$?"
+    ok_if 'and its record removed' test ! -e "$E/varlib/settings/pending"
+    has 'it says OpenVPN starts with them' 'OpenVPN starts with them' "$out"
+    # OpenVPN running already, as when root runs it by hand: its restart is only queued.
+    id=$(g16_plan verb=4)
+    systemctl start openvpn-server@server.service
+    mgr settings apply "$id" >/dev/null
+    : > "$STUB_LOG"
+    mgr settings rollback --boot >/dev/null; rc_is 'with OpenVPN running it ends too' 0 "$?"
+    grep -q '^systemctl --no-block restart openvpn-server@server.service' "$STUB_LOG"; rc_is 'its restart is only queued' 0 "$?"
+    ! grep -Eq '^systemctl (restart|start) ' "$STUB_LOG"; rc_is 'and never waited for' 0 "$?"
+    # The unit comes before what reads the files.
+    grep -q '^Before=openvpn-server@server.service darban-nat.service unbound.service$' "$unit"; rc_is 'the unit is ordered before OpenVPN, NAT and Unbound' 0 "$?"
 }
 test_g16_a_confirm_racing_the_rollback_ends_once() {
     local out rc id

@@ -79,14 +79,18 @@ change_forget() {
     change_disarm "$1"
 }
 change_arm() {
-    # change_arm <plan> <seconds>: the transient timer that runs the rollback then, and again every CHANGE_RETRY
-    # seconds after each run, until one finishes and stops it.
-    systemctl stop "darban-settings-rollback-$1.timer" >/dev/null 2>&1 || true
-    systemd-run --quiet --collect --unit="darban-settings-rollback-$1" --description='Darban rollback of a change of settings' \
+    # change_arm <plan> <seconds> [boot]: the transient timer that runs the rollback then, and again every CHANGE_RETRY
+    # seconds after each run, until one finishes and stops it. At boot it is only queued (--no-block): a unit that
+    # OpenVPN's start waits for must not wait for systemd's jobs itself.
+    local block=()
+    if [[ ${3:-} == boot ]]; then block=(--no-block); fi
+    change_disarm "$1"
+    systemd-run "${block[@]}" --quiet --collect --unit="darban-settings-rollback-$1" --description='Darban rollback of a change of settings' \
         --on-active="$2" --on-unit-inactive="$CHANGE_RETRY" --timer-property=AccuracySec=1s -- \
         "$SBIN_DIR/darban" settings rollback "$1" >/dev/null 2>&1
 }
-change_disarm() { systemctl stop "darban-settings-rollback-$1.timer" >/dev/null 2>&1 || true; }
+# Only queued: stopping the timer waits for nothing, at boot or while the rollback it started is still running.
+change_disarm() { systemctl --no-block stop "darban-settings-rollback-$1.timer" >/dev/null 2>&1 || true; }
 change_sessions() {
     # The clients connected now, whom the restart disconnects; "-" when OpenVPN cannot say.
     local out
@@ -291,26 +295,51 @@ change_put_file() {
         return 1
     fi
 }
+change_unbound_file() {
+    # change_unbound_file: Unbound's file of this tool, from the settings and the gateway of server.conf, checked and
+    # put in place by a rename, without starting Unbound: at boot, unbound.service starts after this and reads it.
+    local gateway new
+    gateway=$(dns_gateway) || { DNS_WHY='server.conf has no single /24 VPN network'; return 1; }
+    new=$(mktemp "$UNBOUND_DIR/.darban.XXXXXXXX") || { DNS_WHY="could not write in $UNBOUND_DIR"; return 1; }
+    darban_tmp_register "$new"
+    if ! unbound_conf_text "$gateway" >"$new" || ! chmod 644 "$new"; then DNS_WHY='could not write its file'; return 1; fi
+    if ! unbound-checkconf "$new" >/dev/null 2>&1; then DNS_WHY='unbound-checkconf refused the file'; return 1; fi
+    mv -f -- "$new" "$UNBOUND_CONF" || { DNS_WHY='could not put its file in place'; return 1; }
+}
 change_put() {
-    # change_put <folder of files>: those files in place, the NAT rules loaded, OpenVPN restarted on its listeners,
-    # and Unbound on the gateway of the VPN network when it moved. CHANGE_STEP says what failed.
-    local dir=$1 file name target moved=$2
+    # change_put <folder of files> <yes when the VPN network moved> [boot]: those files in place, the NAT rules
+    # loaded, OpenVPN restarted on its listeners, and Unbound on the gateway of the VPN network when it moved.
+    # CHANGE_STEP says what failed. At boot (darban-settings-boot.service, ordered before OpenVPN, darban-nat and
+    # Unbound) nothing is restarted or waited for: OpenVPN's start waits for this unit, so a restart here would wait
+    # for that start, which waits for it (a deadlock until the unit's timeout). The services start after it, with the
+    # files as they are now; one that is somehow running already is only queued to restart (--no-block).
+    local dir=$1 file name target moved=$2 boot=${3:-}
     for file in "$dir"/*; do
         [[ -f $file ]] || continue
         name=${file##*/}
         target=$(change_path "$name") || { CHANGE_STEP="an unknown file $name"; return 1; }
         if darban_failpoint "change_put_$name" || ! change_put_file "$file" "$target"; then CHANGE_STEP="writing $target"; return 1; fi
     done
+    # The NAT file replaces its own table whole (darban_nat_rules), so loading it again is harmless.
     if [[ -f $dir/nat ]] && { darban_failpoint change_nft || ! nft -f "$CONFIG_DIR/nat.nft" >/dev/null 2>&1; }; then CHANGE_STEP='loading the NAT rules'; return 1; fi
+    if [[ $boot == boot ]]; then
+        if systemctl is-active --quiet "$DARBAN_UNIT" && ! systemctl --no-block restart "$DARBAN_UNIT"; then CHANGE_STEP='queueing a restart of OpenVPN'; return 1; fi
+        if [[ $moved == yes && $DNS_SERVER == yes ]]; then
+            change_unbound_file || { CHANGE_STEP="DNS on this server moving back: $DNS_WHY"; return 1; }
+            if systemctl is-active --quiet unbound.service; then systemctl --no-block restart unbound.service >/dev/null 2>&1 || true; fi
+        fi
+        return 0
+    fi
     if ! systemctl restart "$DARBAN_UNIT" || ! wait_for_listeners; then CHANGE_STEP="OpenVPN coming back on $(listeners_label)"; return 1; fi
     if [[ $moved == yes && $DNS_SERVER == yes ]] && ! unbound_apply; then CHANGE_STEP="DNS on this server moving: $DNS_WHY"; return 1; fi
 }
 change_moved() { if awk -F '\t' '$2 == "vpn_network" {f = 1} END {exit !f}' "$1" 2>/dev/null; then printf 'yes'; else printf 'no'; fi; }
 change_rollback_locked() {
-    # change_rollback_locked [plan]: under the CA lock, the pending change, or only that plan's, is rolled back: its old
-    # files put back and checked as an apply is. Only when every step worked is the outcome written and the record
-    # removed. ACT_PARTIAL: a step failed, the record stays and the timer tries again; nothing says the settings are back.
-    local want=${1:-} plan known pending=$CHANGE_DIR/pending CHANGE_STEP=''
+    # change_rollback_locked [plan] [boot]: under the CA lock, the pending change, or only that plan's, is rolled back:
+    # its old files put back and checked as an apply is, or at boot only put back, for the services to start with them
+    # (change_put). Only when every step worked is the outcome written and the record removed. ACT_PARTIAL: a step
+    # failed, the record stays and the timer tries again; nothing says the settings are back.
+    local want=${1:-} boot=${2:-} plan known pending=$CHANGE_DIR/pending CHANGE_STEP=''
     change_waiting || return 0
     plan=$(change_field "$pending/record" plan)
     valid_change_id "$plan" || { fail "The record of the waiting change, $pending/record, cannot be read."; return 1; }
@@ -324,7 +353,7 @@ change_rollback_locked() {
         return 0
     fi
     critical_begin
-    if ! change_put "$pending/old" "$(change_moved "$pending/changes")"; then
+    if ! change_put "$pending/old" "$(change_moved "$pending/changes")" "$boot"; then
         critical_end
         urgent "The previous settings are NOT all back: $CHANGE_STEP failed. The change still waits, and the rollback is tried again in $CHANGE_RETRY seconds. See: sudo darban status"
         audit "settings change $plan: rollback did not finish ($CHANGE_STEP)"
@@ -335,7 +364,11 @@ change_rollback_locked() {
     change_outcome_write "$plan" rolled_back || { urgent "The previous settings are back, but $CHANGE_DIR/outcomes could not be written."; record partial settings "$plan" 'the outcome could not be written' || true; return "$ACT_PARTIAL"; }
     change_forget "$plan"
     audit "settings change $plan was not confirmed and was rolled back"
-    ok "Rolled back: the settings are as they were before the change $plan. OpenVPN is listening on $(listeners_label)."
+    if [[ $boot == boot ]]; then
+        ok "Rolled back: the settings are as they were before the change $plan; OpenVPN starts with them."
+    else
+        ok "Rolled back: the settings are as they were before the change $plan. OpenVPN is listening on $(listeners_label)."
+    fi
     record rolled_back "$plan"
 }
 
@@ -496,11 +529,11 @@ act_settings_rollback() {
     if ! change_waiting; then info 'No change waits; there is nothing to roll back.'; if [[ -n $want ]]; then change_disarm "$want"; fi; return 0; fi
     plan=$(change_field "$CHANGE_DIR/pending/record" plan)
     if ! ca_lock; then
-        if [[ -n $boot ]] && valid_change_id "$plan"; then change_arm "$plan" "$CHANGE_RETRY" || true; fi
+        if [[ -n $boot ]] && valid_change_id "$plan"; then change_arm "$plan" "$CHANGE_RETRY" boot || true; fi
         return 1
     fi
-    change_rollback_locked "$want" || rc=$?
-    if (( rc != 0 )) && [[ -n $boot ]] && valid_change_id "$plan"; then change_arm "$plan" "$CHANGE_RETRY" || true; fi
+    change_rollback_locked "$want" "$boot" || rc=$?
+    if (( rc != 0 )) && [[ -n $boot ]] && valid_change_id "$plan"; then change_arm "$plan" "$CHANGE_RETRY" boot || true; fi
     return "$rc"
 }
 
