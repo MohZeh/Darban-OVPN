@@ -327,7 +327,7 @@ cli_do_profile_link() {
     PROFILE_PASSWORD=''
     act_profile_write "$CLI_PROFILE_ID" 'profile rebuilt for a link on the command line' "$CLI_PROTOCOL" || return
     act_link_make "$CLI_PROFILE_ID" "$seconds" "$CLI_PROTOCOL" || return
-    record share "$LINK_KEY" "$LINK_EXPIRES" "$LINK_URL"
+    record share "$LINK_ID" "$LINK_EXPIRES" "$LINK_URL"
 }
 cli_do_profile_end_link() {
     # The open link LINK ends now, as menu 6 cancels it. ACT_NOT_FOUND: it had ended already, or never was.

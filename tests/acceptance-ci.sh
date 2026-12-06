@@ -279,7 +279,7 @@ disconnect
 
 # G8c and B4-05: a revoke through the machine interface is the whole revocation, the CA marks the certificate R.
 api_user=$(darban user create apirev --json | python3 -c 'import json, sys; print(next(r["fields"]["id"] for r in json.load(sys.stdin)["records"] if r["kind"] == "user"))')
-api_cn=$(darban profile add "$api_user" --json | python3 -c 'import json, sys; print(next(r["fields"]["name"] for r in json.load(sys.stdin)["records"] if r["kind"] == "profile"))')
+api_cn=$(darban profile add "$api_user" --json | python3 -c 'import json, sys; print(next(r["fields"]["name"] for r in json.load(sys.stdin)["records"] if r["kind"] == "client"))')
 printf '{"verb":"profiles.revoke","params":{"user":"%s","profile":"%s"}}\n' "$api_user" "$api_cn" | "$CORE" api | tee "$LOG/api-revoke.json"
 python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); sys.exit(d["status"] != "ok")' "$LOG/api-revoke.json" \
     || { echo 'FAIL: profiles.revoke through the API was not ok.'; exit 1; }

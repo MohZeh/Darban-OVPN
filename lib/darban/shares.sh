@@ -678,7 +678,7 @@ share_by_link() {
 }
 act_link_make() {
     # act_link_make <name> <seconds> [udp|tcp|auto]: the temporary link of a profile written already, $OUT_DIR/<name>.ovpn,
-    # under the CA lock: its files, then the link service. Asks nothing. Sets LINK_URL, LINK_KEY (the name of its files,
+    # under the CA lock: its files, then the link service. Asks nothing. Sets LINK_URL, LINK_ID (the name of its files,
     # the SHA-256 of its token) and LINK_EXPIRES. ACT_INVALID: its user may not have it now (H4); 1: no link was made.
     local name=$1 seconds=$2 transport=${3:-auto} host label token key now expires url temp boot cs us share='' public
     host=$(domain)
@@ -733,7 +733,7 @@ act_link_make() {
     ca_unlock
     if (( seconds % 3600 == 0 )); then label=$(hours_label $(( seconds / 3600 ))); else label="$(( seconds / 60 )) minutes"; fi
     audit "temporary link created: $name, valid for $label"
-    LINK_URL=$url LINK_KEY=$key LINK_EXPIRES=$expires
+    LINK_URL=$url LINK_ID=$key LINK_EXPIRES=$expires
 }
 link_more_info() {
     # What used to stand before the link: true for every link, so it waits until asked for. A script gets it at
