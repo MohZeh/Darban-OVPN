@@ -410,13 +410,13 @@ act_client_table() {
     # the index, the certificates, the records of when each client was seen and the profiles kept on the server,
     # with who is connected now: its records on fd 3. When setup left the CA key for later, the first record says
     # whether darban-core found it is the CA's key, "cakey ok", or openssl must tell, "cakey unknown".
-    local online='' now key probe=$'\xc3\xa9'
+    local now key probe=$'\xc3\xa9'
     local -a options=()
     printf -v now '%(%s)T' -1
-    # Who is connected now, when the server can say: one look, not one per client.
+    # Who is connected now, when the server can say: darban-core asks in the same call, one look, not one per client.
     if engine_sessions_available; then
-        online=$'\n'$(engine_sessions 2>/dev/null | cut -f1)$'\n' || return
-        options+=(--online -)
+        engine_sessions_option
+        options+=("${ENGINE_SESSIONS_OPTION[@]}")
     fi
     # When each was last seen, from its connection events; never means not since they were turned on.
     if events_lines_on; then options+=(--events); fi
@@ -430,7 +430,7 @@ act_client_table() {
     if (( ${#probe} != 1 )); then options+=(--bytes); fi
     for key in C_BOLD C_RESET C_GREEN C_DIM C_RED C_YELLOW S_SEP S_ELL S_OK S_DOT; do options+=(--style "$key=${!key}"); done
     if (( SERVER_CHECK_LATER )); then options+=(--ca-key "$DARBAN_PKI/private/ca.key" --ca-cert "$DARBAN_PKI/ca.crt"); fi
-    core_index table "${options[@]}" <<<"$online" >&3
+    core_index table "${options[@]}" >&3
 }
 # A CA's ID, ca_id, is the SHA-256 of its certificate (darban-core ca). Every client record says which CA issued its
 # certificate; there is one today, so the CRL and revocation have one too.

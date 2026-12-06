@@ -173,3 +173,16 @@ func timeoutOr(err error) error {
 	}
 	return fmt.Errorf("the management interface ended its reply early: %w", err)
 }
+
+// Names are the clients a reply to "status 3" lists as connected: one CLIENT_LIST row each, with a name. A half-open
+// connection, whose name is UNDEF, is not one.
+func Names(reply []string) map[string]bool {
+	names := map[string]bool{}
+	for _, line := range reply {
+		fields := strings.Split(line, "\t")
+		if len(fields) > 1 && fields[0] == "CLIENT_LIST" && fields[1] != "" && fields[1] != "UNDEF" {
+			names[fields[1]] = true
+		}
+	}
+	return names
+}

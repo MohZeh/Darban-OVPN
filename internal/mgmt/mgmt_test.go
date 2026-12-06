@@ -263,3 +263,10 @@ func TestOnlyLocalAddresses(t *testing.T) {
 		t.Errorf("a unix socket line is not available: exit %d", got)
 	}
 }
+
+func TestNamesSkipsHalfOpenConnections(t *testing.T) {
+	got := Names([]string{"TITLE\tOpenVPN", "HEADER\tCLIENT_LIST\tCommon Name", "CLIENT_LIST\talice\ta", "CLIENT_LIST\tUNDEF\tb", "CLIENT_LIST\t\tc", "END"})
+	if len(got) != 1 || !got["alice"] {
+		t.Fatalf("got %v", got)
+	}
+}
