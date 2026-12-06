@@ -76,7 +76,7 @@ names_commit() {
     # names_commit <lists> <block> <allow>: the zone and Unbound from these settings, then the settings saved. When
     # Unbound does not take them, everything stays as it was. A value passed as this process holds it is taken as the
     # file holds it under the lock, as in blocked_commit: the daily update passes all three as it read them.
-    local new_lists=$1 new_block=$2 new_allow=$3 own_lists=1 own_block=1 own_allow=1 old_lists old_block old_allow zone_old had_zone=0
+    local new_lists=$1 new_block=$2 new_allow=$3 own_lists=1 own_block=1 own_allow=1 back old_lists old_block old_allow zone_old had_zone=0
     if [[ $new_lists == "$NAME_LISTS" ]]; then own_lists=0; fi
     if [[ $new_block == "$NAMES_BLOCK" ]]; then own_block=0; fi
     if [[ $new_allow == "$NAMES_ALLOW" ]]; then own_allow=0; fi
@@ -91,7 +91,16 @@ names_commit() {
         if [[ -f $UNBOUND_RPZ ]]; then cp -a -- "$UNBOUND_RPZ" "$zone_old" && had_zone=1; fi
         if ! names_zone_write || ! unbound_apply; then
             NAME_LISTS=$old_lists NAMES_BLOCK=$old_block NAMES_ALLOW=$old_allow
-            if (( had_zone )); then cp -a -- "$zone_old" "$UNBOUND_RPZ"; else rm -f -- "$UNBOUND_RPZ"; fi
+            if darban_failpoint names_back_zone; then
+                false
+            elif (( had_zone )); then
+                cp -a -- "$zone_old" "$UNBOUND_RPZ"
+            else
+                rm -f -- "$UNBOUND_RPZ"
+            fi || {
+                fail "The blocked names were not changed: ${NAMES_WHY:-$DNS_WHY}. The previous zone could not be put back either. Check: sudo darban status"
+                return 1
+            }
             fail "The blocked names were not changed: ${NAMES_WHY:-$DNS_WHY}."
             return 1
         fi
@@ -100,9 +109,14 @@ names_commit() {
         NAME_LISTS=$old_lists NAMES_BLOCK=$old_block NAMES_ALLOW=$old_allow
         if [[ $DNS_SERVER == yes ]]; then
             # The zone and Unbound go back with the settings, so the file and what answers agree.
-            if (( had_zone )); then cp -a -- "$zone_old" "$UNBOUND_RPZ" || true; else rm -f -- "$UNBOUND_RPZ"; fi
-            unbound_apply || warn "Unbound could not be started again with the previous blocked names: $DNS_WHY."
-            fail 'The setting could not be saved, so the previous blocked names were put back.'
+            back=''
+            if darban_failpoint names_back_zone; then false; elif (( had_zone )); then cp -a -- "$zone_old" "$UNBOUND_RPZ"; else rm -f -- "$UNBOUND_RPZ"; fi || back='the previous zone'
+            if darban_failpoint names_back_unbound || ! unbound_apply; then back+="${back:+ and }Unbound with it${DNS_WHY:+ ($DNS_WHY)}"; fi
+            if [[ -n $back ]]; then
+                fail "The setting could not be saved, and these did not come back: $back. Check: sudo darban status"
+            else
+                fail 'The setting could not be saved, so the previous blocked names were put back.'
+            fi
         else
             fail 'The setting could not be saved.'
         fi

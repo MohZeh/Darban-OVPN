@@ -155,13 +155,26 @@ dns_live_take() {
 }
 dns_live_back() {
     # dns_live_back <name prefix>: what dns_live_take kept, put back, Unbound started again with it, and the redirect
-    # written again from the settings in memory, which the caller has put back first. Each step is tried.
-    local item
+    # written again from the settings in memory, which the caller has put back first. Each step is tried and keeps its
+    # own failure: returns 0 only when every step came back; otherwise DNS_BACK_WHY names the parts that did not.
+    local item name bad=''
     for item in "$UNBOUND_CONF:conf" "$UNBOUND_RPZ:rpz"; do
-        if [[ -f $1.${item##*:} ]]; then cp -a -- "$1.${item##*:}" "${item%:*}" || true; else rm -f -- "${item%:*}"; fi
+        name=${item##*:}
+        if darban_failpoint "dns_back_$name"; then bad+=" $name"; continue; fi
+        if [[ -f $1.$name ]]; then cp -a -- "$1.$name" "${item%:*}" || bad+=" $name"; else rm -f -- "${item%:*}" || bad+=" $name"; fi
     done
-    systemctl restart unbound.service >/dev/null 2>&1 || true
-    dns_redirect_apply || warn 'The rules that send DNS here could not be put back; see: sudo darban status'
+    if darban_failpoint dns_back_restart || ! systemctl restart unbound.service >/dev/null 2>&1; then bad+=' restart'; fi
+    if darban_failpoint dns_back_redirect || ! dns_redirect_apply; then bad+=' redirect'; fi
+    DNS_BACK_WHY=${bad# }
+    [[ -z $bad ]]
+}
+dns_back_report() {
+    # dns_back_report <name prefix> <what failed> <the line for a full rollback>: the one line a failed change ends with, true to what dns_live_back did.
+    if dns_live_back "$1"; then
+        fail "$3"
+    else
+        fail "$2, and these parts did not come back: ${DNS_BACK_WHY// /, }. Check: sudo darban status"
+    fi
 }
 dns_settings_commit() {
     # dns_settings_commit <DNS_FORCE as it was>: Unbound and the redirect from the settings in memory, then the
@@ -176,14 +189,14 @@ dns_settings_commit() {
     unbound_apply || { fail "DNS on this server was not changed: $DNS_WHY."; return 1; }
     if ! dns_redirect_apply; then
         DNS_FORCE=$old_force
-        dns_live_back "$snap"
-        fail 'The rules that send DNS here did not load, so Unbound and the rules were put back as they were.'
+        dns_back_report "$snap" 'The rules that send DNS here did not load' \
+            'The rules that send DNS here did not load, so Unbound and the rules were put back as they were.'
         return 1
     fi
     if ! save_config; then
         DNS_FORCE=$old_force
-        dns_live_back "$snap"
-        fail 'The setting could not be saved, so Unbound and the rules were put back as they were.'
+        dns_back_report "$snap" 'The setting could not be saved' \
+            'The setting could not be saved, so Unbound and the rules were put back as they were.'
         return 1
     fi
 }
