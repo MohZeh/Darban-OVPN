@@ -3315,6 +3315,232 @@ test_restore_previous_runs_its_darban_core_first() {
     ok_if 'no copy is left beside it' test -z "$(find "$E/lib" -maxdepth 1 -name '.darban-core.*')"
 }
 
+# A stored version of the tool, as setup/install.sh keeps it. <format>: a number puts that DARBAN_DATA_FORMAT in its
+# lib/common.sh, as a version that knows data formats; "none" gives a lib/common.sh without it, as every v1.0.x; empty
+# gives none at all. <sequence>: the number its install gave it; empty, as a copy stored before there was one.
+stored_copy() {
+    # stored_copy <folder name> <version> [format] [sequence]
+    local dir=$E/backups-tool/$1
+    mkdir -p "$dir/sbin" "$dir/lib" "$dir/units"
+    printf '#!/usr/bin/env bash\nDARBAN_VERSION=%s\n' "$2" > "$dir/sbin/darban"
+    echo 'old lib' > "$dir/lib/old-marker"
+    case ${3:-} in
+        '') ;;
+        none) printf '# the library of a version that knows no data format\nDARBAN_LIB=/usr/local/lib/darban\n' > "$dir/lib/common.sh" ;;
+        *) printf 'DARBAN_DATA_FORMAT=%s\n' "$3" > "$dir/lib/common.sh" ;;
+    esac
+    if [[ -n ${4:-} ]]; then echo "$4" > "$dir/sequence"; fi
+}
+# The manager without its last line, then what a test appends: its own process, as the menu is, for one action.
+action_harness() {
+    # action_harness <lines to run after setup>...
+    sed '$d' "$E/manager.sh"
+    printf '%s\n' 'ui_init' 'setup' "$@"
+}
+
+test_restore_previous_refuses_a_version_that_reads_older_data() {
+    # B4-01: Restore previous version brings back the old writer, which wipes the names of clients and knows no users.
+    # The data format of the server decides, not the version number.
+    local out kind
+    mkdir -p "$E/sbin" "$E/units" "$E/varlib"
+    echo 2 > "$E/varlib/data-format"
+    for kind in none 1 absent; do
+        case $kind in
+            none) stored_copy 20260101T000000 1.0.1 none ;;
+            1) stored_copy 20260101T000000 1.0.1 1 ;;
+            absent) stored_copy 20260101T000000 1.0.1 ;;
+        esac
+        out=$(menu '9\n4\n0\n0\n')
+        has "$kind: it says that going back is not possible" 'Going back to v1.0.1 is not possible.' "$out"
+        has "$kind: it says what would be lost" 'would lose the names of clients, and the users and their profiles' "$out"
+        has "$kind: it says what to do instead" 'restore a backup of this server made while it was installed' "$out"
+        has "$kind: and that nothing changed" 'Nothing was changed.' "$out"
+        lacks "$kind: it does not ask to confirm" 'Go back to v1.0.1?' "$out"
+        ok_if "$kind: nothing is restored" test ! -e "$E/sbin/darban" -a ! -e "$E/lib/old-marker" -a -d "$E/backups-tool/20260101T000000"
+        rm -rf "$E/backups-tool"
+    done
+    # The action checks again under the lock, whatever the screen did: status 44, ACT_UNAVAILABLE, and nothing changed.
+    stored_copy 20260101T000000 1.0.1 none
+    action_harness 'rc=0; act_restore_previous "$E/backups-tool/20260101T000000" 1.0.1 0 || rc=$?' 'echo "status $rc"' > "$E/harness.sh"
+    out=$(bash "$E/harness.sh" 2>&1 </dev/null)
+    has 'the action refuses by itself with its own status' 'status 44' "$out"
+    ok_if 'and restores nothing' test ! -e "$E/sbin/darban" -a ! -e "$E/lib/old-marker" -a -d "$E/backups-tool/20260101T000000"
+    # A server whose data a version of format 1 still reads: no marker, as every v1.0.x server.
+    rm -f "$E/varlib/data-format"
+    out=$(menu '9\n4\n2\n')
+    has 'with no marker, the same copy is restored' 'Restored v1.0.1' "$out"
+}
+
+test_restore_previous_is_allowed_when_the_formats_match() {
+    local out
+    mkdir -p "$E/sbin" "$E/units" "$E/varlib"
+    echo 2 > "$E/varlib/data-format"
+    stored_copy 20260101T000000 1.1.0 2
+    out=$(menu '9\n4\n1\n0\n0\n')
+    has 'a copy that reads the format of the server is offered' 'Go back to v1.1.0?' "$out"
+    lacks 'and not refused' 'is not possible' "$out"
+    stored_copy 20260101T000000 1.2.0 3
+    out=$(menu '9\n4\n2\n')
+    has 'one that reads a newer format is restored' 'Restored v1.2.0' "$out"
+    ok_if 'with its files' test -s "$E/sbin/darban"
+    ok_if 'and its copy is used up' test ! -e "$E/backups-tool/20260101T000000"
+}
+
+test_data_format_helpers() {
+    local out
+    mkdir -p "$E/varlib"
+    out=$(bash -c 'source "$E/lib/common.sh"; darban_data_format')
+    [[ $out == 1 ]]; rc_is 'a server with no marker is of format 1' 0 "$?"
+    out=$(bash -c 'source "$E/lib/common.sh"; darban_data_format_mark && darban_data_format')
+    [[ $out == "$(awk -F= '$1=="DARBAN_DATA_FORMAT" {print $2; exit}' "$REPO/lib/common.sh")" ]]; rc_is 'an install writes the format of this version' 0 "$?"
+    [[ $(stat -c %a "$E/varlib/data-format") == 600 ]]; rc_is 'in a file only root reads' 0 "$?"
+    echo 9 > "$E/varlib/data-format"
+    out=$(bash -c 'source "$E/lib/common.sh"; darban_data_format_mark; darban_data_format')
+    [[ $out == 9 ]]; rc_is 'a higher format is never lowered' 0 "$?"
+    echo 'junk' > "$E/varlib/data-format"
+    out=$(bash -c 'source "$E/lib/common.sh"; darban_data_format')
+    [[ $out == "$(awk -F= '$1=="DARBAN_DATA_FORMAT" {print $2; exit}' "$REPO/lib/common.sh")" ]]; rc_is 'a marker that is no number is taken as this version' 0 "$?"
+    printf 'DARBAN_DATA_FORMAT=4\n' > "$E/stored-common.sh"
+    [[ $(bash -c 'source "$E/lib/common.sh"; darban_stored_data_format "$E/stored-common.sh"') == 4 ]]; rc_is 'a stored library names its format' 0 "$?"
+    printf 'DARBAN_DATA_FORMAT=abc\n' > "$E/stored-common.sh"
+    [[ $(bash -c 'source "$E/lib/common.sh"; darban_stored_data_format "$E/stored-common.sh"') == 1 ]]; rc_is 'a format that is no number is format 1' 0 "$?"
+    [[ $(bash -c 'source "$E/lib/common.sh"; darban_stored_data_format "$E/no-such-file"') == 1 ]]; rc_is 'a library that is not there is format 1' 0 "$?"
+}
+
+test_restore_previous_goes_by_the_stored_order_not_the_clock() {
+    # N30-09: the choice of "previous" was the last name, and the names come from the clock, which may have moved back.
+    local out
+    mkdir -p "$E/sbin" "$E/units"
+    # The newest install has the older name: the clock was set back before it.
+    stored_copy 20260301T000000 0.7.0 '' 1
+    stored_copy 20260101T000000 0.8.0 '' 2
+    out=$(menu '9\n4\n1\n0\n0\n')
+    has 'the copy with the highest number is the previous version' 'Previous  v0.8.0' "$out"
+    # Copies stored before the number was written come first, by name, and every numbered one after them.
+    rm -rf "$E/backups-tool"
+    stored_copy 20260301T000000 0.6.0
+    stored_copy 20260401T000000 0.7.0
+    stored_copy 20260101T000000 0.8.0 '' 1
+    out=$(menu '9\n4\n1\n0\n0\n')
+    has 'a numbered copy follows the ones without a number' 'Previous  v0.8.0' "$out"
+    rm -rf "$E/backups-tool/20260101T000000"
+    out=$(menu '9\n4\n1\n0\n0\n')
+    has 'copies without a number go by name' 'Previous  v0.7.0' "$out"
+}
+
+links_service_stub() {
+    # A link service that runs: is-active says so while $E/links-up is there. FAKE_LINKS_RESTART: refuse = the restart
+    # fails; die = it says it started and the service is gone at once.
+    mv "$E/bin/systemctl" "$E/bin/systemctl.real"
+    cat > "$E/bin/systemctl" <<STUB
+#!/usr/bin/env bash
+case " \$* " in
+    *" is-active "*darban-links.service*) echo "systemctl \$*" >> "\$STUB_LOG"; [[ -e "$E/links-up" ]]; exit ;;
+    *" restart darban-links.service "*)
+        echo "systemctl \$*" >> "\$STUB_LOG"
+        case \${FAKE_LINKS_RESTART:-} in
+            refuse) rm -f "$E/links-up"; exit 1 ;;
+            die) rm -f "$E/links-up"; exit 0 ;;
+        esac
+        exit 0 ;;
+esac
+exec bash "$E/bin/systemctl.real" "\$@"
+STUB
+    chmod +x "$E/bin/systemctl"
+    : > "$E/links-up"
+}
+
+test_restore_previous_checks_that_the_link_service_came_back() {
+    # N30-09: a restart that failed was ignored, the stored copy deleted and success recorded.
+    local out kind records
+    export DARBAN_LINKS_SETTLE=0
+    mkdir -p "$E/sbin" "$E/units"
+    links_service_stub
+    for kind in refuse die; do
+        stored_copy 20260101T000000 0.9.0
+        out=$(FAKE_LINKS_RESTART=$kind menu '9\n4\n2\n')
+        has "$kind: it says the link service did not start again" 'the link service did not start again' "$out"
+        has "$kind: and that the version is back" 'v0.9.0 is back' "$out"
+        lacks "$kind: it does not say it restored" 'Restored v0.9.0' "$out"
+        ok_if "$kind: the files are back" test -s "$E/sbin/darban" -a -s "$E/lib/old-marker"
+        ok_if "$kind: and the stored copy is kept" test -d "$E/backups-tool/20260101T000000"
+        grep -q 'link service did not start again' "$STUB_LOG"; rc_is "$kind: the audit says so" 0 "$?"
+        rm -rf "$E/sbin/darban" "$E/lib/old-marker" "$E/backups-tool"
+        : > "$E/links-up"
+    done
+    # The action's own result: status 43 and a record of kind partial, with what failed.
+    stored_copy 20260101T000000 0.9.0
+    action_harness 'rc=0; act_restore_previous "$E/backups-tool/20260101T000000" 0.9.0 0 3>"$E/records" || rc=$?' 'echo "status $rc"' > "$E/harness.sh"
+    out=$(FAKE_LINKS_RESTART=refuse bash "$E/harness.sh" 2>&1 </dev/null)
+    has 'the action is partial, ACT_PARTIAL' 'status 43' "$out"
+    records=$(<"$E/records")
+    has 'with a record of kind partial that names the links' $'partial\tlinks\t0.9.0\t' "$records"
+    lacks 'and no record of a restored version' 'restored_version' "$records"
+    ok_if 'the stored copy is still there' test -d "$E/backups-tool/20260101T000000"
+    # With the service back, the copy is used up and the restore is recorded.
+    rm -rf "$E/sbin/darban" "$E/lib/old-marker"
+    : > "$E/links-up"
+    out=$(menu '9\n4\n2\n')
+    has 'a link service that came back: restored' 'Restored v0.9.0' "$out"
+    ok_if 'and the copy is used up' test ! -e "$E/backups-tool/20260101T000000"
+    grep -q 'systemctl restart darban-links.service' "$STUB_LOG"; rc_is 'the link service was restarted' 0 "$?"
+    unset DARBAN_LINKS_SETTLE
+}
+
+test_a_menu_open_before_an_update_does_not_take_the_lock() {
+    # N30-08: one_generation works when the process starts only. ca_lock compares the generation of the installed
+    # manager with the one this process started with.
+    local out
+    mkdir -p "$E/sbin" "$E/units"
+    printf "DARBAN_GEN='g2:0'\n" > "$E/sbin/darban"
+    action_harness "DARBAN_GEN='g1:0'" 'rc=0; ca_lock || rc=$?' 'echo "ca_lock $rc locked $CA_LOCKED"' \
+        'echo "free $( (flock -n 8 && echo yes || echo no) 8>>"$DARBAN_LOCK")"' > "$E/harness.sh"
+    out=$(bash "$E/harness.sh" 2>&1 </dev/null)
+    has 'an update since the process started: the lock is refused' 'ca_lock 1 locked 0' "$out"
+    has 'with a short message' 'Darban was updated. Quit and run it again.' "$out"
+    has 'and the lock is not kept' 'free yes' "$out"
+    printf "DARBAN_GEN='g1:0'\n" > "$E/sbin/darban"
+    out=$(bash "$E/harness.sh" 2>&1 </dev/null)
+    has 'the same generation: the lock is taken' 'ca_lock 0 locked 1' "$out"
+    action_harness 'rc=0; ca_lock || rc=$?' 'echo "ca_lock $rc locked $CA_LOCKED"' > "$E/harness.sh"
+    printf "DARBAN_GEN='g2:0'\n" > "$E/sbin/darban"
+    out=$(bash "$E/harness.sh" 2>&1 </dev/null)
+    has 'a checkout, which has no generation: the lock is taken' 'ca_lock 0 locked 1' "$out"
+    # An action that changes things stops at the lock: nothing is restored by a menu older than the files.
+    stored_copy 20260101T000000 0.9.0
+    action_harness "DARBAN_GEN='g1:0'" 'rc=0; act_restore_previous "$E/backups-tool/20260101T000000" 0.9.0 0 || rc=$?' 'echo "status $rc"' > "$E/harness.sh"
+    out=$(bash "$E/harness.sh" 2>&1 </dev/null)
+    has 'the action stops with 1' 'status 1' "$out"
+    ok_if 'and restores nothing' test ! -e "$E/lib/old-marker" -a -d "$E/backups-tool/20260101T000000"
+}
+
+test_update_warns_before_a_release_that_raises_the_data_format() {
+    local out before
+    fake_release
+    cp "$E/get.sh" "$E/lib/get.sh"
+    mkdir -p "$E/varlib"
+    set_installed_version 1.0.0
+    echo 2 > "$E/varlib/data-format"
+    echo 3 > "$RELEASE/DATA-FORMAT"
+    out=$(menu '9\n2\n1\n0\n0\n')
+    has 'a release with a newer data format says so' 'This update changes how the server keeps its data.' "$out"
+    has 'and that going back will not be possible' 'going back to v1.0.0 will not be possible' "$out"
+    has 'and why' 'that version cannot read the new data' "$out"
+    before=${out%%going back to v1.0.0 will not be possible*}
+    [[ $before != *'Install v9.9.9 now?'* ]]; rc_is 'it comes before the question' 0 "$?"
+    has 'the question is still asked' 'Install v9.9.9 now?' "$out"
+    echo 2 > "$RELEASE/DATA-FORMAT"
+    out=$(menu '9\n2\n1\n0\n0\n')
+    lacks 'a release of the same format says nothing' 'will not be possible' "$out"
+    echo 'not a number' > "$RELEASE/DATA-FORMAT"
+    out=$(menu '9\n2\n1\n0\n0\n')
+    lacks 'a file that is no number says nothing' 'will not be possible' "$out"
+    rm -f "$RELEASE/DATA-FORMAT"
+    out=$(menu '9\n2\n1\n0\n0\n')
+    lacks 'a release without the file says nothing' 'will not be possible' "$out"
+    has 'and is still offered' 'Install v9.9.9 now?' "$out"
+}
+
 tool_version() { printf '#!/usr/bin/env bash\necho %s\n' "$1" > "$E/fake-tool"; chmod +x "$E/fake-tool"; }
 
 test_get_sh_knows_install_from_update() {

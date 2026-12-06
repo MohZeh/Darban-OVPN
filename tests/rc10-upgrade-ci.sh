@@ -111,6 +111,16 @@ echo 'PASS: a file rc.10 kept gets its whole time after the update, and its firs
 
 # T34, L11 and C.12.12: Restore previous version goes back to the real rc.10. This code removes the units of
 # connection events first; the script and its lines stay; rc.10's link service ends a link by asking OpenVPN.
+# B4-01: rc.10 reads data format 1 only, and the update marked the server with the format of this code, so going back
+# is refused before anything changes; the stored copy stays.
+[[ $(cat /var/lib/darban/data-format) == "$(awk -F= '$1 == "DARBAN_DATA_FORMAT" {print $2; exit}' lib/common.sh)" ]]
+printf '9\n4\n0\n0\n' | darban | tee "$LOG/restore-refused.log"
+grep -F 'Going back to v1.0.0-rc.10 is not possible.' "$LOG/restore-refused.log" >/dev/null
+grep -F 'would lose the names of clients, and the users and their profiles' "$LOG/restore-refused.log" >/dev/null
+[[ $(darban version) != 1.0.0-rc.10 && -d $(find /var/backups/darban -mindepth 1 -maxdepth 1 -type d | head -n 1) ]]
+# The rest of this test is about the units and the link service of the version restored, not about its data: the marker
+# is taken away, as on a server whose data never left the format rc.10 reads.
+rm -f /var/lib/darban/data-format
 printf '9\n4\n2\n' | darban | tee "$LOG/restore.log"
 [[ $(darban version) == 1.0.0-rc.10 ]]
 grep 'does not use connection events' "$LOG/restore.log" >/dev/null

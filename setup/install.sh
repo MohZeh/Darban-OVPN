@@ -75,7 +75,15 @@ DARBAN_RESTORE_OWNER=1 darban_lock 60 || { echo 'INSTALL INCOMPLETE: another Dar
 rm -f -- "$LIB/.installed"
 if [[ -e /usr/local/sbin/darban && -e $LIB/common.sh ]]; then
     backup_dir="/var/backups/darban/$(date -u +%Y%m%dT%H%M%S)"
+    # The order of the stored copies is a number each install gives its own, one more than the highest there is, so a
+    # clock moved back never makes an old copy the latest one. Copies stored before the number was written count as 0.
+    stored_top=0
+    while IFS= read -r stored_dir; do
+        stored_seq=$(darban_backup_sequence "$stored_dir")
+        if (( stored_seq > stored_top )); then stored_top=$stored_seq; fi
+    done < <(darban_backups_ordered /var/backups/darban)
     install -d -o root -g root -m 700 /var/backups/darban "$backup_dir" "$backup_dir/sbin" "$backup_dir/lib" "$backup_dir/units"
+    printf '%s\n' "$((stored_top + 1))" >"$backup_dir/sequence"
     # An install that stopped half way may have left only some of these, and the repair must still go on.
     for file in /usr/local/sbin/darban /usr/local/sbin/darban-crl-maintain; do
         if [[ -e $file ]]; then cp -a -- "$file" "$backup_dir/sbin/"; fi
@@ -91,7 +99,7 @@ if [[ -e /usr/local/sbin/darban && -e $LIB/common.sh ]]; then
         if [[ -e /etc/systemd/system/$unit ]]; then cp -a -- "/etc/systemd/system/$unit" "$backup_dir/units/"; fi
     done
     # The newest three are enough.
-    find /var/backups/darban -mindepth 1 -maxdepth 1 -type d -print | sort | head -n -3 | xargs -r rm -rf --
+    darban_backups_ordered /var/backups/darban | head -n -3 | xargs -r rm -rf --
 fi
 
 # darban-core first, by one rename: the new lib/common.sh checks the CRL with it, also in the daily renewal, which may
@@ -112,6 +120,9 @@ for module in lib/darban/*.sh lib/darban/screens/*.sh; do
 done
 darban_place_file 700 bin/darban-crl-maintain /usr/local/sbin/darban-crl-maintain entry "$GEN"
 darban_place_file 700 bin/darban /usr/local/sbin/darban entry "$GEN"
+# This version is in place, so the data is of its format from now on: Restore previous version refuses a version that
+# reads less (B4-01). Never lowered, and written under the lock, before anything runs that could write in the new format.
+darban_data_format_mark || { echo 'INSTALL INCOMPLETE: could not write the data format of this server. Run the same command again.' >&2; exit 1; }
 # The lists of blocked destinations are made by darban-core now, and so are the link service and the backups of the
 # CA: the scripts that did that in an older version go.
 rm -f -- "$LIB/geolist.py" "$LIB/linkd.py" "$LIB/backup.py"

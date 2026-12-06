@@ -43,6 +43,19 @@ at its end.
 A number never changes and is never reused. `run_action` reports 40 to 44 as 1, as the menu and the commands did
 before there were actions.
 
+## Going back to the previous version
+
+`act_restore_previous` (Setup, Restore previous version) judges by the format of the data, not by the version number.
+Every install writes `/var/lib/darban/data-format` (`DARBAN_DATA_FORMAT` in `lib/common.sh`; it never goes down), and
+each version declares the highest format it reads in the same constant in its own files. A stored copy whose
+`lib/common.sh` has no such line, as every v1.0.x, reads format 1 only. When the stored copy reads less than the
+marker, the action returns `ACT_UNAVAILABLE` before anything is touched, and the screen says so before it asks. When
+the files are back but the link service that ran did not start again, it returns `ACT_PARTIAL` with a `partial links`
+record, and keeps the stored copy. The copies are ordered by the number `setup/install.sh` writes in each, never by
+their names, which come from the clock. A release says its format in the asset `DATA-FORMAT`, which the update screen
+reads before it asks. `ca_lock` refuses to take the lock when the installed manager has another generation than the
+process that asks, so a menu left open across an update changes nothing.
+
 ## Calling an action
 
 - An action whose failure ends the screen is called as any command: errexit stops the screen, with the action's own
