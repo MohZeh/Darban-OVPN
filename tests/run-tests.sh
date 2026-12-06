@@ -9720,7 +9720,7 @@ test_g15_a_job_starts_in_its_own_unit_and_its_state_outlives_its_caller() {
     [[ $(job_core_t get --id "$id" | awk -F '\t' '$1 == "actor" {print $2}') == "${SUDO_USER:-root}" ]]; rc_is 'the actor is the user that ran sudo, or root' 0 "$?"
     ok_if 'its file is private' test "$(stat -c %a "$E/varlib/jobs/$id.json")" = 600
     has 'the list has it' "$id" "$(mgr job list)"
-    has 'and the list by state' "$id" "$(mgr job list --state done)"
+    has 'and the list by state' "$id" "$(mgr job list --state "done")"
     lacks 'not under another state' "$id" "$(mgr job list --state failed)"
     out=$(bash "$E/manager.sh" job run "$id" geo.refresh 2>&1 </dev/null); rc_not0 'a job that ended is not run again' "$?"
 }
