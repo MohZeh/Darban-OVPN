@@ -169,9 +169,9 @@ dns_live_back() {
     [[ -z $bad ]]
 }
 dns_back_report() {
-    # dns_back_report <name prefix> <what failed>: the one line a failed change ends with, true to what dns_live_back did.
+    # dns_back_report <name prefix> <what failed> <the line for a full rollback>: the one line a failed change ends with, true to what dns_live_back did.
     if dns_live_back "$1"; then
-        fail "$2, so Unbound and the rules were put back as they were."
+        fail "$3"
     else
         fail "$2, and these parts did not come back: ${DNS_BACK_WHY// /, }. Check: sudo darban status"
     fi
@@ -189,12 +189,14 @@ dns_settings_commit() {
     unbound_apply || { fail "DNS on this server was not changed: $DNS_WHY."; return 1; }
     if ! dns_redirect_apply; then
         DNS_FORCE=$old_force
-        dns_back_report "$snap" 'The rules that send DNS here did not load'
+        dns_back_report "$snap" 'The rules that send DNS here did not load' \
+            'The rules that send DNS here did not load, so Unbound and the rules were put back as they were.'
         return 1
     fi
     if ! save_config; then
         DNS_FORCE=$old_force
-        dns_back_report "$snap" 'The setting could not be saved'
+        dns_back_report "$snap" 'The setting could not be saved' \
+            'The setting could not be saved, so Unbound and the rules were put back as they were.'
         return 1
     fi
 }
