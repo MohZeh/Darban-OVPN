@@ -115,7 +115,7 @@ change_dns_of() {
 }
 change_full_tunnel() { grep -Eq '^[[:space:]]*push[[:space:]]+"redirect-gateway' "$CHANGE_WORK/server.conf"; }
 change_key_port() {
-    local value=$1 mode udp tcp share old problem
+    local value=$1 mode udp tcp share='' old problem
     [[ $value =~ ^[0-9]{1,5}$ ]] || { warn 'The port is a number from 1024 to 65535 (443 for TCP).'; return "$ACT_INVALID"; }
     value=$((10#$value))
     mode=$(server_mode "$CHANGE_WORK/server.conf") || { warn 'server.conf has no listener form this tool knows.'; return "$ACT_UNAVAILABLE"; }

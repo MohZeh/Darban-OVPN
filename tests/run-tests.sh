@@ -3774,6 +3774,7 @@ test_release_assets_know_their_version() {
     if grep -qx 'lib/geolist.py' <<<"$listed"; then result 0 'the archive has no script for the lists: darban-core makes them'; else result 1 'the archive has no script for the lists: darban-core makes them'; fi
     if grep -qx 'lib/linkd.py' <<<"$listed"; then result 0 'the archive has no link service in Python: darban-core runs it'; else result 1 'the archive has no link service in Python: darban-core runs it'; fi
     grep -qx 'systemd/darban-geo.timer' <<<"$listed"; rc_is 'the archive has their daily update' 0 "$?"
+    grep -qx 'systemd/darban-settings-boot.service' <<<"$listed"; rc_is 'the archive has the rollback at boot of a change of settings' 0 "$?"
     local module
     for module in "$REPO"/lib/darban/*.sh "$REPO"/lib/darban/screens/*.sh; do
         module=${module#"$REPO"/}

@@ -319,6 +319,11 @@ act_restore_previous() {
         systemctl disable --now darban-geo.timer >/dev/null 2>&1 || true
         rm -f -- "$UNIT_DIR/darban-geo.timer" "$UNIT_DIR/darban-geo.service"
     fi
+    # And for the rollback at boot of a change of settings, which calls "darban settings".
+    if [[ ! -e $newest/units/darban-settings-boot.service ]]; then
+        systemctl disable darban-settings-boot.service >/dev/null 2>&1 || true
+        rm -f -- "$UNIT_DIR/darban-settings-boot.service"
+    fi
     # The library, with the modules of the manager, before the manager that sources them. Each file by one rename, as
     # an update puts them, never a copy over a file a running script reads: a run that starts meanwhile and meets two
     # versions waits for the manager of the one restored (#164). darban-core by one rename too, the copy that ran.
