@@ -1,0 +1,309 @@
+package auth
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"time"
+
+	"github.com/MohZeh/Darban-OVPN/internal/identity"
+	"github.com/MohZeh/Darban-OVPN/internal/ledger"
+	"github.com/MohZeh/Darban-OVPN/internal/strictjson"
+)
+
+// The limits of the sessions' store: a person's oldest session ends when they open one more than MaxPerPerson.
+const (
+	MaxPerPerson    = 20
+	maxSessions     = 20_000
+	maxSessionsFile = 8 << 20
+	formatVersion   = 1
+)
+
+// session is one session as it is kept: never its token, only the token's SHA-256. ID is public: the person's
+// list of sessions names each by it.
+type session struct {
+	ID      string  `json:"id"`
+	Hash    string  `json:"hash"`
+	Person  string  `json:"person"`
+	Channel Channel `json:"channel"`
+	Address string  `json:"address"`
+	Created int64   `json:"created"`
+	Seen    int64   `json:"seen"`
+}
+
+type sessionFile struct {
+	Version  int       `json:"version"`
+	Sessions []session `json:"sessions"`
+}
+
+var (
+	hex32 = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	hex64 = regexp.MustCompile(`^[0-9a-f]{64}$`)
+)
+
+// Validate is called by strictjson on the file it decoded.
+func (f *sessionFile) Validate() error {
+	if f.Version != formatVersion {
+		return fmt.Errorf("the sessions have version %d, which this version does not know", f.Version)
+	}
+	if f.Sessions == nil || len(f.Sessions) > maxSessions {
+		return errors.New("no list of sessions, or too long a one")
+	}
+	ids, hashes := map[string]bool{}, map[string]bool{}
+	for i, x := range f.Sessions {
+		addr, err := ParseAddress(x.Address)
+		switch {
+		case !hex32.MatchString(x.ID) || ids[x.ID]:
+			return fmt.Errorf("session %d: no ID, or one twice", i+1)
+		case !hex64.MatchString(x.Hash) || hashes[x.Hash]:
+			return fmt.Errorf("session %d: no hash, or one twice", i+1)
+		case !identity.ValidID(x.Person) || !validChannel(x.Channel):
+			return fmt.Errorf("session %d: not a person or not a channel", i+1)
+		case err != nil || addr.String() != x.Address:
+			return fmt.Errorf("session %d: not an address", i+1)
+		case x.Created < 1 || x.Seen < x.Created:
+			return fmt.Errorf("session %d: the times are not valid", i+1)
+		}
+		ids[x.ID], hashes[x.Hash] = true, true
+	}
+	return nil
+}
+
+// Sessions is the store of the panel's sessions at Path. It is the identity directory's Sessions: a change of a person
+// that must end their sessions ends them here.
+type Sessions struct {
+	Path string
+	Now  func() time.Time
+}
+
+func (s *Sessions) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
+
+// Revoke ends every session of person.
+func (s *Sessions) Revoke(person string) error {
+	return s.end(person, func(*session) bool { return true })
+}
+
+// change runs fn on the store under its lock, with the sessions that expired already gone, and saves it. A store that
+// is there but cannot be read stops it, and is left as it was (H6).
+func (s *Sessions) change(fn func(f *sessionFile, now time.Time) error) error {
+	if err := os.MkdirAll(filepath.Dir(s.Path), 0o700); err != nil {
+		return err
+	}
+	unlock, err := lock(s.Path + ".lock")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	f := &sessionFile{Version: formatVersion, Sessions: []session{}}
+	data, exists, err := ledger.ReadFile(s.Path, maxSessionsFile)
+	if err != nil {
+		return err
+	}
+	if exists {
+		if err := strictjson.Decode(data, f); err != nil {
+			return ledger.Damaged(s.Path, "%v", err)
+		}
+	}
+	now := s.now()
+	live := f.Sessions[:0]
+	for _, x := range f.Sessions {
+		if alive(x, now) {
+			live = append(live, x)
+		}
+	}
+	f.Sessions = live
+	if err := fn(f, now); err != nil {
+		return err
+	}
+	if err := f.Validate(); err != nil {
+		return fmt.Errorf("the sessions would not be valid: %w", err)
+	}
+	out, err := json.MarshalIndent(f, "", " ")
+	if err != nil {
+		return err
+	}
+	return ledger.Write(s.Path, append(out, '\n'))
+}
+
+func alive(x session, now time.Time) bool {
+	t := now.Unix()
+	return t < x.Seen+int64(IdleLife/time.Second) && t < x.Created+int64(TotalLife/time.Second)
+}
+
+func tokenHash(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
+func random(n int) (string, error) {
+	raw := make([]byte, n)
+	if _, err := rand.Read(raw); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(raw), nil
+}
+
+// open begins a session of person, and returns its token, which is not kept.
+func (s *Sessions) open(person string, ch Channel, addr netip.Addr) (Granted, error) {
+	token, err := random(32)
+	if err != nil {
+		return Granted{}, err
+	}
+	id, err := random(16)
+	if err != nil {
+		return Granted{}, err
+	}
+	var out Granted
+	err = s.change(func(f *sessionFile, now time.Time) error {
+		var mine []int
+		for i, x := range f.Sessions {
+			if x.Person == person {
+				mine = append(mine, i)
+			}
+		}
+		if len(mine) >= MaxPerPerson {
+			oldest := mine[0]
+			for _, i := range mine {
+				if f.Sessions[i].Seen < f.Sessions[oldest].Seen {
+					oldest = i
+				}
+			}
+			f.Sessions = append(f.Sessions[:oldest], f.Sessions[oldest+1:]...)
+		}
+		if len(f.Sessions) >= maxSessions {
+			return errors.New("too many sessions are open on this server")
+		}
+		t := now.Unix()
+		f.Sessions = append(f.Sessions, session{ID: id, Hash: tokenHash(token), Person: person, Channel: ch,
+			Address: addr.String(), Created: t, Seen: t})
+		out = Granted{Session: id, Token: token, Person: person, Expires: t + int64(TotalLife/time.Second)}
+		return nil
+	})
+	return out, err
+}
+
+// use finds the session of token on ch, and makes now its last use. still says whether its person may still use it;
+// when not, the session ends.
+func (s *Sessions) use(token string, ch Channel, addr netip.Addr, still func(person string) (bool, error)) (Current, error) {
+	var cur Current
+	hash := tokenHash(token)
+	err := s.change(func(f *sessionFile, now time.Time) error {
+		found := -1
+		for i := range f.Sessions {
+			if subtle.ConstantTimeCompare([]byte(f.Sessions[i].Hash), []byte(hash)) == 1 {
+				found = i
+			}
+		}
+		if found < 0 || f.Sessions[found].Channel != ch {
+			return ErrSession
+		}
+		x := &f.Sessions[found]
+		ok, err := still(x.Person)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			f.Sessions = append(f.Sessions[:found], f.Sessions[found+1:]...)
+			return nil
+		}
+		x.Seen, x.Address = now.Unix(), addr.String()
+		cur = Current{Session: x.ID, Person: x.Person, Request: panel(x.Person)}
+		return nil
+	})
+	if err == nil && cur.Person == "" {
+		err = ErrSession
+	}
+	return cur, err
+}
+
+// end ends the sessions of person that which picks.
+func (s *Sessions) end(person string, which func(*session) bool) error {
+	return s.change(func(f *sessionFile, _ time.Time) error {
+		kept := f.Sessions[:0]
+		for i := range f.Sessions {
+			if f.Sessions[i].Person != person || !which(&f.Sessions[i]) {
+				kept = append(kept, f.Sessions[i])
+			}
+		}
+		f.Sessions = kept
+		return nil
+	})
+}
+
+// SessionView is one of a person's own sessions, as account.sessions lists them.
+type SessionView struct {
+	ID      string  `json:"id"`
+	Channel Channel `json:"channel"`
+	Address string  `json:"address"`
+	Created int64   `json:"created"`
+	Seen    int64   `json:"seen"`
+	Current bool    `json:"current"`
+}
+
+// List is the verb account.sessions: the caller's own sessions, the latest used first.
+func (s *Service) List(in Use) (out []SessionView, err error) {
+	var cur Current
+	defer func() { s.note("account.sessions", in.Channel, in.Address, cur.Person, cur.Session, err) }()
+	if cur, err = s.checked(in, "account.sessions"); err != nil {
+		return nil, err
+	}
+	err = s.sessions().change(func(f *sessionFile, _ time.Time) error {
+		out = []SessionView{}
+		for _, x := range f.Sessions {
+			if x.Person == cur.Person {
+				out = append(out, SessionView{ID: x.ID, Channel: x.Channel, Address: x.Address, Created: x.Created,
+					Seen: x.Seen, Current: x.ID == cur.Session})
+			}
+		}
+		sort.Slice(out, func(i, j int) bool { return out[i].Seen > out[j].Seen })
+		return nil
+	})
+	return out, err
+}
+
+// End is the verb account.sessions_end for one session of the caller's own, named by its ID. Another person's
+// session is not_found.
+func (s *Service) End(in Use, id string) (err error) {
+	var cur Current
+	defer func() { s.note("account.sessions_end", in.Channel, in.Address, cur.Person, cur.Session, err) }()
+	if cur, err = s.checked(in, "account.sessions_end"); err != nil {
+		return err
+	}
+	return s.sessions().change(func(f *sessionFile, _ time.Time) error {
+		for i, x := range f.Sessions {
+			if x.ID == id && x.Person == cur.Person {
+				f.Sessions = append(f.Sessions[:i], f.Sessions[i+1:]...)
+				return nil
+			}
+		}
+		return identity.ErrNotFound
+	})
+}
+
+// EndOthers is the verb account.sessions_end for every session of the caller's but the one asking.
+func (s *Service) EndOthers(in Use) (err error) {
+	var cur Current
+	defer func() { s.note("account.sessions_end", in.Channel, in.Address, cur.Person, cur.Session, err) }()
+	if cur, err = s.checked(in, "account.sessions_end"); err != nil {
+		return err
+	}
+	return s.endOthers(cur)
+}
+
+func (s *Service) endOthers(cur Current) error {
+	return s.sessions().end(cur.Person, func(x *session) bool { return x.ID != cur.Session })
+}

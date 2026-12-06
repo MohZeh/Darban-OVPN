@@ -233,6 +233,19 @@ func TestRulesOfTheTable(t *testing.T) {
 			t.Errorf("root's commands over SSH are the persons' and the users', not %s", row.name)
 		}
 	}
+	// The password again, with the current code when TOTP is on, for exactly these (#126); every other verb needs
+	// only the session.
+	rechecked := []string{}
+	for _, row := range table {
+		if row.recheck {
+			rechecked = append(rechecked, row.name)
+		}
+	}
+	sort.Strings(rechecked)
+	if got, want := strings.Join(rechecked, " "), "account.password account.totp_disable account.totp_enroll "+
+		"backup.set_key persons.add persons.remove"; got != want {
+		t.Errorf("the verbs that need the password again are %q, want %q", got, want)
+	}
 	if _, _, err := policy(Owner, "persons.set_role", Panel); err != nil {
 		t.Errorf("an owner sets a role in the panel: %v", err)
 	}

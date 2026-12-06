@@ -28,7 +28,7 @@ of them may do. The panel and the bot never decide it themselves; the core does,
 | `version` | Grows by one at each change of the person. |
 | `created` | Seconds since the epoch. |
 | `password` | Optional. PBKDF2-HMAC-SHA256 from the Go standard library, 600,000 rounds, its own 16-byte salt. |
-| `totp` | Optional slot for the second factor: the base32 secret, whether it is active, the last step used (G19b). |
+| `totp` | Optional second factor: the base32 secret, whether it is active, the last step used, and a new secret waiting for its first code (docs/design/panel-sign-in.md). |
 | `telegram` | Optional numeric Telegram ID, never a username. One person at most has a given ID. |
 | `setup` | Optional one-time first sign-in code: its SHA-256 and when it expires. The code itself is never kept. |
 
@@ -65,7 +65,9 @@ Rules of the persons' verbs:
 - Nobody changes their own role.
 - The last owner who is not disabled cannot be removed, disabled or demoted.
 - Disabling or removing a person, changing their role, and resetting their password or TOTP end their sessions,
-  through the hook G19b fills in.
+  through the hook `internal/auth` fills in (docs/design/panel-sign-in.md).
+- On the panel, adding or removing a person needs the password again, with the current code when TOTP is on: the
+  table marks those verbs `recheck`.
 
 No security rule relies on an ID being hard to guess: the check above decides, whatever the ID.
 
@@ -75,7 +77,7 @@ No security rule relies on an ID being hard to guess: the check above decides, w
 | --- | --- |
 | `sudo darban persons list` | The persons, with their IDs, roles and states. |
 | `sudo darban persons add-owner` | An owner with a password root types twice. The core refuses a short or common one. |
-| `sudo darban persons add-owner --setup-link` | An owner without a password, and a one-time code for the first sign-in, good for 30 minutes. The web panel takes it at `/setup#CODE`; G19b consumes it once. |
+| `sudo darban persons add-owner --setup-link` | An owner without a password, and a one-time code for the first sign-in, good for 30 minutes. The web panel takes it at `/setup#CODE`; `auth.setup` takes it once. |
 | `sudo darban persons reset-password ID` | A new password, typed by root. |
 | `sudo darban persons reset-2fa ID` | The person's TOTP is removed. |
 

@@ -80,14 +80,17 @@ type Person struct {
 	Setup    *Setup `json:"setup,omitempty"`
 }
 
-// TOTP is the slot of a person's second factor. G19b enrols it; Active is set after the first correct code.
+// TOTP is the slot of a person's second factor (internal/auth). Active is set after the first correct code; LastStep
+// is the last step a code was taken for, so each code is taken once. Pending is a new secret, for a new phone, that
+// replaces Secret once a code of it is confirmed: until then Secret still signs in.
 type TOTP struct {
 	Secret   string `json:"secret"`
 	Active   bool   `json:"active"`
 	LastStep int64  `json:"last_step,omitempty"`
+	Pending  string `json:"pending,omitempty"`
 }
 
-// Setup is a one-time first sign-in code: only its SHA-256 is kept. G19b takes it once and removes it.
+// Setup is a one-time first sign-in code: only its SHA-256 is kept. internal/auth takes it once and removes it.
 type Setup struct {
 	Hash    string `json:"hash"`
 	Expires int64  `json:"expires"`
@@ -150,7 +153,8 @@ func (p *Person) valid() error {
 		return errors.New("no version or no time of creation")
 	case p.Telegram < 0:
 		return errors.New("the Telegram ID is negative")
-	case p.TOTP != nil && !base32Key.MatchString(p.TOTP.Secret):
+	case p.TOTP != nil && (!base32Key.MatchString(p.TOTP.Secret) || p.TOTP.LastStep < 0 ||
+		p.TOTP.Pending != "" && (!p.TOTP.Active || !base32Key.MatchString(p.TOTP.Pending))):
 		return errors.New("the TOTP secret is not base32")
 	case p.Setup != nil && (!hexSHA256.MatchString(p.Setup.Hash) || p.Setup.Expires < 1):
 		return errors.New("the first sign-in code is not valid")
@@ -247,8 +251,8 @@ func randomHex(n int) (string, error) {
 	return hex.EncodeToString(raw), nil
 }
 
-// Sessions ends the panel sessions of a person. G19b fills it; until then nothing holds a session, and it does
-// nothing. It is called after a person is disabled or removed, changes role, or has a password or TOTP reset.
+// Sessions ends the panel sessions of a person: internal/auth fills it (auth.SessionsFor). It is called after a person
+// is disabled or removed, changes role, or has a password or TOTP reset. Without it, it does nothing.
 type Sessions interface {
 	Revoke(person string) error
 }
