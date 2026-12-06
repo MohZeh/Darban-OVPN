@@ -21,7 +21,7 @@ backup_set_recipient() {
 }
 ca_fingerprint_label() {
     # The SHA-256 fingerprint of a CA certificate, as openssl prints it. A restore asks for it.
-    openssl x509 -in "${1:-$DARBAN_PKI/ca.crt}" -noout -fingerprint -sha256 2>/dev/null | sed 's/^[^=]*=//'
+    cert_fingerprint "${1:-$DARBAN_PKI/ca.crt}" 2>/dev/null
 }
 fingerprint_hex() {
     # fingerprint_hex <fingerprint in any case, with or without colons>: 64 lowercase hex digits, or 1.

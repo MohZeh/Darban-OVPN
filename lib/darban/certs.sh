@@ -5,14 +5,14 @@
 link_cert_usable() {
     # link_cert_usable <host> [seconds]: valid that much longer, by default an hour longer than a link lasts,
     # and for the address clients will open.
-    local host=$1 seconds=${2:-$(( ($(link_hours) + 1) * 3600 ))} check
+    local host=$1 seconds=${2:-$(( ($(link_hours) + 1) * 3600 ))}
+    local -a where
     [[ -s $LINK_CERT && -s $LINK_KEY ]] || return 1
-    openssl x509 -in "$LINK_CERT" -noout -checkend "$seconds" >/dev/null 2>&1 || return 1
+    cert_host_option "$host" where
     # A key and a certificate that do not belong together, whatever left them so, are replaced like any
     # unusable pair, instead of stopping every link until the certificate is changed by hand.
-    cert_key_matches "$LINK_CERT" "$LINK_KEY" || return 1
-    if host_is_ip "$host"; then check=-checkip; else check=-checkhost; fi
-    openssl x509 -in "$LINK_CERT" -noout "$check" "$host" 2>/dev/null | grep 'does match' >/dev/null
+    darban_cert_facts "$LINK_CERT" --end-within "$seconds" "${where[@]}" --key "$LINK_KEY" || return 1
+    [[ $DCF_CHECKEND == ok && $DCF_KEY == match && $DCF_HOST == yes ]]
 }
 link_cert_source() {
     # Where the links' certificate came from: letsencrypt (this tool's, by certbot), acme.sh (this tool's, by acme.sh),
@@ -31,10 +31,15 @@ link_cert_problem() {
     # would not. Whatever the certificate came from: the same check for the menu, the note and the password.
     local host=${1:-$(domain)}
     if [[ ! -s $LINK_CERT || ! -s $LINK_KEY ]]; then printf 'there is none yet\n'; return; fi
-    if ! openssl x509 -in "$LINK_CERT" -noout -checkend 0 >/dev/null 2>&1; then printf 'it ended on %s\n' "$(cert_end_date "$LINK_CERT")"; return; fi
-    if ! cert_covers "$LINK_CERT" "$host"; then printf 'it is not for %s\n' "$host"; return; fi
-    if ! cert_key_matches "$LINK_CERT" "$LINK_KEY"; then printf 'its key does not belong to it\n'; return; fi
-    if ! cert_publicly_trusted "$LINK_CERT"; then printf 'browsers do not trust who issued it\n'; fi
+    local -a where
+    cert_host_option "$host" where
+    # One reading of the certificate answers all four questions.
+    if ! darban_cert_facts "$LINK_CERT" --end-within 0 "${where[@]}" --key "$LINK_KEY" --roots "$SYSTEM_CA_FILE" || [[ $DCF_CHECKEND != ok ]]; then
+        printf 'it ended on %s\n' "$DCF_END_DATE"; return
+    fi
+    if [[ $DCF_HOST != yes ]]; then printf 'it is not for %s\n' "$host"; return; fi
+    if [[ $DCF_KEY != match ]] && ! cert_key_matches "$LINK_CERT" "$LINK_KEY"; then printf 'its key does not belong to it\n'; return; fi
+    if [[ $DCF_TRUST != yes ]]; then printf 'browsers do not trust who issued it\n'; fi
 }
 link_cert_is_trusted() { [[ -z $(link_cert_problem "${1:-}") ]]; }
 have_snap() { command -v snap >/dev/null; }
@@ -184,7 +189,7 @@ get_trusted_cert_now() {
         use_own_cert "Not due for renewal yet: the certificate for $host stays valid until $(cert_end_date "$live"). Nothing was issued."
     fi
 }
-cert_fingerprint() { openssl x509 -in "$1" -noout -fingerprint -sha256 2>/dev/null | sed 's/^.*=//'; }
+cert_fingerprint() { darban_cert_facts "$1" && printf '%s\n' "$DCF_FINGERPRINT"; }
 explain_certbot_failure() {
     # explain_certbot_failure <output> <certbot|acme.sh> [log]: the weekly limit is named with the time Let's Encrypt
     # gave. The log is certbot's own by default.
@@ -436,7 +441,8 @@ test_staging_cert() {
     rm -f -- "$out"
     ok "The staging server issued a test certificate for $host with $client, valid until $(cert_end_date "$file"). A real request should work too."
     kv Kept "$folder"
-    kv Issuer "$(safe_text "$(openssl x509 -in "$file" -noout -issuer 2>/dev/null | sed 's/^issuer=//')")"
+    darban_cert_facts "$file" || DCF_ISSUER=''
+    kv Issuer "$(safe_text "$DCF_ISSUER")"
     info "The links' certificate did not change, and the record of the weekly limit counts nothing for this test."
     if choose_one 'Delete the test certificate? Nothing uses it.' 'Yes, delete it' 'No, keep it' && (( CHOSEN == 1 )); then
         if staging_cert_delete "$client" "$certbot"; then ok 'The test certificate was deleted.'; else warn "Could not delete the test certificate in $folder."; fi
@@ -502,7 +508,7 @@ explain_kept_cert() {
     local host=$1 dir=$LE_DIR/live/$CERT_NAME names problem
     [[ -s $dir/fullchain.pem ]] || return 0
     if ! cert_covers "$dir/fullchain.pem" "$host"; then
-        names=$(openssl x509 -in "$dir/fullchain.pem" -noout -ext subjectAltName 2>/dev/null | sed -n '2p' | sed 's/^ *//; s/DNS://g; s/IP Address://g')
+        darban_cert_facts "$dir/fullchain.pem" --names && names=$DCF_NAMES || names=''
         info "The Let's Encrypt certificate kept on this server is for ${names:-another address}, not $host, so a new one is needed."
         return 0
     fi
@@ -689,39 +695,27 @@ link_pair_self_signed() {
 }
 
 # ---------- a certificate that is already on this server ----------
+cert_host_option() {
+    # cert_host_option <host> <array>: the option of darban-core cert info that asks whether a certificate names this
+    # hostname (--host) or IP address (--ip), put in the caller's array.
+    local -n option=$2
+    if host_is_ip "$1"; then option=(--ip "$1"); else option=(--host "$1"); fi
+}
 cert_covers() {
     # cert_covers <cert> <host>: the certificate names this hostname or IP address.
-    local check
-    if host_is_ip "$2"; then check=-checkip; else check=-checkhost; fi
-    openssl x509 -in "$1" -noout "$check" "$2" 2>/dev/null | grep 'does match' >/dev/null
+    local -a where
+    cert_host_option "$2" where
+    darban_cert_facts "$1" "${where[@]}" && [[ $DCF_HOST == yes ]]
 }
-cert_key_matches() {
-    local cert_pub key_pub
-    cert_pub=$(openssl x509 -in "$1" -noout -pubkey 2>/dev/null) || return 1
-    key_pub=$(openssl pkey -in "$2" -pubout 2>/dev/null) || return 1
-    [[ -n $cert_pub && $cert_pub == "$key_pub" ]]
-}
+cert_key_matches() { [[ $(darban_cert_key_state "$1" "$2" 2>/dev/null) == match ]]; }
 cert_publicly_trusted() {
     # The first certificate in the file, checked against the system's trusted authorities with the rest of
     # the file as its chain: what a browser would accept from this file.
-    local dir rc=0
-    dir=$(mktemp -d) || return 1
-    awk -v d="$dir" '/-----BEGIN CERTIFICATE-----/ {n++} n {print > (d (n == 1 ? "/leaf.pem" : "/chain.pem"))}' "$1" 2>/dev/null || rc=1
-    if (( rc == 0 )) && [[ -s $dir/leaf.pem ]]; then
-        if [[ -s $dir/chain.pem ]]; then
-            openssl verify -purpose sslserver -CAfile "$SYSTEM_CA_FILE" -untrusted "$dir/chain.pem" "$dir/leaf.pem" >/dev/null 2>&1 || rc=1
-        else
-            openssl verify -purpose sslserver -CAfile "$SYSTEM_CA_FILE" "$dir/leaf.pem" >/dev/null 2>&1 || rc=1
-        fi
-    else
-        rc=1
-    fi
-    rm -rf -- "$dir"
-    return "$rc"
+    darban_cert_facts "$1" --roots "$SYSTEM_CA_FILE" && [[ $DCF_TRUST == yes ]]
 }
-cert_is_cloudflare_origin() { openssl x509 -in "$1" -noout -issuer 2>/dev/null | grep -i 'cloudflare origin' >/dev/null; }
-cert_end_date() { date -u -d "$(openssl x509 -in "$1" -noout -enddate 2>/dev/null | cut -d= -f2)" +%Y-%m-%d 2>/dev/null; }
-cert_start_date() { date -u -d "$(openssl x509 -in "$1" -noout -startdate 2>/dev/null | cut -d= -f2)" +%Y-%m-%d 2>/dev/null; }
+cert_is_cloudflare_origin() { darban_cert_facts "$1" && [[ ${DCF_ISSUER,,} == *'cloudflare origin'* ]]; }
+cert_end_date() { darban_cert_facts "$1" && printf '%s\n' "$DCF_END_DATE"; }
+cert_start_date() { darban_cert_facts "$1" && printf '%s\n' "$DCF_START_DATE"; }
 existing_cert_pairs() {
     # Certificate and key pairs where other tools keep them: certbot, panels such as 3x-ui, and acme.sh.
     local root dir name
@@ -744,11 +738,15 @@ cert_problem() {
     # stay valid that many seconds longer, a day and an hour by default.
     if [[ ! -s $1 ]]; then printf 'There is no certificate file at %s.\n' "$1"; return; fi
     if [[ ! -s $2 ]]; then printf 'There is no key file at %s.\n' "$2"; return; fi
-    if ! openssl x509 -in "$1" -noout >/dev/null 2>&1; then printf '%s is not a PEM certificate.\n' "$1"; return; fi
-    if ! cert_covers "$1" "$3"; then printf 'The certificate in %s is not for %s.\n' "$1" "$3"; return; fi
-    if ! cert_key_matches "$1" "$2"; then printf 'The key in %s does not belong to that certificate.\n' "$2"; return; fi
     local seconds=${4:-90000} asked=${4:+1}
-    if ! openssl x509 -in "$1" -noout -checkend "$seconds" >/dev/null 2>&1; then
+    local -a where
+    cert_host_option "$3" where
+    # One reading of the certificate answers every question below; the trust of its issuer is the last, and is asked
+    # whatever came before, which costs no more than the reading.
+    if ! darban_cert_facts "$1" --end-within "$seconds" "${where[@]}" --key "$2" --roots "$SYSTEM_CA_FILE"; then printf '%s is not a PEM certificate.\n' "$1"; return; fi
+    if [[ $DCF_HOST != yes ]]; then printf 'The certificate in %s is not for %s.\n' "$1" "$3"; return; fi
+    if [[ $DCF_KEY != match ]] && ! cert_key_matches "$1" "$2"; then printf 'The key in %s does not belong to that certificate.\n' "$2"; return; fi
+    if [[ $DCF_CHECKEND != ok ]]; then
         if [[ -z $asked ]]; then
             printf 'The certificate in %s ends within a day.\n' "$1"
         else
@@ -756,15 +754,15 @@ cert_problem() {
         fi
         return
     fi
-    if cert_is_cloudflare_origin "$1"; then
+    if [[ ${DCF_ISSUER,,} == *'cloudflare origin'* ]]; then
         printf '%s\n' "The certificate in $1 is a Cloudflare Origin certificate. Browsers trust it only through Cloudflare's proxy, and the VPN address cannot go through that proxy, because OpenVPN uses UDP. The browser would still warn."
         return
     fi
-    if ! openssl x509 -in "$1" -noout -purpose 2>/dev/null | grep -x 'SSL server : Yes' >/dev/null; then
+    if [[ $DCF_TLSSERVER != yes ]]; then
         printf 'The certificate in %s is not made for a server, only to identify a client, so browsers would refuse it.\n' "$1"
         return
     fi
-    if ! cert_publicly_trusted "$1"; then printf 'Browsers would not trust the certificate in %s: it is self-signed, or its file lacks the intermediate certificates.\n' "$1"; fi
+    if [[ $DCF_TRUST != yes ]]; then printf 'Browsers would not trust the certificate in %s: it is self-signed, or its file lacks the intermediate certificates.\n' "$1"; fi
 }
 find_existing_cert() {
     # Prints "cert<TAB>key<TAB>end date" of the trusted pair for this host that lasts longest.
@@ -904,7 +902,7 @@ choose_link_cert() {
     if offer_trusted_cert "$host"; then return 0; fi
     # A trusted certificate that still works is kept, so open links do not change to a self-signed one.
     if link_cert_is_trusted "$host" && link_cert_usable "$host" 0; then
-        ends=$(openssl x509 -in "$LINK_CERT" -noout -enddate 2>/dev/null | cut -d= -f2)
+        ends=$(cert_end_date "$LINK_CERT") || ends=''
         warn "The current trusted certificate stays. It ends ${ends:-soon}; a link that lasts longer stops opening then."
         return 0
     fi
@@ -926,8 +924,8 @@ link_cert_summary() {
     [[ -s $LINK_CERT ]] || { printf 'none yet\n'; return; }
     problem=$(link_cert_problem)
     if [[ -z $problem ]]; then
-        end=$(openssl x509 -in "$LINK_CERT" -noout -enddate 2>/dev/null | cut -d= -f2)
-        days=$(( ( $(date -u -d "$end" +%s 2>/dev/null || date -u +%s) - $(date -u +%s) ) / 86400 ))
+        end=$(darban_cert_facts "$LINK_CERT" && printf '%s\n' "$DCF_NOT_AFTER") || end=''
+        days=$(( ( ${end:-$(date -u +%s)} - $(date -u +%s) ) / 86400 ))
         printf 'trusted, %s, %s days left\n' "$(link_cert_source_label)" "$days"
     elif [[ $(link_cert_source) == self-signed ]]; then
         printf 'self-signed, browser warning\n'

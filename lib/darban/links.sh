@@ -82,8 +82,8 @@ served_link_cert_fingerprint() {
     local port
     port=$(awk -F= '$1 == "LINK_PORT" {print $2; exit}' "$LINK_ENV" 2>/dev/null)
     [[ $port =~ ^[0-9]+$ ]] || return 1
-    timeout 5 openssl s_client -connect "127.0.0.1:$port" -servername "$(domain)" </dev/null 2>/dev/null \
-        | openssl x509 -noout -fingerprint -sha256 2>/dev/null | sed 's/^.*=//'
+    # darban-core connects as a browser does and says which certificate answers; it waits 5 seconds at most.
+    "$DARBAN_CORE" cert served --addr "127.0.0.1:$port" --server-name "$(domain)" 2>/dev/null | awk -F '\t' '$1 == "served" {print $2}'
 }
 link_service_serves() {
     # link_service_serves <fingerprint>: the running service answers with it, within a few seconds.

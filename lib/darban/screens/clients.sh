@@ -157,7 +157,8 @@ scr_revoke_client() {
     if ! darban_verify_crl "$DARBAN_CRL"; then
         warn 'The published CRL is currently unhealthy; this revocation will replace it with a freshly generated, fully verified CRL.'
     fi
-    client_serial=$(openssl x509 -in "$DARBAN_PKI/issued/$name.crt" -noout -serial | sed 's/^serial=//') || return 1
+    darban_cert_facts "$DARBAN_PKI/issued/$name.crt" || return 1
+    client_serial=$DCF_SERIAL
     db_serial=$(client_index_serial "$name")
     [[ $(darban_norm_serial "$client_serial") == "$(darban_norm_serial "$db_serial")" ]] || {
         warn 'Client certificate serial does not match the CA index. No changes made.'; return 1;

@@ -161,8 +161,11 @@ conntrack_health() {
     pct=$((count * 100 / max))
     if (( pct >= 95 )); then
         dropped=$(conntrack_drops)
-        if (( dropped > 0 )); then dropped="the kernel has dropped $dropped new connections since boot"; else dropped='new connections are about to be dropped'; fi
-        check bad "Connection tracking table is $pct% full ($count of $max): $dropped, so VPN users cannot open sites $S_ARROW find what floods it (a client with a runaway app, or a scan) and disconnect it; or raise the limit: sudo sysctl -w net.netfilter.nf_conntrack_max=<number>"
+        # A count of drops is since boot, so it says that users could not open sites, at those times, not that they cannot now.
+        # With none counted, the table is only about to fill: nobody is turned away yet.
+        if (( dropped > 0 )); then dropped="the kernel has dropped $dropped new connections since boot, so VPN users could not open sites at those times"
+        else dropped='new connections are about to be dropped, and once they are, VPN users cannot open sites'; fi
+        check bad "Connection tracking table is $pct% full ($count of $max): $dropped $S_ARROW find what floods it (a client with a runaway app, or a scan) and disconnect it; or raise the limit: sudo sysctl -w net.netfilter.nf_conntrack_max=<number>"
     elif (( pct >= 80 )); then
         check warn "Connection tracking table is $pct% full ($count of $max): when it is full, new connections are dropped $S_ARROW look for a client that opens too many connections, or fewer clients per server"
     else
@@ -213,7 +216,7 @@ act_health() {
     group 'Certificates'
     if e=$(cert_end_epoch "$DARBAN_PKI/ca.crt"); then check_expiry 'CA certificate' "$e"; else check bad 'CA certificate unreadable'; fi
     server_ca_health
-    if e=$(darban_server_cert_pem | openssl x509 -noout -enddate 2>/dev/null) && e=$(date -u -d "${e#notAfter=}" +%s); then
+    if e=$(darban_server_cert_end_epoch); then
         check_expiry 'Server certificate' "$e"
     else
         check bad 'Server certificate unreadable'

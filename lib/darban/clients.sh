@@ -61,14 +61,14 @@ join_lines() { sort -u | awk '{s = s (s == "" ? "" : ", ") $0} END {print s}'; }
 client_cert_safe() {
     # The server's own certificate (whatever its CN) and any server-capable certificate
     # must never be exported into a client profile or revoked from this menu.
-    local crt=$DARBAN_PKI/issued/$1.crt serial
-    serial=$(openssl x509 -in "$crt" -noout -serial 2>/dev/null) || return 1
-    ! is_server_serial "${serial#serial=}" && darban_cert_is_client_only "$crt"
+    local crt=$DARBAN_PKI/issued/$1.crt
+    darban_cert_facts "$crt" || return 1
+    ! is_server_serial "$DCF_SERIAL" && [[ $DCF_SERVERAUTH == no ]]
 }
 revoke_block_reason() {
     # Why a certificate the CA still counts as valid cannot be revoked here. Empty when it can be,
     # and for names with no valid certificate, where the question does not arise.
-    local name=$1 state serial file_serial crt=$DARBAN_PKI/issued/$1.crt
+    local name=$1 state serial crt=$DARBAN_PKI/issued/$1.crt
     state=$(client_index_status "$name")
     case $state in
         V) ;;
@@ -78,11 +78,12 @@ revoke_block_reason() {
     if ! valid_existing_name "$name"; then revoke_reason_text name; return 0; fi
     serial=$(client_index_serial "$name")
     if [[ ! -s $crt ]]; then revoke_reason_text missing "$name" "$serial"; return 0; fi
-    if ! file_serial=$(openssl x509 -in "$crt" -noout -serial 2>/dev/null); then revoke_reason_text unreadable "$name"; return 0; fi
-    if [[ $(darban_norm_serial "${file_serial#serial=}") != "$(darban_norm_serial "$serial")" ]]; then
+    if ! darban_cert_facts "$crt"; then revoke_reason_text unreadable "$name"; return 0; fi
+    if [[ $DCF_SERIAL != "$(darban_norm_serial "$serial")" ]]; then
         revoke_reason_text mismatch "$name" "$serial"; return 0
     fi
-    if ! client_cert_safe "$name"; then revoke_reason_text server; fi
+    # The same two questions as client_cert_safe, from the same reading of the certificate.
+    if is_server_serial "$DCF_SERIAL" || [[ $DCF_SERVERAUTH != no ]]; then revoke_reason_text server; fi
 }
 revoke_reason_text() {
     # revoke_reason_text <reason> [name] [serial]: the words for a reason of revoke_block_reason. darban-core gives
@@ -98,15 +99,16 @@ revoke_reason_text() {
 }
 export_block_reason() {
     # Why a valid certificate cannot be put into a profile; empty when it can be.
-    local name=$1 reason key=$DARBAN_PKI/private/$1.key crt=$DARBAN_PKI/issued/$1.crt key_hash cert_hash
+    local name=$1 reason key=$DARBAN_PKI/private/$1.key crt=$DARBAN_PKI/issued/$1.crt
+    local -a with_key=()
     reason=$(revoke_block_reason "$name")
     if [[ -n $reason ]]; then printf '%s\n' "$reason"; return 0; fi
     [[ $(client_index_status "$name") == V ]] || return 0
-    if ! openssl x509 -in "$crt" -noout -checkend 0 >/dev/null 2>&1; then printf 'the certificate has expired\n'; return 0; fi
+    # One reading of the certificate: its end, and whether the key is its own.
+    if [[ -s $key ]]; then with_key=(--key "$key"); fi
+    if ! darban_cert_facts "$crt" --end-within 0 "${with_key[@]}" || [[ $DCF_CHECKEND != ok ]]; then printf 'the certificate has expired\n'; return 0; fi
     if [[ ! -s $key ]]; then printf 'its private key pki/private/%s.key is missing\n' "$name"; return 0; fi
-    key_hash=$(openssl pkey -in "$key" -passin pass: -pubout -outform DER 2>/dev/null | openssl dgst -sha256) || key_hash=''
-    cert_hash=$(openssl x509 -in "$crt" -pubkey -noout 2>/dev/null | openssl pkey -pubin -outform DER 2>/dev/null | openssl dgst -sha256) || cert_hash=''
-    if [[ -z $key_hash || $key_hash != "$cert_hash" ]]; then printf 'its private key does not match the certificate\n'; fi
+    if [[ $DCF_KEY != match && $(darban_cert_key_state "$crt" "$key" 2>/dev/null) != match ]]; then printf 'its private key does not match the certificate\n'; fi
 }
 client_valid() { [[ $(client_index_status "$1") == V && -z $(export_block_reason "$1") ]]; }
 # A client's ID is the common name of its certificate, and names its files and its record. A client made before
@@ -311,8 +313,7 @@ write_profile() {
     outfile="$OUT_DIR/$name.ovpn"
     if [[ -e $outfile && $replace != yes ]]; then warn "Profile exists and will not be replaced: $outfile"; return 1; fi
     share=$(openssl rand -hex 8) || return 1
-    serial=$(openssl x509 -in "$DARBAN_PKI/issued/$name.crt" -noout -serial 2>/dev/null | sed 's/^serial=//')
-    serial=$(darban_norm_serial "$serial") || serial=''
+    serial=$(darban_cert_facts "$DARBAN_PKI/issued/$name.crt" && printf '%s\n' "$DCF_SERIAL") || serial=''
     if [[ $SHARE_ID_IN_PROFILE == yes ]]; then uv=$share; fi
     # Every value is checked before any file is made, so a refused one leaves nothing behind.
     engine_profile_check "$name" "$endpoints" "$ciphers" "$uv" || return 1
