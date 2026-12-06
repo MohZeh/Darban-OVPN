@@ -253,6 +253,18 @@ A restore onto a server that does not run it tells clients the upstream DNS inst
 | 9347, 9563 or 9741 TCP | Temporary links. The first one that no other program uses on any address is chosen and kept, and checked again for each link. If another program has taken it, the tool names that program. These ports are uncommon on purpose: panels such as 3x-ui, and tools such as Portainer, often use 443, 8443 and 9443. **Settings › Link port** sets another one |
 | 80 TCP, for a moment | Only for a Let's Encrypt certificate, when it is requested and at each renewal: about every 60 days for a domain name, and for each new six-day certificate of an IP address |
 
+## Darban next to the host's firewall and ban tools
+
+**What Darban touches.** In nftables, only its own `table ip darban`: Darban deletes and rebuilds that table and nothing else, and never flushes the whole ruleset. With ufw, only the rules it adds itself, each labelled `Darban-OVPN`; it never resets ufw. Rules you or another tool add stay as they are. To see Darban's part: `sudo nft list table ip darban`.
+
+**A ban on an address.** With **Share the TCP port** on, the VPN and the link page use one port, so a ban on a source address blocks both for that address. Behind CGNAT many users share one address, so one ban can block many of them.
+
+**CrowdSec.** Its nftables bouncer hooks `input` and `forward` by default (`nftables_hooks: [input, forward]`). On `forward`, a reply is dropped when the address it comes from is on the community blocklist, and for a VPN client that address is the site it asked. Some sites and CDNs then fail to open without any message, and **Diagnostics** cannot see it. If you run CrowdSec, set `nftables_hooks` to `input` only in the bouncer's configuration, then restart the bouncer.
+
+**SSH.** The updates of your Ubuntu release are enough: do not build OpenSSH by hand or add repositories you do not trust. Do not copy an old `KexAlgorithms` line from a hardening guide: it removes the post-quantum hybrid key exchange that OpenSSH on both releases uses by default. To check what a connection uses, run `ssh -v your-server` and read the line `kex: algorithm:`. OpenSSH on Ubuntu 26.04 has `PerSourcePenalties`, which already slows down repeated failed logins; 24.04 does not.
+
+**Backups.** A backup made with a passphrase uses symmetric encryption, which quantum computers weaken far less than public-key encryption; you must type the passphrase each time. A backup made for an `age1` key uses an ordinary public-key recipient.
+
 ## The blocklist (CRL)
 
 OpenVPN reads the CRL for each new connection. A daily timer renews it when 60 days or fewer remain, or when the published file is not valid.
