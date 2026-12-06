@@ -9018,7 +9018,8 @@ test_g4_profile_refuses_control_characters() {
         rc_is "the name $(printf '%q' "$value") is refused" 1 "$rc"
         has 'and says why' 'The profile was not written' "$out"
     done
-    [[ -z $(find "$E/clients" -maxdepth 1 \( -name 'x*' -o -name '.profile.*' \) -print) ]]
+    # A name with a control character: g4user's own files have a random ID, which may begin with x.
+    [[ -z $(find "$E/clients" -maxdepth 1 \( -name '*[[:cntrl:]]*' -o -name '.profile.*' \) -print) ]]
     rc_is 'no profile and no temporary file was left' 0 "$?"
     [[ $(cksum <"$E/clients/$(cn_of g4user).ovpn") == "$before" ]]; rc_is "g4user's profile is as it was" 0 "$?"
     out=$(in_manager write_profile 'مریم' yes)
