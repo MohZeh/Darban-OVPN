@@ -56,3 +56,4 @@ DRB-CRED-301 insufficient_credit
 DRB-CRED-302 agent_cap_reached
 DRB-CORE-206 request_id_used
 DRB-CORE-207 request_pending
+DRB-USER-206 not_servable

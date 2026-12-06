@@ -308,6 +308,8 @@ func TestTheRefusalsOfTheCoreAreInTheTable(t *testing.T) {
 		"internal/auth.ErrSlowDown":         auth.ErrSlowDown,
 		"internal/users.ErrInUse":           users.ErrInUse,
 		"internal/users.ErrNoStore":         users.ErrNoStore,
+		"internal/users.ErrNotServable":     users.ErrNotServable,
+		"internal/users.ErrEnded":           users.ErrEnded,
 		"internal/mgmt.ErrBusy":             mgmt.ErrBusy,
 		"internal/mgmt.ErrNoInterface":      mgmt.ErrNoInterface,
 		"internal/mgmt.ErrTimeout":          mgmt.ErrTimeout,

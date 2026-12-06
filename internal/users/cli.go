@@ -50,6 +50,9 @@ this server. DIR is the users' folder, FILE the identity directory. "-" stands f
   profile-revoke [--id USER] --profile CN    after the engine revoked its certificate
   profile-remove [--id USER] --profile CN
            each prints "user ID VERSION"
+  servable --profile CN
+           whether the profile may be handed out now (H4): refused when its user holds it suspended, past their
+           time, or the profile is not active; a certificate no user holds is the CA's to decide. Prints nothing
   plan-list
            prints "plan ID KIND VOLUME DURATION RESET START PROFILES NAME" for each plan
   plan-get --plan ID
@@ -86,7 +89,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 
 func refusal(err error) bool {
 	for _, e := range []error{identity.ErrForbidden, identity.ErrNotFound, identity.ErrInvalid, identity.ErrNotBuilt,
-		identity.ErrUnknownVerb, ErrInUse, ErrNoStore} {
+		identity.ErrUnknownVerb, ErrInUse, ErrNoStore, ErrNotServable, ErrEnded} {
 		if errors.Is(err, e) {
 			return true
 		}
@@ -114,6 +117,7 @@ var commands = map[string][2][]string{
 	"profile-rename": {{"profile", "name"}, {"id"}},
 	"profile-revoke": {{"profile"}, {"id"}},
 	"profile-remove": {{"profile"}, {"id"}},
+	"servable":       {{"profile"}, nil},
 	"plan-list":      {nil, nil},
 	"plan-get":       {{"plan"}, nil},
 	"plan-create":    {{"name", "kind"}, {"bytes", "days", "reset", "start", "profiles"}},
@@ -330,6 +334,8 @@ func run(args []string, stdout io.Writer) error {
 		err = changedUser(store.RevokeProfile(root, o("id"), o("profile")))
 	case "profile-remove":
 		err = changedUser(store.RemoveProfile(root, o("id"), o("profile")))
+	case "servable":
+		_, err = store.Servable(o("profile"))
 	case "plan-list":
 		var plans []Plan
 		if plans, err = store.Plans(root); err != nil {

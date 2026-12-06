@@ -25,6 +25,8 @@ Usage: darban user create NAME [--plan ID] [--volume BYTES] [--days N] [--reset 
        darban profile revoke PROFILE --yes [--user USER]
        darban profile remove PROFILE --yes [--user USER]
        darban profile share PROFILE [--protocol auto|udp|tcp] [--user USER]
+       darban profile link PROFILE [--protocol auto|udp|tcp] [--lifetime SECONDS] [--user USER]
+       darban profile end-link LINK
        darban expiring [--days N]
 Add --json to any of them for one JSON document instead of text (also: darban list --json, darban status --json).
 USER is a user's ID, or its name when exactly one user has it; PROFILE is a profile's ID, or, with --user, its name in that
@@ -55,6 +57,7 @@ cli_parse() {
     shift
     case ${1:-} in -h|--help|help) cli_usage; exit 0 ;; esac
     CLI_JSON=0 CLI_YES=0 CLI_PLAN='' CLI_VOLUME='' CLI_DAYS='' CLI_RESET='' CLI_START='' CLI_PROTOCOL=auto CLI_USER_REF=''
+    CLI_LIFETIME=''
     CLI_REF='' CLI_NAME='' CLI_NUMBER='' CLI_GIVEN='' CLI_COMMAND=$group
     if [[ $group != expiring ]]; then
         verb=${1:-}
@@ -67,7 +70,7 @@ cli_parse() {
         case $arg in
             --json) CLI_JSON=1 ;;
             --yes) CLI_YES=1 ;;
-            --plan|--volume|--days|--reset|--start|--protocol|--user)
+            --plan|--volume|--days|--reset|--start|--protocol|--user|--lifetime)
                 if (( ! $# )); then cli_bad "$arg needs a value."; return 2; fi
                 value=$1
                 shift
@@ -80,6 +83,7 @@ cli_parse() {
                     --start) CLI_START=$value ;;
                     --protocol) CLI_PROTOCOL=$value ;;
                     --user) CLI_USER_REF=$value ;;
+                    --lifetime) CLI_LIFETIME=$value ;;
                 esac ;;
             --) words+=("$@"); break ;;
             -*) cli_bad "Unknown option: $(safe_text "$arg")"; return 2 ;;
@@ -92,6 +96,12 @@ cli_parse() {
     if [[ $CLI_RESET != '' && $CLI_RESET != never && $CLI_RESET != 30d ]]; then cli_bad '--reset is never or 30d.'; return 2; fi
     if [[ $CLI_START != '' && $CLI_START != first && $CLI_START != created ]]; then cli_bad '--start is first or created.'; return 2; fi
     case $CLI_PROTOCOL in auto|udp|tcp) ;; *) cli_bad '--protocol is auto, udp or tcp.'; return 2 ;; esac
+    if [[ -n $CLI_LIFETIME ]]; then
+        if [[ ! $CLI_LIFETIME =~ ^[0-9]{1,6}$ ]] || (( 10#$CLI_LIFETIME < 60 || 10#$CLI_LIFETIME > 604800 )); then
+            cli_bad '--lifetime is a number of seconds, from 60 to 604800 (7 days).'; return 2
+        fi
+        CLI_LIFETIME=$(( 10#$CLI_LIFETIME ))
+    fi
     case $CLI_COMMAND in
         'user create')
             cli_allow plan volume days reset start || return 2
@@ -122,6 +132,14 @@ cli_parse() {
         'profile share')
             cli_allow user protocol || return 2
             (( ${#words[@]} == 1 )) || { cli_bad 'profile share takes the profile.'; return 2; }
+            CLI_REF=${words[0]} ;;
+        'profile link')
+            cli_allow user protocol lifetime || return 2
+            (( ${#words[@]} == 1 )) || { cli_bad 'profile link takes the profile.'; return 2; }
+            CLI_REF=${words[0]} ;;
+        'profile end-link')
+            cli_allow || return 2
+            (( ${#words[@]} == 1 )) || { cli_bad 'profile end-link takes the ID of the link.'; return 2; }
             CLI_REF=${words[0]} ;;
         expiring)
             cli_allow days || return 2
@@ -288,6 +306,35 @@ cli_do_profile_share() {
         for kind in windows unix sftp; do say "  $(download_command "$kind" "$file")"; done
     fi
 }
+cli_do_profile_link() {
+    # A temporary link for the profile, as menu 5 makes it, without a question: the address, the link port and a
+    # certificate that covers the link must be there already (the first link from the menu sets them up). Record:
+    # share <link ID> <expires> <address>; the address opens the link, so it is shown here once and kept nowhere else
+    # but in the link's own files.
+    local host seconds
+    users_ready || true
+    cli_find_profile "$CLI_REF" "$CLI_USER_REF" need || return
+    seconds=${CLI_LIFETIME:-$(( $(link_hours) * 3600 ))}
+    host=$(domain)
+    if [[ -z $host ]] || ! valid_endpoint "$host" || { ! port_share_on && [[ -z $LINK_PORT ]]; }; then
+        warn 'Links are not set up on this server yet. Make the first one from the menu: sudo darban, then 5.'
+        return "$ACT_UNAVAILABLE"
+    fi
+    if ! link_cert_usable "$host" "$seconds"; then
+        warn 'The link certificate does not cover a link that long. Make a link from the menu, which renews it: sudo darban, then 5.'
+        return "$ACT_UNAVAILABLE"
+    fi
+    PROFILE_PASSWORD=''
+    act_profile_write "$CLI_PROFILE_ID" 'profile rebuilt for a link on the command line' "$CLI_PROTOCOL" || return
+    act_link_make "$CLI_PROFILE_ID" "$seconds" "$CLI_PROTOCOL" || return
+    record share "$LINK_KEY" "$LINK_EXPIRES" "$LINK_URL"
+}
+cli_do_profile_end_link() {
+    # The open link LINK ends now, as menu 6 cancels it. ACT_NOT_FOUND: it had ended already, or never was.
+    if [[ ! $CLI_REF =~ ^[0-9a-f]{64}$ ]]; then warn 'A link ID is 64 hexadecimal digits.'; return "$ACT_INVALID"; fi
+    if ! link_meta "$LINK_DIR/$CLI_REF.meta"; then warn 'No open link has this ID: it may have ended already.'; return "$ACT_NOT_FOUND"; fi
+    act_link_cancel "$LINK_DIR/$CLI_REF.meta" "$LM_NAME"
+}
 
 # ---------- running them ----------
 cli_report() {
@@ -324,6 +371,7 @@ cli_report() {
             member) ok "Profile $b of user $a: $c." ;;
             limit) ok "User $a: $b is now $c." ;;
             revoked) ok "Revoked: $(safe_text "$(client_label "$a")")." ;;
+            share) ok "Link $a, until $(date -u -d "@$b" '+%Y-%m-%d %H:%M UTC' 2>/dev/null || printf '%s' "$b"): $c" ;;
             open_session) info "Its connection stays open until OpenVPN restarts: sudo systemctl restart $DARBAN_UNIT" ;;
             partial) warn "NOT FINISHED ($a $b): $c" ;;
         esac

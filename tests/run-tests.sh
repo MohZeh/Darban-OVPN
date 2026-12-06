@@ -7594,6 +7594,26 @@ test_commands_without_the_menu() {
     out=$(mgr profile rename phone tablet); rc_is 'a profile name needs the user' 1 "$?"
     out=$(mgr profile rename "$tablet" tablet); rc_is 'an ID does not' 0 "$?"
     out=$(mgr profile share "$tablet" --user Kian); rc_is 'a profile is shared' 0 "$?"
+    # H4: a suspended user gets no profile by any route, and the five-minute check ends what they were given.
+    python3 - "$E/varlib/users/$user.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+u = json.load(open(p))
+u["status"] = "suspended"
+json.dump(u, open(p, "w"))
+PY
+    out=$(mgr profile share "$tablet" --user Kian); rc_is 'a suspended user gets no profile' 1 "$?"
+    has 'it says why' 'is not handed out: its user is suspended' "$out"
+    mgr sweep >/dev/null
+    ok_if 'the file kept for them is gone' test ! -e "$E/clients/$tablet.ovpn"
+    python3 - "$E/varlib/users/$user.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+u = json.load(open(p))
+u["status"] = "active"
+json.dump(u, open(p, "w"))
+PY
+    out=$(mgr profile share "$tablet" --user Kian); rc_is 'active again, it is shared' 0 "$?"
     has 'it is kept on the server' "$E/clients/$tablet.ovpn" "$out"
     has 'with the commands that fetch it' 'scp -P 2222' "$out"
     out=$(mgr profile share "$tablet" --protocol tcp); rc_is 'a protocol the server does not listen on is refused' 1 "$?"

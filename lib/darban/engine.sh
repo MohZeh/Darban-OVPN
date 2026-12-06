@@ -9,6 +9,7 @@
 #   engine_profile_name, engine_profile_check, engine_profile_write   the profile of a client, from the endpoint list (clients.sh)
 #   engine_revoke <name> <serial>                  revokes a client and publishes the CRL
 #   engine_sessions_available, engine_sessions     who is connected now, with their bytes
+#   engine_sessions_open_to_all                    the interface that says so takes commands from any local process
 #   engine_end_session <name>                      ends the session of one client
 #   events_lines_on, events_blocker, enable_events, event_lines_removal, engine_event_lines, events_user,
 #   events_group                                   the lines of server.conf that report connections and their ends
@@ -49,6 +50,8 @@ engine_revoke() {
 
 # ---------- sessions ----------
 engine_sessions_available() { mgmt_available; }
+# True when any local process may send the engine commands: a management interface on a TCP port, not a unix socket.
+engine_sessions_open_to_all() { mgmt_is_tcp; }
 engine_sessions_option() {
     # engine_sessions_option: fills ENGINE_SESSIONS_OPTION with the option that makes darban-core index --view table ask
     # for who is connected itself, in the same call: no further process, with the same lock and deadline.

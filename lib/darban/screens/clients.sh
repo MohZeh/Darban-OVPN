@@ -175,7 +175,7 @@ scr_share_profile() {
     profile_preconditions || return 1
     pick_client 'Share which client?' can_reexport export_block_reason || return 0
     scr_share_protocol || return 0
-    act_profile_write "$PICKED" 'profile rebuilt' "$PICKED_PROTOCOL"
+    act_profile_write "$PICKED" 'profile rebuilt' "$PICKED_PROTOCOL" || return 1
     clear_screen
     share_client "$PICKED" "$PICKED_PROTOCOL"
     if (( SHARED )) && wait_for_connection "$PICKED"; then no_pause; fi

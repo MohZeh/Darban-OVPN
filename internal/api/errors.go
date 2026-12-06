@@ -7,6 +7,8 @@ import (
 	"github.com/MohZeh/Darban-OVPN/internal/auth"
 	"github.com/MohZeh/Darban-OVPN/internal/identity"
 	"github.com/MohZeh/Darban-OVPN/internal/jobs"
+	"github.com/MohZeh/Darban-OVPN/internal/mgmt"
+	"github.com/MohZeh/Darban-OVPN/internal/users"
 )
 
 // The refusals of the frame itself. Each stands for one row of api/v1's table of codes.
@@ -61,6 +63,13 @@ var names = []struct {
 	{jobs.ErrBusy, "busy"},
 	{ErrConflict, "conflict"},
 	{ErrUnavailable, "unavailable"},
+	{users.ErrInUse, "profile_in_use"},
+	{users.ErrNoStore, "no_store"},
+	{users.ErrNotServable, "not_servable"},
+	{users.ErrEnded, "user_expired"},
+	{mgmt.ErrBusy, "engine_busy"},
+	{mgmt.ErrNoInterface, "engine_unreachable"},
+	{mgmt.ErrTimeout, "engine_timeout"},
 }
 
 // limited is a refusal until a time: a ban, a slow down, a rate limit.

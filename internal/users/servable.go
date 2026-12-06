@@ -1,0 +1,80 @@
+package users
+
+import (
+	"errors"
+	"fmt"
+
+	"github.com/MohZeh/Darban-OVPN/internal/identity"
+)
+
+// The refusals of Servable (H4): ErrNotServable for a suspended user or a profile that is not active, ErrEnded for a
+// user whose time is up. Each says why in words after it.
+var (
+	ErrNotServable = errors.New("not_servable")
+	ErrEnded       = errors.New("user_expired")
+)
+
+// Ended reports whether u's time is up at now: a duration that has started, and has passed.
+func (u *User) Ended(now int64) bool {
+	return u.Duration > 0 && u.Started > 0 && now >= u.Started+int64(u.Duration)*86400
+}
+
+// Servable is the one check of every route that hands a profile out (H4): a share link when it is made and while it
+// waits, the link service through the sweep that ends its links, the machine interface, and a download from the panel.
+// A profile a user holds is servable only when it is active, and its user is active and their time is not up; it
+// returns that user. A certificate no user holds (a store not made yet) is the CA's alone, whose checks decide, and
+// gives nil without an error: the machine interface reaches a profile only through its user, so it never meets one.
+// A refusal is ErrNotServable or ErrEnded; a store that cannot be read is an error of its own, and refuses too. It reads the
+// store as it is now, under its lock, and writes nothing.
+func (s *Store) Servable(profile string) (*User, error) {
+	unlock, err := lock(s.lockPath())
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	ix, _, err := s.loadIndex()
+	if err != nil {
+		return nil, err
+	}
+	u, err := s.holder(ix, profile)
+	if err != nil {
+		return nil, err
+	}
+	if u == nil {
+		return nil, nil
+	}
+	if p := u.profile(profile); p.Status != ProfileActive {
+		return u, fmt.Errorf("%w: the profile %s is %s", ErrNotServable, profile, p.Status)
+	}
+	switch {
+	case u.Status != Active:
+		return u, fmt.Errorf("%w: its user is %s", ErrNotServable, u.Status)
+	case u.Ended(s.now()):
+		return u, fmt.Errorf("%w: its user's time is up", ErrEnded)
+	}
+	return u, nil
+}
+
+// Holder is the user that holds the profile now, or ErrNotFound (internal/identity) when none does. It checks nothing
+// of who asks: the caller has passed the one check already, and answers not_found for a user it may not reach.
+func (s *Store) Holder(profile string) (*User, error) {
+	ix, _, err := s.loadIndex()
+	if err != nil {
+		return nil, err
+	}
+	u, err := s.holder(ix, profile)
+	if err != nil {
+		return nil, err
+	}
+	if u == nil {
+		return nil, identity.ErrNotFound
+	}
+	return u, nil
+}
+
+// View is u as the verbs show it: without its removed profiles.
+func (u *User) View() UserView { return u.view() }
+
+// Read is the user id as the store holds it now, or ErrNotFound (internal/identity). Like Holder, it checks nothing of
+// who asks.
+func (s *Store) Read(id string) (*User, error) { return s.readUser(id) }

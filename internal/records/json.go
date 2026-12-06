@@ -57,6 +57,8 @@ var Kinds = map[string][]string{
 	"member":  {"user", "profile", "event"},
 	"limit":   {"user", "what", "value"},
 	"partial": {"what", "id", "detail"},
+	// darban profile link: the link made, by its ID (the name of its files), when it expires, and its address.
+	"share": {"id", "expires", "url"},
 	// darban job start: the job that was started, by its ID, and its kind (G15).
 	"job": {"id", "what"},
 	// darban settings (G16): a plan, with its expiry and its effects, and each line of its difference; a change applied,

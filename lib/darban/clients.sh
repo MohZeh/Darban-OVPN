@@ -473,6 +473,19 @@ users_migrate() {
     users_core migrate --pki "$DARBAN_PKI" --ledger "$LEDGER_DIR" --server-serial "$SERVER_SERIAL" >/dev/null 2>&1
 }
 users_ready() { [[ -e $USERS_DIR/profiles.index ]] || users_migrate; }
+profile_servable() {
+    # profile_servable <name>: the profile may be handed out now (H4), by a link or as a file kept on the server: its user
+    # is active and their time is not up, and the profile is active. Says why not. A store that cannot be read refuses
+    # too. A certificate no user holds yet is the CA's to decide.
+    local out
+    [[ -e $USERS_DIR/profiles.index || -d $USERS_DIR ]] || return 0
+    out=$(users_core servable --profile "$1" 2>&1) && return 0
+    case $out in
+        'REFUSED: not_servable: '*|'REFUSED: user_expired: '*) warn "$(safe_text "$(client_label "$1")") is not handed out: $(safe_text "${out#*: *: }")." ;;
+        *) warn "Could not read the state of the user of $(safe_text "$(client_label "$1")"), so it is not handed out: $(safe_text "$out")" ;;
+    esac
+    return 1
+}
 users_add_client() {
     # users_add_client <ID> <name> [<option of users create>...]: the new client, whose certificate is issued, a user with
     # that one profile, with the plan or the limits the options give. Sets USER_MADE to the user's ID. Without a store
@@ -721,9 +734,10 @@ act_profile_write() {
     # act_profile_write <name> [what the audit log says] [auto|udp|tcp] [copy]: builds the profile of a valid client
     # again, under the CA lock, as a new share, with all the endpoints of the server or those of one protocol. With
     # copy, the copy for the SSH user is made under the same lock, and the record names the file to download. Record:
-    # profile <name> <path>. 1: it was not written.
+    # profile <name> <path>. 1: it was not written; ACT_INVALID: its user may not have it now (H4).
     local file=$OUT_DIR/$1.ovpn
     ca_lock || return 1
+    profile_servable "$1" || return "$ACT_INVALID"
     write_profile "$1" yes "${3:-auto}" || return 1
     if [[ ${4:-} == copy ]]; then
         prepare_download_copy "$file"

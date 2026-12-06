@@ -214,7 +214,7 @@ act_health() {
     if server_tls_ok; then check ok 'tls-crypt key matches what profiles embed'; else check bad "server.conf tls-crypt does not use $TLS_KEY"; fi
     if value=$(server_data_ciphers); then check info "Data ciphers: $value"; else check bad 'data-ciphers is repeated or malformed'; fi
     if engine_sessions_available; then check ok 'Management interface: single-client disconnect available'; else check info 'Management interface: not configured (revocation offers a full restart instead)'; fi
-    if engine_sessions_available && mgmt_is_tcp; then
+    if engine_sessions_available && engine_sessions_open_to_all; then
         check warn "Management interface: a TCP port on localhost, which any local user can send commands to $S_ARROW in server.conf use: management /run/openvpn-server/darban.sock unix"
     fi
 
