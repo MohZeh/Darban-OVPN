@@ -6,6 +6,7 @@
 //	darban-core index --pki DIR --view list|table|stats|pending|crl [options]
 //	darban-core index --pki DIR --view serials -- SERIAL...
 //	darban-core json < RECORDS
+//	darban-core cli status|result [options] < RECORDS
 //	darban-core geo fetch|merge|entry|routes|names|abroad|name|rpz [options]
 //	darban-core linkd --dir DIR --cert FILE --key FILE --host HOST --port N [options]
 //	darban-core backup pack|outer|check|conf|value|prune [options]
@@ -34,6 +35,7 @@ import (
 	"github.com/MohZeh/Darban-OVPN/internal/cafile"
 	"github.com/MohZeh/Darban-OVPN/internal/caindex"
 	"github.com/MohZeh/Darban-OVPN/internal/certcheck"
+	"github.com/MohZeh/Darban-OVPN/internal/clijson"
 	"github.com/MohZeh/Darban-OVPN/internal/geo"
 	"github.com/MohZeh/Darban-OVPN/internal/identity"
 	"github.com/MohZeh/Darban-OVPN/internal/ledger"
@@ -48,6 +50,7 @@ const usage = `Usage:
   darban-core index --pki DIR --view VIEW [options]
   darban-core index --pki DIR --view serials -- SERIAL...
   darban-core json < RECORDS
+  darban-core cli status|result [options] < RECORDS
   darban-core geo COMMAND [options]
   darban-core linkd [options]
   darban-core mgmt COMMAND [options]
@@ -66,6 +69,9 @@ Views of the CA database (index.txt), its certificates and the CRL, as records f
   pending  revoked clients the CRL does not list yet
   crl      whether the CRL and the database agree (exit 1 and the reason when not)
   serials  the state of each certificate named by its serial, by its place among them
+  json     darban list --json: the clients as one JSON document (internal/clijson)
+  expiring darban expiring: the certificates, and with --users the users' time limits, ending within --days days,
+           as text, or as one JSON document with --json
 
 Options:
   --now EPOCH            the time to judge expiry by; default: now
@@ -83,6 +89,13 @@ Options:
   --style NAME=VALUE     table: a colour or symbol of lib/ui.sh, by its name there; may be repeated
   --ca-key FILE          table: first a record of whether this key is the one of --ca-cert, "cakey ok" or
   --ca-cert FILE                "cakey unknown" when openssl must tell
+  --days N               expiring: how many days ahead to look (default 30)
+  --users DIR            expiring: the users' folder, with --identity FILE, to list the time limits that end soon
+  --json                 expiring: one JSON document, not text
+
+cli status reads the records of the diagnostics ("check GROUP LEVEL TEXT", "network CIDR CONNECTED|-") and writes
+darban status --json. cli result --command NAME --status ok|partial|failed --exit N [--reason WHY] reads the records
+of an action and writes its result as JSON. Both fail, and write nothing, on a record they do not know.
 
 json turns the records of an action (lib/darban/core.sh, record) on standard input into a JSON array, one object a
 record. A record of a kind it does not know, or with the wrong number of fields, fails it, and nothing is written.
@@ -120,6 +133,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 			break
 		}
 		err = records.JSON(stdin, stdout)
+	case "cli":
+		err = cli(args[1:], stdout)
 	case "geo":
 		return geo.Run(args[1:], stdout, stderr)
 	case "linkd":
@@ -164,7 +179,9 @@ func index(args []string, stdout io.Writer) error {
 	flags := flag.NewFlagSet("index", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	var o caindex.Options
-	var view, now, online, management, caKey, caCert string
+	var view, now, online, management, caKey, caCert, usersDir, identityFile string
+	var days int
+	var asJSON bool
 	var t caindex.TableOptions
 	style := styleFlag{}
 	flags.StringVar(&o.PKI, "pki", "", "")
@@ -184,6 +201,10 @@ func index(args []string, stdout io.Writer) error {
 	flags.Var(style, "style", "")
 	flags.StringVar(&caKey, "ca-key", "", "")
 	flags.StringVar(&caCert, "ca-cert", "", "")
+	flags.IntVar(&days, "days", 30, "")
+	flags.StringVar(&usersDir, "users", "", "")
+	flags.StringVar(&identityFile, "identity", "", "")
+	flags.BoolVar(&asJSON, "json", false, "")
 	if err := flags.Parse(args); err != nil || o.PKI == "" || o.WarnDays < 0 {
 		return errUsage
 	}
@@ -202,7 +223,11 @@ func index(args []string, stdout io.Writer) error {
 	// Every argument is checked before the PKI is read: a mistake in the command line is a usage error, whatever is
 	// on the disk.
 	switch view {
-	case "list", "stats", "pending", "serials":
+	case "list", "stats", "pending", "serials", "json":
+	case "expiring":
+		if days < 0 || days > 36500 || (usersDir == "") != (identityFile == "") {
+			return errUsage
+		}
 	case "table":
 		if (caKey == "") != (caCert == "") {
 			return errUsage
@@ -215,14 +240,14 @@ func index(args []string, stdout io.Writer) error {
 		return errUsage
 	}
 	t.Style = style
-	if view == "table" && management != "" && online == "" {
+	if (view == "table" || view == "json") && management != "" && online == "" {
 		// The same answer as --online, asked of the management interface here (lock and deadline of internal/mgmt):
 		// when it cannot answer, nobody is online, as with an empty list.
 		t.Online = map[string]bool{}
 		if reply, err := mgmt.Exchange(mgmt.FromConf(management), "status 3", 10*time.Second); err == nil {
 			t.Online = mgmt.Names(reply)
 		}
-	} else if view == "table" && online != "" {
+	} else if (view == "table" || view == "json") && online != "" {
 		names, err := onlineNames(online)
 		if err != nil {
 			return err
@@ -250,6 +275,23 @@ func index(args []string, stdout io.Writer) error {
 		caindex.Stats(w, idx, o)
 	case "serials":
 		caindex.Serials(w, idx, flags.Args())
+	case "json":
+		// One document, written whole or not at all; the records writer has nothing to say here.
+		return clijson.List(stdout, idx, o, t)
+	case "expiring":
+		var ends []users.Ending
+		if usersDir != "" {
+			store := &users.Store{Dir: usersDir, Identity: &identity.Store{Path: identityFile}}
+			var err error
+			if ends, err = store.Ending(identity.Request{Channel: identity.Root}, o.Now, days); err != nil {
+				return err
+			}
+		}
+		doc := clijson.Expiring(idx, o, ends, days)
+		if asJSON {
+			return clijson.ExpiringJSON(stdout, doc)
+		}
+		return clijson.ExpiringText(stdout, doc)
 	case "pending":
 		// As before, a CRL that cannot be read is said by the exit status alone: every caller has its own words.
 		if err := caindex.Pending(w, idx, o); err != nil {
@@ -305,3 +347,38 @@ var errSilent = silentError{}
 type silentError struct{}
 
 func (silentError) Error() string { return "" }
+
+// cli is darban-core cli: the JSON of a command that is not a list, from the records Bash wrote.
+func cli(args []string, stdout io.Writer) error {
+	if len(args) == 0 {
+		return errUsage
+	}
+	flags := flag.NewFlagSet("cli", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	var command, status, reason string
+	var exit int
+	var now int64
+	flags.StringVar(&command, "command", "", "")
+	flags.StringVar(&status, "status", "", "")
+	flags.StringVar(&reason, "reason", "", "")
+	flags.IntVar(&exit, "exit", -1, "")
+	flags.Int64Var(&now, "now", time.Now().Unix(), "")
+	if err := flags.Parse(args[1:]); err != nil || flags.NArg() != 0 {
+		return errUsage
+	}
+	given := map[string]bool{}
+	flags.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	switch args[0] {
+	case "status":
+		if given["command"] || given["status"] || given["reason"] || given["exit"] {
+			return errUsage
+		}
+		return clijson.Status(stdin, stdout, now)
+	case "result":
+		if command == "" || status == "" || exit < 0 || given["now"] {
+			return errUsage
+		}
+		return clijson.Result(stdin, stdout, command, status, exit, reason)
+	}
+	return errUsage
+}

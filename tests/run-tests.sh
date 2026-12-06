@@ -7118,6 +7118,156 @@ test_users_and_profiles_in_the_menu() {
     has 'the user stays' $'\tکیان\n' "$(users_of get --id "$user")"$'\n'
 }
 
+# The commands without the menu (G7, #111): stdout alone, as a program reads it, and a field of its JSON.
+cli_stdout() { bash "$E/manager.sh" "$@" 2>/dev/null </dev/null; }
+json_at() { python3 -c 'import json, sys
+d = json.load(sys.stdin)
+print(eval(sys.argv[1], {"d": d}))' "$1"; }
+user_id() { users_of list --search "$1" --per-page 500 | awk -F '\t' -v n="$1" '$1 == "user" && $6 == n {print $2}'; }
+test_commands_without_the_menu() {
+    # G7: darban user and darban profile do what menu 2 does, as the same actions, with no question. The exit status is
+    # 0 when it is done, 1 when it failed, 2 for a mistake in the command, 3 when it is done in part (N30-13). A name
+    # that two users have is never taken for one of them, and a name with a line break never reaches a file.
+    local out rc id user lena omid tablet tab2 plan count files
+    template_server
+    out=$(mgr user create Kian); rc=$?
+    rc_is 'user create makes a user' 0 "$rc"
+    has 'and says what it made' 'created' "$out"
+    id=$(cn_of Kian)
+    rc_is 'its certificate is valid' V "$(state_row "$id")"
+    ok_if 'its profile is kept on the server' test -s "$E/clients/$id.ovpn"
+    user=$(user_id Kian)
+    [[ $user =~ ^[0-9a-f]{32}$ ]]; rc_is 'it is a user with that profile' 0 "$?"
+    has 'whose profile is its certificate' $'profile\t'"$id"$'\tactive' "$(users_of get --id "$user")"
+    out=$(cli_stdout user create Sara --json); rc=$?
+    rc_is 'with --json the exit status is the same' 0 "$rc"
+    [[ $(json_at 'd["version"]' <<<"$out") == 1 && $(json_at 'd["status"]' <<<"$out") == ok && $(json_at 'd["command"]' <<<"$out") == 'user create' ]]; rc_is 'the result is one JSON document' 0 "$?"
+    has 'with the records of what was made' '"kind":"client"' "$out"
+    mgr user create Lena --volume 1000 --days 30 --reset 30d --start created >/dev/null; rc_is 'a user made with limits of its own' 0 "$?"
+    lena=$(user_id Lena)
+    has 'has them' $'\t1000\t30d\t30\tat\t' "$(users_of get --id "$lena")"
+    plan=$(users_of plan-create --name Monthly --kind base --bytes 500 --days 30 | awk -F '\t' '{print $2}')
+    mgr user create Omid --plan "$plan" >/dev/null; rc_is 'a user made from a plan' 0 "$?"
+    omid=$(user_id Omid)
+    has 'has its values' $'\t'"$plan"$'\t500\tnever\t30\tfirst\t' "$(users_of get --id "$omid")"
+
+    # Refused before anything is issued.
+    count=$(wc -l <"$PKI/index.txt")
+    out=$(mgr user create Bad --plan ffffffffffffffffffffffffffffffff); rc_is 'a plan that is not there is refused' 1 "$?"
+    out=$(mgr user create Bad --days 99999); rc_is 'so is a limit the store refuses' 1 "$?"
+    out=$(mgr user create Kian); rc_is 'a name with a valid certificate is refused' 1 "$?"
+    has 'and said' 'it still has a valid certificate' "$out"
+    [[ $(wc -l <"$PKI/index.txt") == "$count" ]]; rc_is 'no certificate was issued for any of them' 0 "$?"
+
+    # A name with a line break or a carriage return never reaches a file (G4/G20).
+    files=$(find "$E/clients" -type f | wc -l)
+    out=$(mgr user create $'x\nup /bin/sh'); rc_not0 'a name with a line break is refused' "$?"
+    out=$(mgr user create $'x\r\nscript-security 2'); rc_not0 'so is one with a carriage return' "$?"
+    out=$(mgr profile add Kian $'x\nup /bin/sh'); rc_not0 'a profile name with a line break is refused' "$?"
+    out=$(mgr profile add Kian $'x\r\nscript-security 2'); rc_not0 'and one with a carriage return' "$?"
+    out=$(mgr user rename Kian $'x\r\nscript-security 2'); rc_not0 'a user is not renamed to one' "$?"
+    [[ $(find "$E/clients" -type f | wc -l) == "$files" && $(wc -l <"$PKI/index.txt") == "$count" ]]; rc_is 'no file is made, no certificate issued' 0 "$?"
+    has 'and the user keeps its name' $'\tKian\n' "$(users_of get --id "$user")"$'\n'
+
+    # By name, only when exactly one user has it.
+    mgr user create Twin1 >/dev/null; mgr user create Twin2 >/dev/null
+    users_of rename --id "$(user_id Twin2)" --name Twin1 >/dev/null
+    out=$(mgr user rename Twin1 Other); rc_is 'a name two users have is refused' 1 "$?"
+    has 'and said' 'More than one user is called' "$out"
+    [[ $(user_id Twin1 | wc -l) == 2 ]]; rc_is 'both keep it' 0 "$?"
+    out=$(mgr user rename Nobody Other); rc_is 'a name no user has is refused' 1 "$?"
+    out=$(mgr user rename Kian Kian2); rc_is 'a name finds its user' 0 "$?"
+    mgr user rename "$user" Kian >/dev/null; rc_is 'an ID finds it too' 0 "$?"
+
+    # Days and volume are added to what the store holds under its lock.
+    out=$(mgr user add-days Lena 5); rc_is 'days are added' 0 "$?"
+    has 'and the sum is said' 'duration is now 35' "$out"
+    mgr user add-volume Lena 500 >/dev/null
+    has 'volume too' $'\t1500\t30d\t35\tat\t' "$(users_of get --id "$lena")"
+    out=$(cli_stdout user add-days Lena 1 --json)
+    [[ $(json_at 'd["records"][0]["fields"]["value"]' <<<"$out") == 36 ]]; rc_is 'the JSON has the new number of days' 0 "$?"
+    out=$(mgr user add-days Kian 5); rc_is 'a user with no time limit has none to add to' 1 "$?"
+    has 'and says so' 'no time limit' "$out"
+    out=$(mgr user add-volume Lena 1152921504606846976); rc_is 'a sum above the largest volume is refused' 1 "$?"
+    has 'nothing changed' $'\t1500\t30d\t36\tat\t' "$(users_of get --id "$lena")"
+
+    # Profiles.
+    out=$(mgr profile add Kian tablet); rc_is 'a profile is added' 0 "$?"
+    tablet=$(cn_of 'Kian tablet')
+    rc_is 'with a certificate of its own' V "$(state_row "$tablet")"
+    has 'the user holds both' $'profile\t'"$tablet"$'\tactive' "$(users_of get --id "$user")"
+    count=$(wc -l <"$PKI/index.txt")
+    out=$(mgr profile add Kian TABLET); rc_is 'a name another profile of the user has is refused' 1 "$?"
+    out=$(mgr profile add Nobody); rc_is 'a user that is not there is refused' 1 "$?"
+    [[ $(wc -l <"$PKI/index.txt") == "$count" ]]; rc_is 'before any certificate is issued' 0 "$?"
+    out=$(mgr profile rename tablet phone --user Kian); rc_is 'a profile is renamed, by its name in its user' 0 "$?"
+    has 'it is called so' $'\tphone\n' "$(users_of get --id "$user")"$'\n'
+    out=$(mgr profile rename phone tablet); rc_is 'a profile name needs the user' 1 "$?"
+    out=$(mgr profile rename "$tablet" tablet); rc_is 'an ID does not' 0 "$?"
+    out=$(mgr profile share "$tablet" --user Kian); rc_is 'a profile is shared' 0 "$?"
+    has 'it is kept on the server' "$E/clients/$tablet.ovpn" "$out"
+    has 'with the commands that fetch it' 'scp -P 2222' "$out"
+    out=$(mgr profile share "$tablet" --protocol tcp); rc_is 'a protocol the server does not listen on is refused' 1 "$?"
+
+    # Permanent things need --yes.
+    out=$(mgr profile revoke "$tablet"); rc_is 'revoking without --yes is a usage error' 2 "$?"
+    has 'it says why' 'Say --yes' "$out"
+    out=$(mgr profile remove "$tablet" --user Kian); rc_is 'so is removing' 2 "$?"
+    rc_is 'nothing was revoked' V "$(state_row "$tablet")"
+    out=$(mgr profile revoke "$tablet" --yes); rc_is 'a profile is revoked' 0 "$?"
+    has 'and it says so' 'Revoked' "$out"
+    rc_is 'its certificate with it' R "$(state_row "$tablet")"
+    out=$(cli_stdout profile revoke "$tablet" --yes --json); rc=$?
+    rc_is 'revoking it again fails' 1 "$rc"
+    [[ $(json_at 'd["status"]' <<<"$out") == failed && $(json_at 'd["exit"]' <<<"$out") == 1 ]]; rc_is 'and the JSON says failed, with exit 1' 0 "$?"
+    out=$(mgr profile remove "$tablet" --yes --user Kian); rc_is 'a revoked profile is removed' 0 "$?"
+    lacks 'and no longer listed' "$tablet" "$(users_of get --id "$user")"
+
+    # A half-done result is never exit 0 (N30-13).
+    out=$(DARBAN_TEST_FAIL=users_create bash "$E/manager.sh" user create Parto --json 2>/dev/null </dev/null); rc=$?
+    rc_is 'a user that could not be made is a partial result, exit 3' 3 "$rc"
+    [[ $(json_at 'd["status"]' <<<"$out") == partial && $(json_at 'd["exit"]' <<<"$out") == 3 ]]; rc_is 'the JSON says partial' 0 "$?"
+    has 'with a record of kind partial' '"kind":"partial"' "$out"
+    rc_is 'its certificate is issued' V "$(state_row "$(cn_of Parto)")"
+    mgr profile add Kian second >/dev/null
+    tab2=$(cn_of 'Kian second')
+    out=$(DARBAN_TEST_FAIL=users_change mgr profile remove "$tab2" --yes --user Kian); rc_is 'a profile revoked but not removed is partial too' 3 "$?"
+    rc_is 'it is revoked' R "$(state_row "$tab2")"
+    out=$(mgr profile remove "$tab2" --yes --user Kian); rc_is 'the same command finishes it' 0 "$?"
+    lacks 'and it is no longer listed' "$tab2" "$(users_of get --id "$user")"
+    out=$(mgr profile remove "$id" --yes); rc_is 'an active profile is revoked and removed, found by its ID alone' 0 "$?"
+    rc_is 'its certificate is revoked' R "$(state_row "$id")"
+
+    # The JSON of the lists.
+    out=$(cli_stdout list --json); rc=$?
+    rc_is 'list --json succeeds' 0 "$rc"
+    [[ $(json_at 'd["version"]' <<<"$out") == 1 && $(json_at 'd["kind"]' <<<"$out") == list ]]; rc_is 'it is the list, version 1' 0 "$?"
+    [[ $(json_at '[c["name"] for c in d["clients"] if c["id"] == "'"$(cn_of Lena)"'"][0]' <<<"$out") == Lena ]]; rc_is 'with the name of each client' 0 "$?"
+    [[ $(json_at 'd["hidden"] >= 3' <<<"$out") == True ]]; rc_is 'revoked ones are counted, not listed' 0 "$?"
+    out=$(cli_stdout list --all --json)
+    [[ $(json_at '[c["state"] for c in d["clients"] if c["id"] == "'"$id"'"][0]' <<<"$out") == revoked ]]; rc_is 'with --all they are listed' 0 "$?"
+    out=$(cli_stdout status --json)
+    [[ $(json_at 'd["kind"]' <<<"$out") == status && $(json_at 'len(d["checks"]) == sum(d["counts"].values())' <<<"$out") == True ]]; rc_is 'status --json has each check once' 0 "$?"
+    [[ $(json_at 'd["vpn_network"]["cidr"] + " " + str(d["vpn_network"]["pool_size"])' <<<"$out") == '10.8.0.0/24 253' ]]; rc_is 'and the VPN network, with its addresses' 0 "$?"
+    [[ $(json_at 'd["vpn_network"]["free"] is None or d["vpn_network"]["free"] == 253 - d["vpn_network"]["connected"]' <<<"$out") == True ]]; rc_is 'and the free ones are what the connected leave' 0 "$?"
+    out=$(mgr expiring); rc_is 'expiring succeeds' 0 "$?"
+    has 'and says when nothing is near' 'Nothing expires within 30 days.' "$out"
+    out=$(mgr expiring --days 36500)
+    has 'the certificates are listed' 'Certificates' "$out"
+    has 'and the time limit of a user that has started' 'Users with a time limit' "$out"
+    has 'by its name' 'Lena' "$out"
+    out=$(cli_stdout expiring --days 36500 --json)
+    [[ $(json_at 'd["days"]' <<<"$out") == 36500 && $(json_at 'len(d["users"]) >= 1' <<<"$out") == True ]]; rc_is 'the same as JSON' 0 "$?"
+
+    # A mistake in the command is exit 2, before anything is read.
+    for args in user 'user create' 'user rename Kian' 'user add-days Kian abc' 'user add-days Kian 0' 'user create A --bogus' 'user create A B' \
+        'profile add' 'profile revoke x' 'profile share x --protocol ftp' 'profile rename a' 'expiring --days x' 'expiring now' '--json user create A'; do
+        out=$(mgr $args); rc_is "usage: $args" 2 "$?"
+    done
+    has 'it shows how the commands are used' 'Usage: darban user create' "$(mgr user)"
+    out=$(mgr user --help); rc_is 'help is not an error' 0 "$?"
+}
+
 test_persons_from_ssh_and_in_the_backup() {
     # G19a: root's own commands on the identity directory. An owner gets a password typed twice, or a one-time code
     # for the first sign-in instead; there is never a default one (H7). The core refuses a weak password. A damaged

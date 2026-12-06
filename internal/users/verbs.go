@@ -255,6 +255,11 @@ type NewProfile struct {
 type NewUser struct {
 	Name, Owner, Plan string
 	Profiles          []NewProfile
+	// Limits given by value, which win over the plan's: nil, or "" for Reset and Start, is not given. Start is
+	// StartFirst or StartCreated.
+	Volume       *uint64
+	Duration     *int
+	Reset, Start string
 }
 
 // Create is the verb users.create: a user with its profiles, each the certificate of one device. The owner and
@@ -266,24 +271,10 @@ func (s *Store) Create(req identity.Request, in NewUser) (UserView, error) {
 		return out, err
 	}
 	err = s.write(req, "users.create", func(d identity.Decision) error {
-		if err := s.ownerOK(d, in.Owner); err != nil {
-			return err
-		}
 		now := s.now()
-		u := &User{Format: FormatVersion, Name: name, Owner: in.Owner, Engine: Engine, Status: Active, Version: 1,
-			Created: now, Reset: ResetNever, Start: StartFirst, Profiles: []Profile{}}
-		if in.Plan != "" {
-			plan, err := s.plan(in.Plan)
-			if err != nil {
-				return err
-			}
-			if plan.Kind != Base {
-				return fmt.Errorf("%w: a user is made from a base plan, not an add-on", identity.ErrInvalid)
-			}
-			u.Plan, u.Volume, u.Duration, u.Reset = plan.ID, plan.Volume, plan.Duration, plan.Reset
-			if plan.Start == StartCreated {
-				u.Start, u.Started = StartAt, now
-			}
+		u, err := s.newUser(d, name, in, now)
+		if err != nil {
+			return err
 		}
 		ix, _, err := s.loadIndex()
 		if err != nil {
@@ -311,6 +302,81 @@ func (s *Store) Create(req identity.Request, in NewUser) (UserView, error) {
 		return nil
 	})
 	return out, err
+}
+
+// newUser is the user Create writes, without its ID and profiles, after every check: the owner, the plan, and the
+// limits given by value. It writes nothing.
+func (s *Store) newUser(d identity.Decision, name string, in NewUser, now int64) (*User, error) {
+	if err := s.ownerOK(d, in.Owner); err != nil {
+		return nil, err
+	}
+	u := &User{Format: FormatVersion, Name: name, Owner: in.Owner, Engine: Engine, Status: Active, Version: 1,
+		Created: now, Reset: ResetNever, Start: StartFirst, Profiles: []Profile{}}
+	if in.Plan != "" {
+		plan, err := s.plan(in.Plan)
+		if err != nil {
+			return nil, err
+		}
+		if plan.Kind != Base {
+			return nil, fmt.Errorf("%w: a user is made from a base plan, not an add-on", identity.ErrInvalid)
+		}
+		u.Plan, u.Volume, u.Duration, u.Reset = plan.ID, plan.Volume, plan.Duration, plan.Reset
+		if plan.Start == StartCreated {
+			u.Start, u.Started = StartAt, now
+		}
+	}
+	if err := in.applyLimits(u, now); err != nil {
+		return nil, err
+	}
+	return u, nil
+}
+
+// CheckCreate runs every check of Create, under the store's lock, and writes nothing: a caller that issues a
+// certificate before it makes the user asks it first, so a plan or a limit the store refuses stops it before anything
+// is issued. Create checks them again.
+func (s *Store) CheckCreate(req identity.Request, in NewUser) error {
+	name, err := cleanName(in.Name)
+	if err != nil {
+		return err
+	}
+	return s.write(req, "users.create", func(d identity.Decision) error {
+		_, err := s.newUser(d, name, in, s.now())
+		return err
+	})
+}
+
+// applyLimits puts the limits given by value on a new user, after those of its plan. Each is checked as the verb that
+// sets it later checks it, so a user is never made with a value the owner could not set.
+func (in NewUser) applyLimits(u *User, now int64) error {
+	if in.Volume != nil {
+		if *in.Volume > MaxVolume {
+			return fmt.Errorf("%w: a volume is at most %d bytes", identity.ErrInvalid, uint64(MaxVolume))
+		}
+		u.Volume = *in.Volume
+	}
+	if in.Duration != nil {
+		if *in.Duration < 0 || *in.Duration > MaxDays {
+			return fmt.Errorf("%w: a duration is 0 to %d days", identity.ErrInvalid, MaxDays)
+		}
+		u.Duration = *in.Duration
+	}
+	switch in.Reset {
+	case "":
+	case ResetNever, Reset30:
+		u.Reset = in.Reset
+	default:
+		return fmt.Errorf("%w: %q is not a reset", identity.ErrInvalid, in.Reset)
+	}
+	switch in.Start {
+	case "":
+	case StartFirst:
+		u.Start, u.Started = StartFirst, 0
+	case StartCreated:
+		u.Start, u.Started = StartAt, now
+	default:
+		return fmt.Errorf("%w: %q is not a start", identity.ErrInvalid, in.Start)
+	}
+	return nil
 }
 
 // ownerOK checks the owner of a new user. Sales makes only buyers' users. The owner and operators give a user to no
@@ -472,6 +538,43 @@ func (s *Store) SetDuration(req identity.Request, id string, days int) (UserView
 	}
 	return s.change(req, "users.set_duration", id, func(u *User) error {
 		u.Duration = days
+		return nil
+	})
+}
+
+// AddDays is the verb users.set_duration, as an addition: days more, on top of the user's days as they are under the
+// lock, never as the caller last saw them. A user with no time limit has none to add to, and the sum stays within
+// MaxDays; either is refused, and nothing is written.
+func (s *Store) AddDays(req identity.Request, id string, days int) (UserView, error) {
+	if days < 1 || days > MaxDays {
+		return UserView{}, fmt.Errorf("%w: days to add are 1 to %d", identity.ErrInvalid, MaxDays)
+	}
+	return s.change(req, "users.set_duration", id, func(u *User) error {
+		if u.Duration == 0 {
+			return fmt.Errorf("%w: this user has no time limit, so there is nothing to add days to", identity.ErrInvalid)
+		}
+		if u.Duration+days > MaxDays {
+			return fmt.Errorf("%w: a duration is at most %d days", identity.ErrInvalid, MaxDays)
+		}
+		u.Duration += days
+		return nil
+	})
+}
+
+// AddVolume is the verb users.set_volume, as an addition: bytes more, on top of the volume under the lock. As with
+// AddDays, a user with no volume limit has none to add to, and the sum stays within MaxVolume.
+func (s *Store) AddVolume(req identity.Request, id string, bytes uint64) (UserView, error) {
+	if bytes < 1 || bytes > MaxVolume {
+		return UserView{}, fmt.Errorf("%w: bytes to add are 1 to %d", identity.ErrInvalid, uint64(MaxVolume))
+	}
+	return s.change(req, "users.set_volume", id, func(u *User) error {
+		if u.Volume == 0 {
+			return fmt.Errorf("%w: this user has no volume limit, so there is nothing to add bytes to", identity.ErrInvalid)
+		}
+		if u.Volume+bytes > MaxVolume {
+			return fmt.Errorf("%w: a volume is at most %d bytes", identity.ErrInvalid, uint64(MaxVolume))
+		}
+		u.Volume += bytes
 		return nil
 	})
 }

@@ -26,11 +26,17 @@ this server. DIR is the users' folder, FILE the identity directory. "-" stands f
   get --id USER
            prints "user ID STATUS OWNER PLAN VOLUME RESET DURATION START STARTED VERSION NAME", then
            "profile ID STATUS CA_ID NAME" for each profile that is not removed
-  create --name NAME [--owner PERSON] [--plan PLAN] [--profile CN --ledger DIR]
-           a user, with the profile of a certificate issued already, whose CA its record names; prints "user ID"
+  create --name NAME [--owner PERSON] [--plan PLAN] [--bytes N] [--days N] [--reset R] [--start S] [--profile CN --ledger DIR]
+           a user, with the profile of a certificate issued already, whose CA its record names; prints "user ID".
+           --bytes, --days, --reset (never|30d) and --start (first|created) win over the plan's values
   rename --id USER --name NAME
   set-volume --id USER --bytes N             0 is no limit
   set-duration --id USER --days N            0 is no limit
+  create-check --name NAME [the options of create but --profile and --ledger]
+           runs every check of create, and writes nothing: a refusal as create would give it, or no output
+  add-volume --id USER --bytes N             N more bytes, on the volume as it is when the store is locked
+  add-days --id USER --days N                N more days; both refuse a user with no limit to add to
+           each prints "user ID VERSION", then "limit volume|duration NEW"
   set-start --id USER --start first|created|EPOCH
   set-reset --id USER --reset never|30d
   profile-name --id USER [--name NAME]
@@ -90,7 +96,10 @@ var commands = map[string][2][]string{
 	"migrate":        {{"pki", "ledger", "server-serial"}, nil},
 	"list":           {nil, {"search", "status", "page", "per-page", "shares"}},
 	"get":            {{"id"}, nil},
-	"create":         {{"name"}, {"owner", "plan", "profile", "ledger"}},
+	"create":         {{"name"}, {"owner", "plan", "profile", "ledger", "bytes", "days", "reset", "start"}},
+	"create-check":   {{"name"}, {"owner", "plan", "bytes", "days", "reset", "start"}},
+	"add-volume":     {{"id", "bytes"}, nil},
+	"add-days":       {{"id", "days"}, nil},
 	"rename":         {{"id", "name"}, nil},
 	"set-volume":     {{"id", "bytes"}, nil},
 	"set-duration":   {{"id", "days"}, nil},
@@ -206,8 +215,22 @@ func run(args []string, stdout io.Writer) error {
 		for _, p := range u.Profiles {
 			w.Write("profile", p.ID, p.Status, dash(p.CAID), p.Name)
 		}
-	case "create":
-		in := NewUser{Name: o("name"), Owner: o("owner"), Plan: o("plan")}
+	case "create", "create-check":
+		in := NewUser{Name: o("name"), Owner: o("owner"), Plan: o("plan"), Reset: o("reset"), Start: o("start")}
+		if given["bytes"] {
+			bytes, err := strconv.ParseUint(o("bytes"), 10, 64)
+			if err != nil {
+				return fmt.Errorf("%w: not a number of bytes: %q", identity.ErrInvalid, o("bytes"))
+			}
+			in.Volume = &bytes
+		}
+		if given["days"] {
+			days, err := number(o("days"))
+			if err != nil {
+				return err
+			}
+			in.Duration = &days
+		}
 		if given["profile"] != given["ledger"] {
 			return errUsage
 		}
@@ -217,6 +240,10 @@ func run(args []string, stdout io.Writer) error {
 				return err
 			}
 			in.Profiles = []NewProfile{p}
+		}
+		if args[0] == "create-check" {
+			err = store.CheckCreate(root, in)
+			break
 		}
 		var u UserView
 		if u, err = store.Create(root, in); err != nil {
@@ -231,6 +258,28 @@ func run(args []string, stdout io.Writer) error {
 			return fmt.Errorf("%w: not a number of bytes: %q", identity.ErrInvalid, o("bytes"))
 		}
 		err = changedUser(store.SetVolume(root, o("id"), bytes))
+	case "add-volume":
+		var bytes uint64
+		if bytes, err = strconv.ParseUint(o("bytes"), 10, 64); err != nil {
+			return fmt.Errorf("%w: not a number of bytes: %q", identity.ErrInvalid, o("bytes"))
+		}
+		var u UserView
+		if u, err = store.AddVolume(root, o("id"), bytes); err != nil {
+			return err
+		}
+		w.Write("user", u.ID, strconv.FormatUint(u.Version, 10))
+		w.Write("limit", "volume", strconv.FormatUint(u.Volume, 10))
+	case "add-days":
+		var days int
+		if days, err = number(o("days")); err != nil {
+			return err
+		}
+		var u UserView
+		if u, err = store.AddDays(root, o("id"), days); err != nil {
+			return err
+		}
+		w.Write("user", u.ID, strconv.FormatUint(u.Version, 10))
+		w.Write("limit", "duration", strconv.Itoa(u.Duration))
 	case "set-duration":
 		var days int
 		if days, err = number(o("days")); err != nil {

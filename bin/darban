@@ -62,6 +62,8 @@ source /usr/local/lib/darban/modules/settings.sh
 source /usr/local/lib/darban/modules/tool.sh
 # shellcheck source=lib/darban/persons.sh
 source /usr/local/lib/darban/modules/persons.sh
+# shellcheck source=lib/darban/cli.sh
+source /usr/local/lib/darban/modules/cli.sh
 # shellcheck source=lib/darban/health.sh
 source /usr/local/lib/darban/modules/health.sh
 # shellcheck source=lib/darban/blocked.sh
@@ -98,8 +100,8 @@ Usage: darban [--no-clear] [COMMAND]
 
 Commands:
   (none)     interactive menu
-  list       print the client table; --all includes revoked clients
-  status     print the diagnostics checklist
+  list       print the client table; --all includes revoked clients; --json prints it as JSON
+  status     print the diagnostics checklist; --json prints it as JSON, with the free addresses of the VPN network
   repair-crl publish a fresh CRL and finish an interrupted revocation
   connected  list the clients connected right now
   update     check for a new release and install it
@@ -112,6 +114,11 @@ Commands:
              (or --ca-from <profile.ovpn>); --resume or --rollback a restore that stopped; --acknowledge
   persons    the persons of the web panel: persons list | add-owner [--setup-link] | reset-password ID
              | reset-2fa ID
+  user       users without the menu: user create | rename | add-days | add-volume (darban user --help)
+  profile    their profiles without the menu: profile add | rename | revoke | remove | share (darban profile --help)
+  expiring   what expires soon: certificates, and the time limits of users; --days N
+  (the commands above that change something, and expiring, print JSON with --json; exit status 0 done, 1 failed,
+             2 usage, 3 done in part)
   version    print the version
   help       show this help
 
@@ -130,6 +137,7 @@ main() {
         case $1 in
             --no-clear) UI_CLEAR=0 ;;
             --all) LIST_ALL=1 ;;
+            --json) LIST_JSON=1 ;;
             -h|--help|help) usage; exit 0 ;;
             -V|--version|version) printf '%s\n' "$DARBAN_VERSION"; exit 0 ;;
             about) about_text; exit 0 ;;
@@ -155,6 +163,14 @@ main() {
                 shift
                 run_action persons_command "$@"
                 exit "$ACTION_RC" ;;
+            # The commands without the menu (lib/darban/cli.sh). They take the rest of the line as their own, and read it
+            # before anything else is: a mistake in it is exit status 2, whatever the server is.
+            user|profile|expiring)
+                cmd=$1
+                shift
+                cli_parse "$cmd" "$@" || exit $?
+                CLI_ARGS=("$@")
+                break ;;
             # For systemd only: the jobs of connection events, which need nothing of the menu.
             events|sweep|events-setup)
                 darban_require_root || exit 1
@@ -168,9 +184,10 @@ main() {
         shift
     done
     if (( LIST_ALL )) && [[ $cmd != list ]]; then printf -- '--all only works with list.\n\n' >&2; usage >&2; exit 2; fi
+    if (( LIST_JSON )) && [[ $cmd != list && $cmd != status ]]; then printf -- '--json only works with list and status here; the other commands take it after their own name.\n\n' >&2; usage >&2; exit 2; fi
     ui_init
-    # darban list checks the CA key with the darban-core call that lays out its table (scr_list).
-    if [[ $cmd == list ]]; then setup later; else setup; fi
+    # darban list checks the CA key with the darban-core call that lays out its table (scr_list), which its JSON does not.
+    if [[ $cmd == list ]] && (( ! LIST_JSON )); then setup later; else setup; fi
     # A restore that stopped half way is finished first; Diagnostics only report it.
     if [[ -f $DARBAN_RESTORE_JOURNAL && $cmd != restore && $cmd != status ]]; then
         run_action act_restore_resume || true
@@ -178,14 +195,16 @@ main() {
         SERVER_CHECK_LATER=0
     fi
     # Diagnostics, updates and removal must work on a broken server; these two cannot.
-    if [[ -n $SERVER_PROBLEM ]] && [[ $cmd == list || $cmd == repair-crl || $cmd == connected || $cmd == welcome || $cmd == enable-events ]]; then
+    if [[ -n $SERVER_PROBLEM ]] && [[ $cmd == list || $cmd == repair-crl || $cmd == connected || $cmd == welcome || $cmd == enable-events || $cmd == user || $cmd == profile || $cmd == expiring ]]; then
         fail "$SERVER_PROBLEM"
         info 'Details: sudo darban status'
         exit 1
     fi
     case $cmd in
-        list) run_action scr_list; exit "$ACTION_RC" ;;
-        status) run_action act_health; exit "$ACTION_RC" ;;
+        list) if (( LIST_JSON )); then run_action cli_list_json; else run_action scr_list; fi; exit "$ACTION_RC" ;;
+        status) if (( LIST_JSON )); then run_action cli_status_json; else run_action act_health; fi; exit "$ACTION_RC" ;;
+        user|profile) cli_command || exit $?; exit 0 ;;
+        expiring) run_action cli_expiring_run; exit "$ACTION_RC" ;;
         repair-crl) run_action scr_repair_crl; exit "$ACTION_RC" ;;
         connected) run_action scr_connected; exit "$ACTION_RC" ;;
         welcome) welcome; exit 0 ;;

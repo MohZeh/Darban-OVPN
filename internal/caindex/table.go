@@ -166,7 +166,11 @@ func lastSeen(cn string, online map[string]bool, events bool, us string, now int
 	return fmt.Sprintf("%d d ago", seconds/86400)
 }
 
-// profileKept is [[ -s $OUT_DIR/<name>.ovpn ]]: a file there, by its link too, that is not empty.
+// ProfileKept is [[ -s $OUT_DIR/<name>.ovpn ]]: a file there, by its link too, that is not empty.
+func (t TableOptions) ProfileKept(cn string) bool {
+	return t.profileKept(cn)
+}
+
 func (t TableOptions) profileKept(cn string) bool {
 	if t.Profiles == "" {
 		return false

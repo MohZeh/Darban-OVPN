@@ -12,8 +12,10 @@ check() {
     esac
     if [[ $1 == bad || $1 == warn ]]; then HEALTH_PROBLEMS+=("$(printf '  %s%s%s %s' "$color" "$symbol" "$C_RESET" "$(with_action "$2")")"); fi
     printf '  %s%s%s %s\n' "$color" "$symbol" "$C_RESET" "$(with_action "$2")" || true
+    # The same line as a record, for darban status --json: its group, its level and its text.
+    { record check "$HEALTH_GROUP" "$1" "${2//[$'\t\n']/ }"; } 2>/dev/null || true
 }
-group() { printf '\n %s%s%s\n' "$C_GROUP" "$1" "$C_RESET" || true; }
+group() { HEALTH_GROUP=$1; printf '\n %s%s%s\n' "$C_GROUP" "$1" "$C_RESET" || true; }
 server_ca_file() {
     # The file "ca" of server.conf names, from the server's folder when the path is relative.
     local file
@@ -334,6 +336,21 @@ act_health() {
     fi
     # The exit status tells a script or a monitor the same thing the checklist tells a person.
     (( HEALTH_BAD == 0 ))
+}
+act_status_records() {
+    # act_status_records: the diagnostics of act_health as records, check <group> <level> <text>, and the VPN network:
+    # network <A.B.C.0/24> <clients connected now, or - when the server cannot say>. Its text goes nowhere. Returns what
+    # act_health returns: 0 when no check is bad. No network record when server.conf names no single /24.
+    local rc=0 net rows count=-
+    act_health >/dev/null || rc=$?
+    net=$(darban_conf_net 2>/dev/null) || net=''
+    if valid_ipv4 "${net:-}"; then
+        if engine_sessions_available && rows=$(engine_sessions 2>/dev/null); then
+            count=$(grep -c . <<<"$rows") || count=0
+        fi
+        record network "$net/24" "$count"
+    fi
+    return "$rc"
 }
 scr_health_view() {
     # Diagnostics in the menu: one line that says whether all is well, then only what needs attention, and the

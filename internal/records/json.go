@@ -50,6 +50,13 @@ var Kinds = map[string][]string{
 	"restored":         {"created"},
 	"updated":          {"version"},
 	"restored_version": {"version"},
+	// The commands of users and profiles without the menu (darban user, darban profile): a user made, renamed or
+	// given a limit; a profile added to a user, renamed or removed; and what a command that stopped half way did
+	// and did not do.
+	"user":    {"id", "event"},
+	"member":  {"user", "profile", "event"},
+	"limit":   {"user", "what", "value"},
+	"partial": {"what", "id", "detail"},
 }
 
 // MaxInput is the most JSON reads.

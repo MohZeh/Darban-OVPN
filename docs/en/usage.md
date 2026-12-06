@@ -107,6 +107,41 @@ Open **9 Setup**:
 
 See [what each one removes](advanced.md#what-removal-does).
 
+## Commands without the menu
+
+For a script, or a program that manages this server, everything menu 2 does with users and profiles has a command that asks no question. Each is the same action the menu runs, so it checks the same things.
+
+```bash
+sudo darban user create NAME [--plan ID] [--volume BYTES] [--days N] [--reset never|30d] [--start first|created]
+sudo darban user rename USER NAME
+sudo darban user add-days USER DAYS
+sudo darban user add-volume USER BYTES
+sudo darban profile add USER [NAME]
+sudo darban profile rename PROFILE NAME [--user USER]
+sudo darban profile revoke PROFILE --yes [--user USER]
+sudo darban profile remove PROFILE --yes [--user USER]
+sudo darban profile share PROFILE [--protocol auto|udp|tcp] [--user USER]
+sudo darban expiring [--days N]
+```
+
+- **Choosing a user or a profile.** Give an ID, as menu 2 shows it. A user can also be given by name, found as menu 2 searches; a profile by name only together with `--user`, among that user's profiles. A name that two users, or two profiles, have is an error, never a guess: nothing is changed, and the command lists the IDs.
+- **Limits.** `user create` takes a plan, or the limits themselves (bytes, days, volume reset, when the days start); a value given with a plan wins over the plan's. `add-days` and `add-volume` add to what the user has when the command runs, never to what you last saw. A user with no limit has nothing to add to, and the command refuses.
+- **Nothing is asked.** `revoke` and `remove` are permanent, so they need `--yes`. Without it nothing is changed and the exit status is 2. A profile that is still valid is revoked first by `remove`.
+- **Names.** A name with a line break or any other control character is refused, and no file is made. A name never goes into the profile as a directive of OpenVPN.
+- **`profile share`** keeps the profile on the server, with the copy for the SSH user, and prints the commands that fetch it, as menu 5 does. Temporary links stay in the menu.
+- **`expiring`** lists the valid certificates that end within `--days` days (30 by default, as the warning of `list`), and the users whose time limit, counted from its start, ends within that time or has ended.
+
+Add `--json` to any of these, and to `list` and `status`, for one JSON document on standard output instead of text; what the command says as it works goes to standard error. Every document has a `version` (1 now) and a `kind`, and a field is only ever added to it.
+
+| Command | `kind` | What it holds |
+|---|---|---|
+| `list --json` | `list` | `summary` (valid, revoked, expired, expiring soon), `clients` (ID, name, state, expiry, days left, last seen, connected, profile kept on the server, why it cannot be revoked), `hidden`, `pending` |
+| `status --json` | `status` | `ok`, `counts`, `checks` (group, level, text), and `vpn_network`: `cidr`, `pool_size` (253 for a /24), `connected` and `free`, which are `null` when the server cannot say who is connected |
+| `expiring --json` | `expiring` | `days`, `certificates`, `users` |
+| the commands that change something | `result` | `status` (`ok`, `partial`, `failed`), `exit`, `reason`, and `records` of what was done |
+
+**Exit status.** `0` it did what was asked. `1` it failed: nothing was changed, or it could not finish; the reason is printed (`reason` in JSON: `invalid`, `conflict`, `not_found`, `unavailable` or `error`). `2` a mistake in the command, such as a missing argument or no `--yes`: nothing was read and nothing was changed. `3` it is done in part: for example the certificate of a new user is issued, but the user was not made. The record of kind `partial` says what is left, and the text says it too; the exit status is never 0 then. `status` keeps its own: `1` when a check is bad, in text and in JSON.
+
 ## All commands
 
 ```bash
@@ -114,6 +149,10 @@ sudo darban                # menu
 sudo darban --no-clear     # menu that never clears the screen
 sudo darban list           # active clients
 sudo darban list --all     # including revoked clients
+sudo darban list --json    # the same as JSON (status --json, expiring --json too)
+sudo darban user ...       # users without the menu (see above)
+sudo darban profile ...    # their profiles without the menu
+sudo darban expiring       # what expires soon
 sudo darban connected      # clients connected right now
 sudo darban status         # diagnostics checklist
 sudo darban repair-crl     # publish a fresh blocklist and finish a revocation

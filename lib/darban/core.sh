@@ -80,7 +80,9 @@ run_action() {
     rc=$?
     set -e
     # An act_ function that did not finish stops its screen with its own code; the menu and the commands report it
-    # as 1, as before there were act_ functions, after the message the action printed.
+    # as 1, as before there were act_ functions, after the message the action printed. The commands of darban user and
+    # darban profile (lib/darban/cli.sh) read what it was in ACTION_RAW_RC.
+    ACTION_RAW_RC=$rc
     if (( rc >= ACT_INVALID && rc <= ACT_UNAVAILABLE )); then rc=1; fi
     ACTION_RUNNING=0
     DARBAN_INT=0
