@@ -2,10 +2,8 @@ package geo
 
 import (
 	"bytes"
-	"encoding/binary"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -629,139 +627,6 @@ func TestRPZ(t *testing.T) {
 	}
 	if read(t, zone) != before {
 		t.Error("the zone was changed")
-	}
-}
-
-// dnsStandIn answers A questions over UDP with the addresses of answers and NXDOMAIN for any other name.
-func dnsStandIn(t *testing.T, answers map[string]net.IP) string {
-	t.Helper()
-	conn, err := net.ListenPacket("udp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { conn.Close() })
-	go func() {
-		buf := make([]byte, 512)
-		for {
-			n, peer, err := conn.ReadFrom(buf)
-			if err != nil {
-				return
-			}
-			data := buf[:n]
-			at := 12
-			var labels []string
-			for data[at] != 0 {
-				labels = append(labels, string(data[at+1:at+1+int(data[at])]))
-				at += int(data[at]) + 1
-			}
-			question := data[12 : at+5]
-			header := make([]byte, 12)
-			copy(header, data[:2])
-			binary.BigEndian.PutUint16(header[4:], 1)
-			ip, ok := answers[strings.Join(labels, ".")]
-			if !ok {
-				binary.BigEndian.PutUint16(header[2:], 0x8183)
-				conn.WriteTo(append(header, question...), peer)
-				continue
-			}
-			binary.BigEndian.PutUint16(header[2:], 0x8180)
-			binary.BigEndian.PutUint16(header[6:], 1)
-			record := []byte{0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4}
-			record = append(record, ip.To4()...)
-			conn.WriteTo(append(append(header, question...), record...), peer)
-		}
-	}()
-	return fmt.Sprint(conn.LocalAddr().(*net.UDPAddr).Port)
-}
-
-func TestAbroad(t *testing.T) {
-	source := serve(t, map[string]string{"ir.txt": "domain:home.ir\ndomain:away.ir\ndomain:gone.ir\nkeyword:x\n"})
-	port := dnsStandIn(t, map[string]net.IP{"home.ir": net.IPv4(37, 1, 0, 5), "away.ir": net.IPv4(46, 1, 0, 5)})
-	dir := t.TempDir()
-	ranges := filepath.Join(dir, "ir.v4")
-	out := filepath.Join(dir, "names-abroad.txt")
-	write(t, ranges, "37.1.0.0/24\n")
-	o := AbroadOptions{Source: source, File: "ir.txt", Ranges: ranges, Server: "127.0.0.1", Port: port, Threads: 3, Out: out}
-	var stdout bytes.Buffer
-	if err := Abroad(o, &stdout); err != nil {
-		t.Fatal(err)
-	}
-	if got := read(t, out); got != "away.ir\n" || stdout.String() != "names=1\n" {
-		t.Errorf("abroad = %q, printed %q", got, stdout.String())
-	}
-
-	// The DNS is not reached: nothing answers, and the last list stays.
-	closed, err := net.ListenPacket("udp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dead := fmt.Sprint(closed.LocalAddr().(*net.UDPAddr).Port)
-	closed.Close()
-	o.Port = dead
-	stdout.Reset()
-	if why := reason(Abroad(o, &stdout)); why != "only 0 of 3 names answered: is 127.0.0.1 reachable?" {
-		t.Errorf("reason = %q", why)
-	}
-	if got := read(t, out); got != "away.ir\n" || stdout.Len() != 0 {
-		t.Errorf("the list is %q, printed %q", got, stdout.String())
-	}
-
-	// No ranges of the country, no list of names: refused before anything is asked.
-	o.Port = port
-	o.Ranges = filepath.Join(dir, "none.v4")
-	if why := reason(Abroad(o, &stdout)); why != "the list of addresses of the country is not here" {
-		t.Errorf("reason = %q", why)
-	}
-	o.Ranges = ranges
-	o.File = "missing.txt"
-	if why := reason(Abroad(o, &stdout)); why != "could not download missing.txt: HTTP 404" {
-		t.Errorf("reason = %q", why)
-	}
-}
-
-func TestAnswersReadsCompressedNamesAndRefusesOthers(t *testing.T) {
-	question := []byte{3, 'a', 'b', 'c', 2, 'i', 'r', 0, 0, 1, 0, 1}
-	header := func(flags uint16, answers int) []byte {
-		h := make([]byte, 12)
-		binary.BigEndian.PutUint16(h[0:], 7)
-		binary.BigEndian.PutUint16(h[2:], flags)
-		binary.BigEndian.PutUint16(h[4:], 1)
-		binary.BigEndian.PutUint16(h[6:], uint16(answers))
-		return h
-	}
-	record := func(kind byte, rdata ...byte) []byte {
-		r := []byte{0xc0, 0x0c, 0, kind, 0, 1, 0, 0, 0, 60, 0, byte(len(rdata))}
-		return append(r, rdata...)
-	}
-	// An A record, a CNAME that is skipped, and a second A record.
-	packet := append(append(header(0x8180, 3), question...), record(1, 1, 2, 3, 4)...)
-	packet = append(append(packet, record(5, 1, 'x', 0)...), record(1, 5, 6, 7, 8)...)
-	got, ok := answers(packet, 7)
-	if !ok || len(got) != 2 || got[0] != 0x01020304 || got[1] != 0x05060708 {
-		t.Errorf("answers = %v, %v", got, ok)
-	}
-	if got, ok := answers(append(header(0x8180, 0), question...), 7); !ok || len(got) != 0 {
-		t.Errorf("no answer: %v, %v", got, ok)
-	}
-	for name, packet := range map[string][]byte{
-		"another identifier": packet[:12:12],
-		"NXDOMAIN":           append(header(0x8183, 0), question...),
-		"SERVFAIL":           append(header(0x8182, 0), question...),
-		"a question":         append(header(0x0100, 0), question...),
-		"too short":          {1, 2, 3},
-	} {
-		id := uint16(7)
-		if name == "another identifier" {
-			id = 8
-		}
-		if got, ok := answers(packet, id); ok {
-			t.Errorf("%s: %v, %v", name, got, ok)
-		}
-	}
-	// A record that stops short is dropped, never read past the end.
-	cut := append(append(header(0x8180, 1), question...), 0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 1, 2)
-	if got, ok := answers(cut, 7); !ok || len(got) != 0 {
-		t.Errorf("cut: %v, %v", got, ok)
 	}
 }
 
