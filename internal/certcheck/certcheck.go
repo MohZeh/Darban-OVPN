@@ -410,32 +410,29 @@ func crl(w *records.Writer, o options) error {
 			der = block.Bytes
 		}
 	}
-	list, err := x509.ParseRevocationList(der)
+	list, err := parseCRL(der)
 	if err != nil {
 		return fmt.Errorf("%s: the CRL does not parse: %v", o.file, err)
 	}
 	next := "-"
-	if !list.NextUpdate.IsZero() {
-		next = epoch(list.NextUpdate)
+	if !list.next.IsZero() {
+		next = epoch(list.next)
 	}
 	signature := "none"
 	if o.ca != "" {
 		signature = "bad"
 		if cas, err := cafile.Read(o.ca); err == nil {
 			for _, ca := range cas {
-				if list.CheckSignatureFrom(ca) == nil {
+				if list.signedBy(ca) {
 					signature = "ok"
 				}
 			}
 		}
 	}
-	w.Write("crl", epoch(list.ThisUpdate), next, signature)
+	w.Write("crl", epoch(list.this), next, signature)
 	if o.serials {
-		for _, entry := range list.RevokedCertificateEntries {
-			if entry.SerialNumber == nil || entry.SerialNumber.Sign() < 0 {
-				return errors.New("a serial in the CRL is malformed")
-			}
-			w.Write("serial", strings.ToUpper(entry.SerialNumber.Text(16)))
+		for _, serial := range list.serials {
+			w.Write("serial", strings.ToUpper(serial.Text(16)))
 		}
 	}
 	return nil

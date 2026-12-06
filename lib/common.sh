@@ -650,6 +650,8 @@ darban_rollback_hint() {
 darban_verify_crl() {
     local file=$1 now exp start server_serial
     [[ -s $file ]] || { darban_error "CRL missing: $file"; return 1; }
+    # Without darban-core nothing of the CRL can be read, so it is never called complete.
+    [[ -x $DARBAN_CORE ]] || { darban_error "$DARBAN_CORE is missing, so the CRL cannot be compared with the CA database. Install the tool again."; return 1; }
     # One reading of the CRL: its signature, then its two dates.
     { darban_crl_facts "$file" --ca "$DARBAN_PKI/ca.crt" && [[ $DCR_SIGNATURE == ok ]]; } || { darban_error 'CRL signature verification failed.'; return 1; }
     [[ $DCR_NEXT =~ ^[0-9]+$ ]] || { darban_error 'Unreadable CRL nextUpdate.'; return 1; }
@@ -664,7 +666,6 @@ darban_verify_crl() {
     # two in one reading of each (internal/caindex, CheckCRL), where loops here took minutes with thousands of
     # revoked clients; it names an unreadable index before the server certificate, with the words used here before.
     server_serial=$(darban_server_serial 2>/dev/null) || server_serial=''
-    [[ -x $DARBAN_CORE ]] || { darban_error "$DARBAN_CORE is missing, so the CRL cannot be compared with the CA database. Install the tool again."; return 1; }
     "$DARBAN_CORE" index --pki "$DARBAN_PKI" --view crl --crl "$file" --now "$now" --server-serial "$server_serial" >/dev/null
 }
 darban_publish_crl() {

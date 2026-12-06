@@ -5,8 +5,10 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/pem"
 	"math/big"
 	"net"
@@ -560,5 +562,56 @@ func TestServed(t *testing.T) {
 		if rc := Run(args, strings.NewReader(""), &stdout, &stderr); rc != 2 {
 			t.Errorf("%q: rc %d", args, rc)
 		}
+	}
+}
+
+// makeV1CRL is a CRL as "openssl ca -gencrl" makes it from a configuration without crl_extensions: of version 1, which
+// x509.ParseRevocationList refuses.
+func makeV1CRL(t *testing.T, ca authority, last, next time.Time, serials ...int64) []byte {
+	t.Helper()
+	algorithm := pkix.AlgorithmIdentifier{Algorithm: asn1.ObjectIdentifier{1, 2, 840, 10045, 4, 3, 2}}
+	tbs := tbsList{Algorithm: algorithm, Issuer: asn1.RawValue{FullBytes: ca.cert.RawSubject}, ThisUpdate: last, NextUpdate: next}
+	for _, serial := range serials {
+		tbs.Revoked = append(tbs.Revoked, revokedEntry{Serial: big.NewInt(serial), Time: last})
+	}
+	tbsDER, err := asn1.Marshal(tbs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(tbsDER)
+	signature, err := ecdsa.SignASN1(rand.Reader, ca.key, digest[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := asn1.Marshal(struct {
+		TBS       asn1.RawValue
+		Algorithm pkix.AlgorithmIdentifier
+		Signature asn1.BitString
+	}{asn1.RawValue{FullBytes: tbsDER}, algorithm, asn1.BitString{Bytes: signature, BitLength: len(signature) * 8}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pemOf(t, "X509 CRL", der)
+}
+
+func TestACRLOfVersionOne(t *testing.T) {
+	ca := newCA(t, "TestCA")
+	foreign := newCA(t, "OtherCA")
+	dir := t.TempDir()
+	last, next := epochNow.Add(-time.Hour), epochNow.Add(time.Second)
+	file := write(t, dir, "v1.pem", makeV1CRL(t, ca, last, next, 0x0B))
+	rc, got, errText := call(t, "", "crl", "--file", file, "--ca", write(t, dir, "ca.crt", ca.pem), "--serials")
+	if rc != 0 || got["crl"][0] != "crl	"+itoa(last.Unix())+"	"+itoa(next.Unix())+"	ok" || len(got["serial"]) != 1 || got["serial"][0] != "serial	B" {
+		t.Fatalf("version 1: rc %d %q %q %s", rc, got["crl"], got["serial"], errText)
+	}
+	if _, got, _ := call(t, "", "crl", "--file", file, "--ca", write(t, dir, "other.crt", foreign.pem)); !strings.HasSuffix(got["crl"][0], "	bad") {
+		t.Fatalf("version 1, another CA: %q", got["crl"])
+	}
+	// None of its bytes may change unseen.
+	block, _ := pem.Decode(makeV1CRL(t, ca, last, next, 0x0B))
+	block.Bytes[len(block.Bytes)-3] ^= 0xFF
+	forged := write(t, dir, "forged.pem", pem.EncodeToMemory(block))
+	if rc, got, _ := call(t, "", "crl", "--file", forged, "--ca", write(t, dir, "ca2.crt", ca.pem)); rc == 0 && !strings.HasSuffix(got["crl"][0], "	bad") {
+		t.Fatalf("a changed signature: %q", got["crl"])
 	}
 }
