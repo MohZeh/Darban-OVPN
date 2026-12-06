@@ -458,9 +458,9 @@ darban_server_cert_pem() {
     fi
 }
 darban_server_cert_facts() {
-    # darban_cert_facts of the certificate OpenVPN serves, with the options given. Run in the caller's shell, not in
+    # darban_cert_facts of the certificate OpenVPN serves. Run in the caller's shell, not in
     # a pipeline: the answer is in DCF_.
-    darban_cert_facts - "$@" < <(darban_server_cert_pem)
+    darban_cert_facts - < <(darban_server_cert_pem)
 }
 darban_server_cert_end_epoch() { darban_server_cert_facts && printf '%s\n' "$DCF_NOT_AFTER"; }
 darban_server_serial() {
