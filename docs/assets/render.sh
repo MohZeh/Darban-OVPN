@@ -3,6 +3,8 @@
 # hero.png and the diagrams are drawn at double size and have transparent corners; the social preview does not.
 # Each image is then kept under 150 KB as a palette PNG made with libimagequant (pngquant, or Pillow's
 # LIBIMAGEQUANT method): 256 colours, and 144 for hero.png, which shows no visible banding at that size.
+# With pngquant: pngquant 144 --speed 1 --strip --floyd=0.6 for hero.png (full dithering takes it over 150 KB), and
+# pngquant 256 --speed 1 --strip for the others.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 browser=${1:-${BROWSER_BIN:-chromium}}
