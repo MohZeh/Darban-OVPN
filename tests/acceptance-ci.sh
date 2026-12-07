@@ -1048,7 +1048,12 @@ if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then echo "Link service exposure (systemd-
 curl -ksf -H 'Accept-Language: fa-IR,fa;q=0.9' "$url" | grep 'dir="rtl"' >/dev/null
 curl -ksf "$url/file" -o "$LOG/link.ovpn"
 grep -q '<key>' "$LOG/link.ovpn"
-grep -qx 'setenv FRIENDLY_NAME "accept1"' "$LOG/link.ovpn"
+# The app shows the name the profile is offered under. When part 1 ran here, accept1 was revoked and made again, and
+# the revoked client still has the name, so the new one is offered as darban- and the start of its ID (#186), apart
+# from the old, blocked files. Part 2 alone has the first accept1, offered under its own name.
+if [[ $PART == all ]]; then friendly="darban-$(cn_of accept1 | cut -c1-6)"; else friendly=accept1; fi
+grep -qx "setenv FRIENDLY_NAME \"$friendly\"" "$LOG/link.ovpn" \
+    || { echo "FAIL: the linked profile is not shown as $friendly: $(grep FRIENDLY_NAME "$LOG/link.ovpn")"; exit 1; }
 [[ $(curl -ks -o /dev/null -w '%{http_code}' "$url/file") == 200 ]]
 connect "$LOG/link.ovpn" "$LOG/link-client.log"
 for attempt in $(seq 1 30); do
