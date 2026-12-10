@@ -166,7 +166,7 @@ sudo darban settings pending              # the change that waits, and the secon
 sudo darban settings rollback             # gives it up now
 ```
 
-`KEY` is `port`, `routing` (`full` or `split`), `client_dns`, `vpn_network`, `data_ciphers`, `keepalive` or `verb`, as in `vpn_network=10.9.0.0`. A plan is good for 10 minutes; `apply` refuses it with the reason `plan_stale` when the settings changed since it was made. A `confirm` that comes too late gets `confirm_expired`, and the previous settings are back. While a change waits, nothing else changes these settings. A rollback that cannot finish says so (exit status 3), keeps the change waiting and tries again every 30 seconds. `--json` gives the document of kind `result`.
+`KEY` is `port`, `routing` (`full` or `split`), `client_dns`, `vpn_network`, `data_ciphers`, `keepalive` or `verb`, as in `vpn_network=10.9.0.0`. A plan is good for 10 minutes; `apply` refuses it with the reason `plan_stale` when the settings changed since it was made. A `confirm` that comes too late gets `confirm_expired`, and the previous settings are back. A change that stopped half way, for example because the process was killed, cannot be confirmed: `confirm` rolls it back and answers `conflict`. While a change waits, no other setting can be changed: the menu and `darban settings set` say so, the daily update of the lists waits for its next run, and only the very first link, which saves its port, cannot be made. A rollback that cannot finish says so (exit status 3), keeps the change waiting and tries again every 30 seconds. `--json` gives the document of kind `result`.
 
 ## All commands
 

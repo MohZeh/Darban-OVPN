@@ -431,11 +431,15 @@ config_write() {
 save_config() {
     # Unknown lines are kept; only the settings this tool owns are rewritten. Each one this process did not change is
     # written as the file holds it now, read again under the lock, so a change another session made meanwhile stays.
-    # A file darban-core could not judge is never written over: its values were not read (load_config).
-    local temp held=$CA_LOCKED
+    # A file darban-core could not judge is never written over: its values were not read (load_config). Nor is it
+    # written while a change of settings waits for its confirmation, whose rollback puts the whole file back
+    # (ACT_CONFLICT, and change_held says it): the last line of defence of the actions, which ask before they change
+    # anything.
+    local temp held=$CA_LOCKED rc=0
     if darban_failpoint save_config; then return 1; fi
     if (( CONFIG_UNCHECKED )); then darban_error "darban-core could not check $CONFIG_FILE, so nothing is saved over it."; return 1; fi
     ca_lock || return 1
+    change_held || { rc=$?; if (( ! held )); then ca_unlock; fi; return "$rc"; }
     # ca_lock read the file when it took the lock; a lock already held may be older than the last write under it.
     if (( held )); then config_reread; fi
     if (( CONFIG_UNCHECKED )); then darban_error "darban-core could not check $CONFIG_FILE, so nothing is saved over it."; return 1; fi
@@ -445,4 +449,12 @@ save_config() {
     { sync -- "$temp" 2>/dev/null || sync; } && mv -f -- "$temp" "$CONFIG_FILE" || return 1
     config_snapshot
     if (( ! held )); then ca_unlock; fi
+}
+save_setting() {
+    # save_setting <what to say when it cannot be written>: save_config for an action that changes nothing before it
+    # saves. ACT_CONFLICT: a change of settings waits, which save_config has said; 1: it could not be written.
+    local rc=0
+    save_config || rc=$?
+    if (( rc != 0 && rc != ACT_CONFLICT )); then fail "$1"; rc=1; fi
+    return "$rc"
 }

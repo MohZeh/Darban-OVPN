@@ -51,7 +51,8 @@ setup_menu() {
             # Unlocked: the installer's own CRL check takes the same lock and would wait for this one.
             1) menu_action 'About' about_text ;;
             2) menu_action 'Check for updates' scr_update_tool ;;
-            3) run_action act_toggle_update_notice; load_config ;;
+            # A change that was refused (a change of settings waits) says why: the screen is not drawn over it.
+            3) run_action act_toggle_update_notice; if (( ACTION_RC != 0 )); then redraw=0; fi; load_config ;;
             4) menu_action 'Restore previous version' scr_restore_previous ;;
             5) menu_action 'Uninstall this tool' uninstall_tool ;;
             6) menu_action 'Remove everything' remove_everything ;;

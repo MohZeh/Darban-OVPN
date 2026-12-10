@@ -34,7 +34,7 @@ tcp_port_program() {
 choose_link_port() {
     # The first free one is remembered, so links keep working on a port the firewall already allows. It is
     # checked again for each link: a panel installed later may have taken it.
-    local candidate local_port
+    local candidate local_port rc=0
     # With port-share, links use the OpenVPN TCP port, and the service listens on its local port only.
     if port_share_on; then
         local_port=$(conf_port_share)
@@ -53,7 +53,11 @@ choose_link_port() {
     fi
     if candidate=$(next_link_port); then
         LINK_PORT=$candidate
-        save_config || warn 'Could not save the link port.'
+        save_config || rc=$?
+        # The first link saves the port it picks. While a change of settings waits, it cannot, so it is not made:
+        # the change's rollback would forget the port, and the next link could take another.
+        if (( rc == ACT_CONFLICT )); then LINK_PORT=''; return "$rc"; fi
+        if (( rc != 0 )); then warn 'Could not save the link port.'; fi
         return 0
     fi
     fail "Ports ${LINK_PORT_CHOICES// /, } are all used by other programs. Choose one: Settings $S_CRUMB Link port."
@@ -280,6 +284,7 @@ act_port_share_off() {
     # and the link page has its own port. Record: setting port_share off.
     local udp=$1 tcp=$2
     ca_lock || return 1
+    change_held || return
     apply_listeners 'port sharing off' "$udp" "$tcp" '' || return 1
     port_share_service_off
     record setting port_share off
@@ -292,6 +297,7 @@ act_port_share_on() {
     # does not share it, or shares it but the link page did not start.
     local udp=$1 tcp=$2 local_port=$3 host=$4
     ca_lock || return 1
+    change_held || return
     port_share_dir_ready || { fail "Could not make $PORT_SHARE_DIR for OpenVPN. Nothing was changed."; rm -f -- "$PORT_SHARE_TMPFILES"; return 1; }
     if ! apply_listeners 'port sharing on' "$udp" "$tcp" "$local_port"; then
         rm -f -- "$PORT_SHARE_TMPFILES"; rm -rf -- "$PORT_SHARE_DIR"

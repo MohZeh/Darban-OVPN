@@ -10276,6 +10276,213 @@ STUB
     has 'and a partial record says DNS did not' $'partial\tdns\tvpn_network\tDNS on this server still answers on the old address' "$out"
 }
 
+# ---------- only a whole change is confirmed, and no setting is lost while one waits ----------
+g16_files() { cat "$E/cfg/config" "$E/cfg/domain" "$E/cfg/nat.nft" "$SERVER_CONF" 2>/dev/null | sha256sum; }
+test_g16_an_apply_killed_half_way_is_never_confirmed() {
+    # B5-04: the process of an apply dies after its record, or between two of its files. A confirm in time keeps
+    # nothing: it rolls the change back.
+    local out rc id before where
+    g16_network
+    before=$(g16_files)
+    for where in change_die_pending change_die_after_nat; do
+        id=$(g16_plan vpn_network=10.77.0.0)
+        out=$(DARBAN_TEST_FAIL=$where mgr settings apply "$id"); rc=$?
+        rc_not0 "$where: the apply dies" "$rc"
+        lacks "$where: it never says the change is applied" 'Applied.' "$out"
+        ok_if "$where: the change waits" test -s "$E/varlib/settings/pending/record"
+        ok_if "$where: without the mark of a whole change" test ! -e "$E/varlib/settings/pending/complete"
+        if [[ $where == change_die_after_nat ]]; then
+            grep -q '10\.77\.0\.0/24' "$E/cfg/nat.nft"; rc_is "$where: NAT is the new one" 0 "$?"
+            grep -q '^server 10\.8\.0\.0 ' "$SERVER_CONF"; rc_is "$where: and server.conf still the old one" 0 "$?"
+        fi
+        has "$where: pending says it is not complete" 'Not complete' "$(mgr settings pending)"
+        out=$(mgr settings confirm "$id" --json); rc=$?
+        rc_is "$where: a confirm in time fails" 1 "$rc"
+        has "$where: as a conflict" '"reason":"conflict"' "$(tr -d ' \n' <<<"$out")"
+        lacks "$where: never as confirmed" '"kind":"confirmed"' "$(tr -d ' \n' <<<"$out")"
+        [[ $before == "$(g16_files)" ]]; rc_is "$where: the old files are all back" 0 "$?"
+        [[ $(g16_outcomes_of "$id") == rolled_back ]]; rc_is "$where: one outcome, rolled back" 0 "$?"
+        ok_if "$where: nothing waits" test ! -e "$E/varlib/settings/pending"
+        out=$(mgr settings confirm "$id" --json); rc=$?
+        rc_is "$where: a second confirm fails too" 1 "$rc"
+        has "$where: with the same reason" '"reason":"conflict"' "$(tr -d ' \n' <<<"$out")"
+        has "$where: and the same words" 'The change was not complete' "$out"
+    done
+}
+test_g16_only_a_marked_change_is_confirmed_and_any_is_rolled_back() {
+    local out rc id before how
+    before=$(sha256sum <"$SERVER_CONF")
+    # A mark that cannot be written is a step that failed: rolled back, and nothing says applied.
+    id=$(g16_plan verb=4)
+    out=$(DARBAN_TEST_FAIL=change_complete mgr settings apply "$id" --json); rc=$?
+    rc_is 'an apply that cannot mark its change fails' 1 "$rc"
+    lacks 'with no applied record' '"kind":"applied"' "$(tr -d ' \n' <<<"$out")"
+    lacks 'and never says applied' 'Applied.' "$out"
+    has 'it says nothing was changed' 'Nothing was changed: the previous settings are back' "$out"
+    [[ $before == "$(sha256sum <"$SERVER_CONF")" ]]; rc_is 'the old settings are back' 0 "$?"
+    [[ $(g16_outcomes_of "$id") == rolled_back ]]; rc_is 'its outcome is rolled back' 0 "$?"
+    ok_if 'and nothing waits' test ! -e "$E/varlib/settings/pending"
+    # A whole change has the mark, and says how to keep it.
+    id=$(g16_plan verb=4)
+    mgr settings apply "$id" >/dev/null; rc_is 'an apply that works' 0 "$?"
+    ok_if 'marks its change' test -s "$E/varlib/settings/pending/complete"
+    out=$(mgr settings pending)
+    has 'pending says how to keep it' "sudo darban settings confirm $id" "$out"
+    lacks 'and not that it is incomplete' 'Not complete' "$out"
+    mgr settings rollback "$id" >/dev/null; rc_is 'the timer rolls a marked change back' 0 "$?"
+    [[ $before == "$(sha256sum <"$SERVER_CONF")" ]]; rc_is 'to the old settings' 0 "$?"
+    # A record without the mark, as the version before this one wrote it: the timer and the boot unit roll it back,
+    # and a confirm does not keep it.
+    for how in timer boot confirm; do
+        id=$(g16_plan verb=4)
+        mgr settings apply "$id" >/dev/null
+        rm -f "$E/varlib/settings/pending/complete"
+        case $how in
+            timer) mgr settings rollback "$id" >/dev/null; rc_is 'without the mark: the timer rolls it back' 0 "$?" ;;
+            boot) mgr settings rollback --boot >/dev/null; rc_is 'without the mark: the boot rolls it back' 0 "$?" ;;
+            confirm) mgr settings confirm "$id" >/dev/null; rc_is 'without the mark: a confirm is refused' 1 "$?" ;;
+        esac
+        [[ $before == "$(sha256sum <"$SERVER_CONF")" ]]; rc_is "without the mark, $how: the old settings are back" 0 "$?"
+        [[ $(g16_outcomes_of "$id") == rolled_back ]]; rc_is "without the mark, $how: the outcome is rolled back" 0 "$?"
+    done
+    # A rollback that stopped half way leaves a change that can no longer be confirmed.
+    id=$(g16_plan verb=4)
+    mgr settings apply "$id" >/dev/null
+    FAIL_RESTART=1 mgr settings rollback "$id" >/dev/null; rc_is 'a rollback whose restart fails is partial' 3 "$?"
+    out=$(FAIL_RESTART=1 mgr settings confirm "$id" --json); rc=$?
+    rc_is 'a confirm then rolls back, and is partial when that does not finish' 3 "$rc"
+    lacks 'never confirmed' '"kind":"confirmed"' "$(tr -d ' \n' <<<"$out")"
+    ok_if 'the change still waits' test -s "$E/varlib/settings/pending/record"
+    out=$(mgr settings confirm "$id" --json); rc=$?
+    rc_is 'the next confirm finishes the rollback and fails' 1 "$rc"
+    has 'as a conflict' '"reason":"conflict"' "$(tr -d ' \n' <<<"$out")"
+    [[ $(g16_outcomes_of "$id") == rolled_back ]]; rc_is 'with one outcome, rolled back' 0 "$?"
+}
+g16_writers() {
+    # g16_writers <action call>...: runs each action in one shell, as a screen would call it, and prints "<call>=<status>".
+    local call lines=('exec 3>/dev/null')
+    for call in "$@"; do lines+=("rc=0; $call >>\"\$E/writers.out\" 2>&1 || rc=\$?; echo \"$call=\$rc\""); done
+    action_harness "${lines[@]}" > "$E/writers.sh"
+    : > "$E/writers.out"
+    bash "$E/writers.sh" 2>/dev/null </dev/null
+}
+test_g16_no_writer_changes_anything_while_a_change_waits() {
+    # B5-15: a rollback puts the settings file and the address file back whole, so every writer of them refuses while a
+    # change waits, with ACT_CONFLICT (41), before it loads a rule, restarts a service or writes a file.
+    local out before call
+    local calls=(
+        'act_set_download_access host.example 2222 root'
+        'act_set_client_days 100'
+        'act_set_link_hours 6'
+        'act_toggle_update_notice'
+        'act_set_countries kz'
+        'act_set_country_mode no'
+        'act_block_address 1.2.3.4'
+        'act_update_lists'
+        'act_dns_server_on 10.8.0.1'
+        'act_dns_server_off'
+        'act_set_dns_upstream 9.9.9.9'
+        'act_dns_toggle DNS_DNSSEC dnssec'
+        'act_set_name_lists ads'
+        'act_own_name block add example.com'
+        'act_update_name_lists'
+        'act_set_tcp_mss 1400'
+        'act_set_link_port 8444'
+        'act_set_domain new.example.com'
+        'act_set_verb 4'
+        'act_port_share_leftovers_clear'
+        'save_config'
+    )
+    g16_network
+    sed -i '/^LINK_PORT=/d' "$E/cfg/config"
+    mkdir -p "$E/varlib/settings/pending"
+    before=$(g16_files)
+    : > "$STUB_LOG"
+    # The first link ever picks a port and saves it; in a harness of its own, since a refused link port stays in memory.
+    out=$(g16_writers choose_link_port)
+    has 'the first link, which saves its port, is refused' 'choose_link_port=41' "$out"
+    out=$(g16_writers "${calls[@]}")
+    for call in "${calls[@]}"; do has "$call is refused as a conflict" "$call=41" "$out"; done
+    has 'and says why' 'A change of settings waits for its confirmation' "$(cat "$E/writers.out")"
+    [[ $before == "$(g16_files)" ]]; rc_is 'no file changed' 0 "$?"
+    lacks 'no rule was loaded' 'nft ' "$(cat "$STUB_LOG")"
+    lacks 'no service was restarted' 'systemctl restart' "$(cat "$STUB_LOG")"
+    lacks 'nothing was installed' 'apt-get' "$(cat "$STUB_LOG")"
+    ok_if 'no list was downloaded' test ! -e "$E/cfg/geo/kz.v4"
+    # A link whose port is saved already writes nothing, and works.
+    echo 'LINK_PORT=8443' >> "$E/cfg/config"
+    has 'a link with a saved port is not held up' 'choose_link_port=0' "$(g16_writers choose_link_port)"
+    # The menu says the same, and goes back to its screen.
+    before=$(g16_files)
+    has 'the menu says why for how long shares last' 'waits for its confirmation' "$(menu '7\n3\n6\n0\n0\n')"
+    has 'and for the update notice' 'waits for its confirmation' "$(menu '9\n3\n0\n0\n')"
+    [[ $before == "$(g16_files)" ]]; rc_is 'and neither changes anything' 0 "$?"
+    # Once nothing waits, the writers work again.
+    rmdir "$E/varlib/settings/pending"
+    calls=(
+        'act_set_download_access host.example 2222 root'
+        'act_set_client_days 100'
+        'act_set_link_hours 6'
+        'act_toggle_update_notice'
+        'act_block_address 1.2.3.4'
+        'act_set_dns_upstream 9.9.9.9'
+        'act_dns_toggle DNS_DNSSEC dnssec'
+        'act_own_name block add example.com'
+        'act_set_tcp_mss 1400'
+        'act_set_link_port 8444'
+        'act_set_domain new.example.com'
+    )
+    out=$(g16_writers "${calls[@]}")
+    for call in "${calls[@]}"; do has "$call works again" "$call=0" "$out"; done
+}
+test_g16_settings_set_is_refused_whole_while_a_change_waits() {
+    local out rc id before end verb=3
+    # A setting changed before the plan stays through the change, and one changed after it too.
+    mgr settings set client_days=100 >/dev/null; rc_is 'a setting before the plan' 0 "$?"
+    for end in confirm rollback; do
+        verb=$((verb + 1))
+        id=$(g16_plan "verb=$verb")
+        mgr settings apply "$id" >/dev/null; rc_is "$end: a change waits" 0 "$?"
+        before=$(sha256sum <"$E/cfg/config")
+        out=$(mgr settings set link_hours=6 client_days=400 --json); rc=$?
+        rc_is "$end: settings set fails" 1 "$rc"
+        has "$end: as a conflict" '"reason":"conflict"' "$(tr -d ' \n' <<<"$out")"
+        has "$end: failed, with nothing changed" '"status":"failed"' "$(tr -d ' \n' <<<"$out")"
+        lacks "$end: and no partial record" '"kind":"partial"' "$(tr -d ' \n' <<<"$out")"
+        [[ $before == "$(sha256sum <"$E/cfg/config")" ]]; rc_is "$end: nothing changed" 0 "$?"
+        mgr settings "$end" "$id" >/dev/null; rc_is "$end: the change ends" 0 "$?"
+        mgr settings set link_hours=6 >/dev/null; rc_is "$end: then settings set works again" 0 "$?"
+        grep -q '^LINK_HOURS=6$' "$E/cfg/config"; rc_is "$end: and saves" 0 "$?"
+        grep -q '^CLIENT_CERT_DAYS=100$' "$E/cfg/config"; rc_is "$end: the setting from before the plan is there still" 0 "$?"
+        mgr settings set link_hours=12 >/dev/null
+    done
+}
+test_g16_a_change_that_begins_to_wait_while_a_writer_waits_for_the_lock() {
+    # The writer finds nothing waiting, then waits for the CA lock while another session applies a change: under the
+    # lock it asks again.
+    local out rc id before
+    g16_network
+    id=$(g16_plan verb=4)
+    before=$(sha256sum <"$E/cfg/config")
+    out=$(FLOCK_HOOK="FLOCK_HOOK= bash $E/manager.sh settings apply $id" mgr settings set link_hours=6 --json); rc=$?
+    rc_is 'settings set that waited for the lock is refused' 1 "$rc"
+    has 'as a conflict' '"reason":"conflict"' "$(tr -d ' \n' <<<"$out")"
+    ok_if 'the change does wait' test -s "$E/varlib/settings/pending/record"
+    [[ $before == "$(sha256sum <"$E/cfg/config")" ]]; rc_is 'and nothing was saved' 0 "$?"
+    mgr settings rollback "$id" >/dev/null
+    echo 'BLOCK_EXTRA=1.2.3.4/32' >> "$E/cfg/config"
+    id=$(g16_plan verb=4)
+    # The daily update of the lists meets the same: it is left for its next run, and that is no failure.
+    out=$(FLOCK_HOOK="FLOCK_HOOK= bash $E/manager.sh settings apply $id" mgr geo-update); rc=$?
+    rc_is 'the daily update that meets a change ends well' 0 "$rc"
+    has 'and says when it runs again' 'The next daily run updates them.' "$out"
+    : > "$STUB_LOG"
+    out=$(mgr geo-update); rc=$?
+    rc_is 'nor does one that starts while the change waits fail' 0 "$rc"
+    has 'it says the same' 'The next daily run updates them.' "$out"
+    lacks 'and loads no rule' 'nft ' "$(cat "$STUB_LOG")"
+}
+
 # ---------- G17: every setting through the machine interface ----------
 test_g17_group_two_through_the_interface_gives_the_menus_file() {
     # A setting of group 2 changed by darban settings set, as settings.set runs it, gives the file the same change in

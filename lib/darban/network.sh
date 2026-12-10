@@ -228,7 +228,7 @@ apply_listeners() {
     # apply_listeners <description> <udp port or ''> <tcp port or ''> <port-share local port or ''>: under the lock,
     # from the current server.conf, with the backup, restart and rollback of every change.
     local description=$1 udp=$2 tcp=$3 share=$4
-    new_conf_file || return 1
+    new_conf_file || return
     conf_listeners_file "$udp" "$tcp" "$share" "$CONF_TEMP" || { fail 'Could not prepare server.conf. Nothing was changed.'; return 1; }
     server_listeners "$CONF_TEMP" >/dev/null || { fail 'The prepared server.conf is not in a form this tool knows. Nothing was changed.'; return 1; }
     conf_apply "$description" "$CONF_TEMP"
@@ -306,6 +306,7 @@ act_set_listeners() {
     # OpenVPN listens there, under the CA lock, with a restart and a rollback; with end-share, the link page stops
     # sharing the TCP port it no longer has. Record: setting listeners <udp port or ->/<tcp port or ->.
     ca_lock || return 1
+    change_held || return
     apply_listeners "$1" "$2" "$3" "$4" || return 1
     if [[ ${5:-} == end-share ]]; then port_share_service_off; fi
     record setting listeners "${2:--}/${3:--}"
@@ -313,7 +314,9 @@ act_set_listeners() {
 }
 act_port_share_leftovers_clear() {
     # act_port_share_leftovers_clear: what a port-share turned off by hand left behind, under the CA lock.
+    # ACT_CONFLICT: a change of settings waits (the link page may need its port saved).
     ca_lock || return 1
+    change_held || return
     port_share_leftovers_clear
 }
 protocol_port() {
@@ -423,7 +426,7 @@ restart_notice() {
 conf_apply() {
     # conf_apply <description> <prepared file>: applies it with a backup, a restart and a rollback.
     local description=$1 temp=$2 backup rc=0
-    change_held || return 1
+    change_held || return
     server_listeners >/dev/null || return 1
     backup="$DARBAN_SERVER_CONF.darban-backup.$(date -u +%Y%m%dT%H%M%S.%N)"
     cp -a -- "$DARBAN_SERVER_CONF" "$backup" || return 1
@@ -445,7 +448,7 @@ new_conf_file() {
     # Taken before the file is read, so the change starts from the current configuration. A change that waits for its
     # confirmation (lib/darban/change.sh) holds server.conf until it is confirmed or rolled back.
     ca_lock || return 1
-    change_held || return 1
+    change_held || return
     CONF_TEMP=$(mktemp "$DARBAN_SERVER_DIR/.darban-serverconf.XXXXXXXX") || return 1
     darban_tmp_register "$CONF_TEMP"
 }
@@ -485,13 +488,13 @@ act_set_routing() {
     local dns item
     case $1 in
         split)
-            new_conf_file || return 1
+            new_conf_file || return
             awk '!($1=="push" && ($2=="\"redirect-gateway" || ($2=="\"dhcp-option" && $3=="DNS")))' "$DARBAN_SERVER_CONF" >"$CONF_TEMP"
             conf_apply 'split tunnel' "$CONF_TEMP"
             record setting routing split ;;
         full)
             dns=$(conf_dns)
-            new_conf_file || return 1
+            new_conf_file || return
             cat -- "$DARBAN_SERVER_CONF" >"$CONF_TEMP"
             engine_push 'redirect-gateway def1 bypass-dhcp' >>"$CONF_TEMP"
             if [[ -z $dns ]]; then
@@ -538,7 +541,7 @@ act_set_client_dns() {
     # not finish.
     local item
     valid_dns "$1" || { warn 'Enter one or two IPv4 addresses, such as 1.1.1.1 9.9.9.9.'; return "$ACT_INVALID"; }
-    new_conf_file || return 1
+    new_conf_file || return
     awk '!($1=="push" && $2=="\"dhcp-option" && $3=="DNS")' "$DARBAN_SERVER_CONF" >"$CONF_TEMP"
     for item in $1; do engine_push "dhcp-option DNS $item" >>"$CONF_TEMP"; done
     conf_apply "DNS $1" "$CONF_TEMP"
@@ -609,7 +612,7 @@ act_set_vpn_network() {
     if clash=$(subnet_conflict "$candidate"); then warn "$candidate/24 overlaps the existing route $clash. Nothing changed."; return "$ACT_CONFLICT"; fi
     # Everything is prepared before anything changes. Then NAT and server.conf change together, or not at all,
     # and Ctrl+C cannot stop it in between.
-    new_conf_file || return 1
+    new_conf_file || return
     conf_set_directive server "$candidate 255.255.255.0" "$CONF_TEMP" || { fail 'Could not prepare server.conf. Nothing was changed.'; return 1; }
     if [[ $DNS_SERVER == yes ]]; then
         sed -i "s#^push \"dhcp-option DNS ${current%.0}\.1\"\$#push \"dhcp-option DNS ${candidate%.0}.1\"#" "$CONF_TEMP" || return 1
@@ -679,7 +682,7 @@ act_set_ciphers() {
     # act_set_ciphers <AEAD ciphers, separated by colons>: data-ciphers of server.conf, with a restart and a rollback.
     # Record: setting data_ciphers <list>. ACT_INVALID: a cipher that would turn DCO off.
     valid_ciphers "$1" || { warn 'Enter only AES-256-GCM, AES-128-GCM and CHACHA20-POLY1305, separated by colons.'; return "$ACT_INVALID"; }
-    new_conf_file || return 1
+    new_conf_file || return
     conf_set_directive data-ciphers "$1" "$CONF_TEMP"
     conf_apply "data ciphers $1" "$CONF_TEMP"
     record setting data_ciphers "$1"
@@ -711,7 +714,7 @@ act_set_keepalive() {
     # act_set_keepalive <interval timeout>: keepalive of server.conf, with a restart and a rollback. Record: setting
     # keepalive <interval timeout>. ACT_INVALID: not two numbers, the second at least twice the first.
     valid_keepalive "$1" || { warn 'Enter two numbers such as 10 60; the second at least twice the first.'; return "$ACT_INVALID"; }
-    new_conf_file || return 1
+    new_conf_file || return
     conf_set_directive keepalive "$1" "$CONF_TEMP"
     conf_apply "keepalive $1" "$CONF_TEMP"
     record setting keepalive "$1"
@@ -736,7 +739,7 @@ scr_set_verb() {
 act_set_verb() {
     # act_set_verb <0 to 6>: verb of server.conf, with a restart and a rollback. Record: setting verb <n>.
     valid_verb "$1" || { warn 'Enter a number from 0 to 6.'; return "$ACT_INVALID"; }
-    new_conf_file || return 1
+    new_conf_file || return
     conf_set_directive verb "$1" "$CONF_TEMP"
     conf_apply "log detail $1" "$CONF_TEMP"
     record setting verb "$1"
@@ -748,7 +751,7 @@ mss_apply() {
     # and the rules loaded in one transaction. When anything fails, the rules, the file and the setting stay as they
     # were. Needs the lock.
     local nat=$CONFIG_DIR/nat.nft net iface nat_new nat_old old=$TCP_MSS
-    change_held || return 1
+    change_held || return
     config_checked || { fail "$CONFIG_WHY. Nothing was changed."; return 1; }
     if [[ ! -f $nat ]]; then
         fail 'NAT on this server was not set up by this tool, so it has no TCP MSS rule to change. Nothing was changed.'
@@ -797,10 +800,11 @@ scr_set_tcp_mss() {
 }
 act_set_tcp_mss() {
     # act_set_tcp_mss <MSS, or empty for the default>: the TCP MSS of the NAT rules, at once, under the CA lock.
-    # Record: setting tcp_mss <value or default>. ACT_INVALID: out of range; 1: nothing was changed.
+    # Record: setting tcp_mss <value or default>. ACT_INVALID: out of range; ACT_CONFLICT: a change of settings waits;
+    # 1: nothing was changed.
     if [[ -n $1 ]] && ! darban_valid_mss "$1"; then warn "Enter a whole number from $DARBAN_MSS_MIN to $DARBAN_MSS_MAX."; return "$ACT_INVALID"; fi
     ca_lock || return 1
-    mss_apply "$1" || return 1
+    mss_apply "$1" || return
     record setting tcp_mss "${1:-default}"
     audit "TCP MSS changed: ${1:-default $DARBAN_MSS_DEFAULT}"
     saved "TCP MSS $(mss_label)" 'at once, to new TCP connections'

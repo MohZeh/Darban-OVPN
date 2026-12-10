@@ -123,7 +123,7 @@ dns_push_file() {
     # dns_push_file <addresses>: server.conf in CONF_TEMP, pushing those DNS servers instead of the ones it pushes.
     local item
     config_checked || { fail "$CONFIG_WHY. Nothing was changed."; return 1; }
-    new_conf_file || return 1
+    new_conf_file || return
     awk '!($1=="push" && $2=="\"dhcp-option" && $3=="DNS")' "$DARBAN_SERVER_CONF" >"$CONF_TEMP" || return 1
     for item in $1; do engine_push "dhcp-option DNS $item" >>"$CONF_TEMP" || return 1; done
 }
@@ -243,9 +243,9 @@ scr_set_dns_server() {
 }
 act_dns_server_off() {
     # act_dns_server_off: clients ask the upstream DNS themselves again, with one restart of OpenVPN, and Unbound
-    # stops. Record: setting dns_server off. 1: it stays on.
+    # stops. Record: setting dns_server off. ACT_CONFLICT: a change of settings waits; 1: it stays on.
     local gateway
-    dns_push_file "$(dns_upstream)" || return 1
+    dns_push_file "$(dns_upstream)" || return
     conf_apply "DNS $(dns_upstream)" "$CONF_TEMP" || return 1
     ca_lock || return 1
     DNS_SERVER=no
@@ -269,11 +269,13 @@ act_dns_server_off() {
 }
 act_dns_server_on() {
     # act_dns_server_on <gateway, the server's address in the VPN>: Unbound installed if it is not, started, and
-    # clients told to ask it, with one restart of OpenVPN. Record: setting dns_server on. 1: nothing else was
-    # changed, or what it turned on went back.
+    # clients told to ask it, with one restart of OpenVPN. Record: setting dns_server on. ACT_CONFLICT: a change of
+    # settings waits; 1: nothing else was changed, or what it turned on went back.
     local gateway=$1 installed=0 record_root=0
     valid_ipv4 "$gateway" || { warn 'The gateway is not an IPv4 address.'; return "$ACT_INVALID"; }
     config_checked || { fail "$CONFIG_WHY. Nothing was changed."; return 1; }
+    # Before anything is installed; asked again under the lock.
+    change_held || return
     if ! unbound_installed || ! dns_root_data_installed; then
         info "Installing Unbound${S_ELL}"
         # dns-root-data holds the root key of DNSSEC: Unbound does not start without it, and only recommends it.
@@ -287,6 +289,7 @@ act_dns_server_on() {
         if (( record_root )); then record_added 'package dns-root-data'; fi
     fi
     ca_lock || return 1
+    change_held || return
     DNS_SERVER=yes
     # The blocked names chosen while it was off take effect with it.
     if names_in_use && ! names_zone_write; then warn "The blocked names are not used yet: $NAMES_WHY. Settings > DNS on this server > 9 makes them again."; fi
@@ -336,7 +339,7 @@ scr_set_dns_upstream() {
 act_set_dns_upstream() {
     # act_set_dns_upstream <one or two IPv4 addresses>: the DNS this server asks; Unbound takes it at once when DNS
     # on this server is on. DNS over TLS turns off when TLS cannot be checked with it. Record: setting
-    # dns_upstream <addresses>. ACT_INVALID: not one or two addresses.
+    # dns_upstream <addresses>. ACT_INVALID: not one or two addresses; ACT_CONFLICT: a change of settings waits.
     local old=$DNS_UPSTREAM old_tls=$DNS_TLS
     valid_dns "$1" || { warn 'Enter one or two IPv4 addresses, such as 1.1.1.1 9.9.9.9.'; return "$ACT_INVALID"; }
     DNS_UPSTREAM=$1
@@ -346,6 +349,7 @@ act_set_dns_upstream() {
     fi
     # Before the question of whether DNS on this server is on: another session may have turned it on or off meanwhile.
     ca_lock || return 1
+    change_held || return
     if [[ $DNS_SERVER != yes ]]; then
         save_config || { fail 'The setting could not be saved.'; return 1; }
         record setting dns_upstream "$DNS_UPSTREAM"
@@ -359,7 +363,8 @@ act_set_dns_upstream() {
 }
 act_dns_toggle() {
     # act_dns_toggle <DNS_TLS|DNS_FORCE|DNS_DNSSEC> <label>: one switch of DNS on this server turned the other way,
-    # applied to Unbound at once when it is on. Record: setting <setting> <yes|no>.
+    # applied to Unbound at once when it is on. Record: setting <setting> <yes|no>. ACT_CONFLICT: a change of settings
+    # waits.
     local name=$1 label=$2 old new force_was
     case $name in DNS_TLS|DNS_FORCE|DNS_DNSSEC) ;; *) warn "$name is not a switch of DNS on this server."; return "$ACT_INVALID" ;; esac
     old=${!name}
@@ -371,6 +376,7 @@ act_dns_toggle() {
     printf -v "$name" '%s' "$new"
     # Before the question of whether DNS on this server is on, as in act_set_dns_upstream.
     ca_lock || return 1
+    change_held || return
     if [[ $DNS_SERVER != yes ]]; then
         save_config || { fail 'The setting could not be saved.'; return 1; }
         record setting "$name" "$new"
