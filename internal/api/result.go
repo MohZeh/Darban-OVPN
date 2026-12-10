@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"slices"
 
 	v1 "github.com/MohZeh/Darban-OVPN/api/v1"
 	"github.com/MohZeh/Darban-OVPN/internal/clijson"
@@ -15,14 +16,49 @@ import (
 //   - a command that did something and not everything exits 3 and writes, for each thing left undone, a record of
 //     the kind "partial" (internal/records, which reads records all or nothing): the response is partial, never ok,
 //     with each of them in Partial;
-//   - any other exit is failed, and means nothing was changed: its reason gives the code.
+//   - any other exit is failed, and means nothing was changed: its reason gives the code;
+//   - after an effect nothing is failed. A command that started and did not say how it ended may have acted, so it is
+//     partial, with what "outcome"; one that acted, and whose result could not be read or built afterwards, is partial
+//     with what "result". Only a command that never ran is failed.
 //
-// The two other parts of the rule are the handlers': every act_ without a screen checks all its preconditions again
-// under the lock, and no "current state" is taken from the caller (no field of a request carries one).
+// The other parts of the rule are the handlers': every act_ without a screen checks all its preconditions again under
+// the lock, an irreversible effect's last of all, just before it, and no "current state" is taken from the caller (no
+// field of a request carries one).
 
 // partialKind is the record of a part left undone, of internal/records. Its fields are those of v1.Partial
 // (TestThePartialRecordIsTheFrames).
 const partialKind = "partial"
+
+// What a partial of the frame itself says in "what"; the others are darban's own (crl, links, user, setting and so on).
+const (
+	// partOutcome: whether the request acted, or how far, is not known. Its ID stays taken (finish).
+	partOutcome = "outcome"
+	// partResult: the request was done, and its result could not be read or built: it holds only what is known.
+	partResult = "result"
+	// partSession: a session is not as the verb leaves it: the connection of a revoked profile may still be open
+	// (profiles.revoke), or none was opened after the password was set (auth.setup).
+	partSession = "session"
+)
+
+// unknownEffect is the one partial of a request that may have acted. why is the frame's own words, never an output.
+func unknownEffect(why string) []v1.Partial {
+	return []v1.Partial{{What: partOutcome, ID: "-",
+		Detail: why + ", so whether it was done is not known: look at the state before asking again"}}
+}
+
+// effectUnknown reports whether list says so.
+func effectUnknown(list []v1.Partial) bool {
+	return slices.ContainsFunc(list, func(p v1.Partial) bool { return p.What == partOutcome })
+}
+
+// unread is the partial of a request that was done and whose result, of the object id, is not the whole one. A
+// request whose effect is not known has said more already.
+func unread(partial []v1.Partial, id, why string) []v1.Partial {
+	if effectUnknown(partial) {
+		return partial
+	}
+	return append(partial, v1.Partial{What: partResult, ID: id, Detail: why})
+}
 
 // reasons are the reasons of a failed command, as the errors the frame answers.
 var reasons = map[string]error{
@@ -38,8 +74,9 @@ var reasons = map[string]error{
 }
 
 // FromResult is what a command of darban did, as a handler returns it: its partial records for a command that exited
-// 3, nothing for one that exited 0, and the error of its reason for any other. A document whose status and exit do not
-// agree, or a partial without a record that says what was left, is a fault of the core, never a success.
+// 3, nothing for one that exited 0, and the error of its reason for one that failed. A document whose status and exit do
+// not agree, or a partial without a record that says what was left, is never a success, and never "nothing was
+// changed": its effect is not known.
 func FromResult(doc clijson.ResultDoc) ([]v1.Partial, error) {
 	switch {
 	case doc.Status == "ok" && doc.Exit == clijson.ExitOK:
@@ -52,12 +89,12 @@ func FromResult(doc clijson.ResultDoc) ([]v1.Partial, error) {
 			}
 			what, id, detail := r.Fields["what"], r.Fields["id"], r.Fields["detail"]
 			if what == nil || id == nil || detail == nil {
-				return nil, fmt.Errorf("%w: a partial record without its fields", ErrInternal)
+				return unknownEffect(doc.Command + " left something undone and did not say what"), nil
 			}
 			out = append(out, v1.Partial{What: *what, ID: *id, Detail: *detail})
 		}
 		if len(out) == 0 {
-			return nil, fmt.Errorf("%w: %s stopped half way without saying what it left undone", ErrInternal, doc.Command)
+			return unknownEffect(doc.Command + " stopped half way without saying what it left undone"), nil
 		}
 		return out, nil
 	case doc.Status == "failed" && doc.Exit != clijson.ExitOK && doc.Exit != clijson.ExitPartial:
@@ -70,5 +107,5 @@ func FromResult(doc clijson.ResultDoc) ([]v1.Partial, error) {
 		}
 		return nil, fmt.Errorf("%w: %s failed (%s)", ErrInternal, doc.Command, reason)
 	}
-	return nil, fmt.Errorf("%w: %s said %s with exit status %d", ErrInternal, doc.Command, doc.Status, doc.Exit)
+	return unknownEffect(fmt.Sprintf("%s said %s with exit status %d", doc.Command, doc.Status, doc.Exit)), nil
 }

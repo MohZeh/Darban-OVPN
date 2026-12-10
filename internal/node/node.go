@@ -33,12 +33,16 @@ type Engine interface {
 	Name() string
 	// Conns are the connections now. An engine that cannot say is an error.
 	Conns() ([]Conn, error)
-	// End ends the connection id. One that is not there is ErrNoConn.
+	// End ends the connection id. One that is not there is ErrNoConn; ErrNoAnswer means it may have ended. Any other
+	// error means nothing was ended.
 	End(id string) error
 }
 
 // ErrNoConn is a connection the engine does not have (now).
 var ErrNoConn = errors.New("no such connection")
+
+// ErrNoAnswer is an engine that was asked to end a connection and did not say whether it did.
+var ErrNoAnswer = errors.New("the engine did not confirm the end of the connection")
 
 // Node is one server and its engine.
 type Node struct {
@@ -87,8 +91,8 @@ func (n *Node) Sessions(owner Owner, reach func(person string, held bool) bool, 
 	return out, nil
 }
 
-// End ends the connection id, after it reads the connections again just before: the caller's list may be old, and
-// the ID may now be another connection's or none. Only one of a profile the caller reaches is ended; any other is
+// End ends the connection id, after it reads the connections, and who holds its profile, again just before: the
+// caller's list may be old, and the ID may now be another connection's or none, or the profile another person's. Only one of a profile the caller reaches is ended; any other is
 // ErrNoConn, as one that is not there (H5). It returns the connection it ended.
 func (n *Node) End(owner Owner, reach func(person string, held bool) bool, id string) (Conn, error) {
 	conns, err := n.Engine.Conns()

@@ -112,10 +112,15 @@ func authLogin(s *Service, c *Call) (Outcome, error) {
 	return Outcome{Result: granted(g), Target: g.Person}, nil
 }
 
-// authSetup is the verb auth.setup, before any session.
+// authSetup is the verb auth.setup, before any session. A password that was set and a session that did not open is
+// partial: the code is used, so the same request would only fail.
 func authSetup(s *Service, c *Call) (Outcome, error) {
 	p := c.Params.(*v1.AuthSetupParams)
 	g, err := s.Auth.Setup(auth.Setup{Code: p.Code, Password: p.Password, Channel: auth.Channel(p.Channel), Address: p.Address})
+	if err != nil && g.Person != "" {
+		return Outcome{Result: granted(g), Target: g.Person, Partial: []v1.Partial{{What: partSession, ID: g.Person,
+			Detail: "the password is set, but no session was opened: sign in with it"}}}, nil
+	}
 	if err != nil {
 		return Outcome{}, err
 	}

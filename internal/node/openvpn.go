@@ -1,7 +1,6 @@
 package node
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -48,6 +47,9 @@ func (o *OpenVPN) End(id string) error {
 		return fmt.Errorf("%w: %q", ErrNoConn, id)
 	}
 	reply, err := mgmt.Exchange(mgmt.FromConf(o.Conf), "client-kill "+id, o.timeout())
+	if mgmt.Sent(err) {
+		return fmt.Errorf("%w: %w", ErrNoAnswer, err)
+	}
 	if err != nil {
 		return err
 	}
@@ -59,7 +61,7 @@ func (o *OpenVPN) End(id string) error {
 			return fmt.Errorf("%w: %s", ErrNoConn, id)
 		}
 	}
-	return errors.New("the management interface did not confirm the end of the session")
+	return ErrNoAnswer
 }
 
 var (

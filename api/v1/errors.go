@@ -125,7 +125,7 @@ var Errors = []ErrorDef{
 	{NotFound, "DRB-CORE-204", "no such job or audit entry", []string{"internal/identity.ErrNotFound"}},
 	{"not_available", "DRB-CORE-205", "the verb is in the table, but the group that builds it has not landed",
 		[]string{"internal/identity.ErrNotBuilt"}},
-	{"request_id_used", "DRB-CORE-206", "this caller used the request_id for another request, or for one whose result is shown only once; nothing was done",
+	{"request_id_used", "DRB-CORE-206", "this caller used the request_id for another request, or for one whose result is shown only once, or is not kept any more; nothing was done",
 		[]string{"internal/api.ErrRequestIDUsed"}},
 	{"request_pending", "DRB-CORE-207", "the first request with this request_id has not answered, or stopped without an answer; this one did nothing; ask again after Until when there is one",
 		[]string{"internal/api.ErrRequestPending"}},

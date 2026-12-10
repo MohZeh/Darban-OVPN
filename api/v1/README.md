@@ -46,6 +46,11 @@ An answer has one of three statuses. Only `ok` is success:
 
 Exit 2 is a request that could not be read at all.
 
+`failed` means that nothing was changed. A request that acted, or may have, is never `failed`. Its `partial` then says so
+with one of three values of `what`: `outcome`, whether it was done is not known, so look at the state before asking again;
+`result`, it was done, and `result` holds only what is known; `session`, a connection or a session is not as the verb
+leaves it. [The design](../../docs/design/machine-api.md) has the cases.
+
 ## Error codes
 
 The table is `Errors` in [errors.go](errors.go). Every code is `DRB-<AREA>-<NNN>`, and
