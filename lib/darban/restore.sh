@@ -774,11 +774,12 @@ act_restore_apply() {
     # its CA when asked>: the staged and checked backup becomes this server's CA, clients and server files, under the
     # CA lock and a journal that a stop half way is finished or undone from. Record: restored <when>. 1: nothing on
     # this server was changed, or what changed was undone, or the cleanup is unfinished (restore --resume).
+    # ACT_CONFLICT: a change of settings waits for its confirmation, and nothing was changed.
     local stage=$1 created=$2 unverified=$3 history=$4 files=$1/files id tree
     # The lock refuses while a journal is there: another restore may have started while the question was open.
     ca_lock || { rm -rf -- "$stage"; info 'Nothing on this server was changed.'; return 1; }
     # A change of settings that waits for its confirmation would put its own server.conf back over the restored one.
-    if ! change_held; then ca_unlock; rm -rf -- "$stage"; info 'Nothing on this server was changed.'; return 1; fi
+    if ! change_held; then ca_unlock; rm -rf -- "$stage"; info 'Nothing on this server was changed.'; return "$ACT_CONFLICT"; fi
     DARBAN_RESTORE_OWNER=1
     restore_point locked
     # Under the lock, again: another session may have revoked or issued while the question was open.

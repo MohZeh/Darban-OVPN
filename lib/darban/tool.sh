@@ -364,7 +364,7 @@ act_toggle_update_notice() {
     # act_toggle_update_notice: whether the menu looks for a new release when it starts, turned the other way.
     # Record: setting update_check <yes|no>.
     if [[ $UPDATE_CHECK == yes ]]; then UPDATE_CHECK=no; else UPDATE_CHECK=yes; fi
-    save_config || { fail 'Could not save the setting.'; return 1; }
+    save_setting 'Could not save the setting.' || return
     record setting update_check "$UPDATE_CHECK"
     if [[ $UPDATE_CHECK == yes ]]; then
         ok 'The menu now looks for a new release when it starts, at most once an hour. Nothing is installed without your confirmation.'

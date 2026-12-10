@@ -82,6 +82,7 @@ names_commit() {
     if [[ $new_block == "$NAMES_BLOCK" ]]; then own_block=0; fi
     if [[ $new_allow == "$NAMES_ALLOW" ]]; then own_allow=0; fi
     ca_lock || return 1
+    change_held || return
     old_lists=$NAME_LISTS old_block=$NAMES_BLOCK old_allow=$NAMES_ALLOW
     if (( own_lists )); then NAME_LISTS=$new_lists; fi
     if (( own_block )); then NAMES_BLOCK=$new_block; fi
@@ -162,9 +163,11 @@ scr_set_name_lists() {
 act_set_name_lists() {
     # act_set_name_lists <abroad, ads and malware, any of them, separated by spaces>: the lists of names Unbound
     # blocks, each made first; one that cannot be made and was never there is left out. Record: setting name_lists
-    # <lists or none>. ACT_INVALID: another name; 1: nothing was changed.
+    # <lists or none>. ACT_INVALID: another name; ACT_CONFLICT: a change of settings waits; 1: nothing was changed.
     local list new kept=()
     for list in $1; do case $list in abroad|ads|malware) ;; *) warn 'Choose abroad, ads or malware.'; return "$ACT_INVALID" ;; esac; done
+    # Before a list is downloaded; names_commit asks again under the lock.
+    change_held || return
     for list in $1; do
         if [[ " $NAME_LISTS " == *" $list "* && -s $(name_list_file "$list") ]]; then kept+=("$list"); continue; fi
         info "Downloading the list $(name_list_title "$list")${S_ELL}"
@@ -179,7 +182,7 @@ act_set_name_lists() {
     done
     new="${kept[*]}"
     if [[ $new == "$NAME_LISTS" ]]; then fail 'Nothing was changed.'; return 1; fi
-    names_commit "$new" "$NAMES_BLOCK" "$NAMES_ALLOW" || return 1
+    names_commit "$new" "$NAMES_BLOCK" "$NAMES_ALLOW" || return
     if [[ -n $NAME_LISTS ]]; then
         systemctl enable --now darban-geo.timer >/dev/null 2>&1 || warn 'The daily update of the lists did not start. See: systemctl status darban-geo.timer'
     elif [[ -z $BLOCK_COUNTRIES ]]; then
@@ -235,7 +238,7 @@ act_own_name() {
         *) warn 'Choose add or remove.'; return "$ACT_INVALID" ;;
     esac
     if [[ $kind == block ]]; then block=$current; else allow=$current; fi
-    names_commit "$NAME_LISTS" "$block" "$allow" || return 1
+    names_commit "$NAME_LISTS" "$block" "$allow" || return
     record name "$kind" "$how" "$entry"
     audit "blocked names: $kind list $current"
     if [[ $how == remove ]]; then ok "Removed: $entry. $(names_effect)"; return 0; fi
@@ -246,8 +249,9 @@ scr_set_names_allow() { set_own_names allow; }
 act_update_name_lists() {
     # act_update_name_lists [daily]: a new copy of each list on. The daily job makes Iranian sites abroad again only
     # once a week, since it asks the upstream DNS for every name of Iran. 1: a list was not updated, and its last
-    # copy stays in use.
+    # copy stays in use. ACT_CONFLICT: a change of settings waits.
     local list failed=0 date age summary='' number=0 total=0
+    change_held || return
     if [[ -z $NAME_LISTS ]]; then info 'No name list is on. Item 6 turns them on.'; return 0; fi
     for list in $NAME_LISTS; do total=$((total + 1)); done
     for list in $NAME_LISTS; do
@@ -265,17 +269,25 @@ act_update_name_lists() {
             audit "blocked names: the list $(name_list_title "$list") was not updated: $NAMES_WHY"
         fi
     done
-    names_commit "$NAME_LISTS" "$NAMES_BLOCK" "$NAMES_ALLOW" || return 1
+    names_commit "$NAME_LISTS" "$NAMES_BLOCK" "$NAMES_ALLOW" || return
     (( ! failed )) || return 1
     for list in $NAME_LISTS; do summary+="${summary:+, }$(name_list_short "$list") $(name_list_value "$list" names) names"; done
     ok "The name lists are up to date: $summary."
 }
 geo_daily() {
-    # What darban-geo.timer runs each day: the lists of countries, then the name lists.
-    local rc=0
-    if [[ -n $BLOCK_COUNTRIES || -n $BLOCK_EXTRA || -z $NAME_LISTS ]]; then act_update_lists || rc=1; fi
-    if [[ -n $NAME_LISTS ]]; then act_update_name_lists daily || rc=1; fi
-    return "$rc"
+    # What darban-geo.timer runs each day: the lists of countries, then the name lists. Both save the settings, which a
+    # change that waits for its confirmation holds, as does one that began to wait during a download: they are left
+    # for the next run, and that is not a failure.
+    local countries=0 names=0
+    if change_waiting; then geo_daily_later; return 0; fi
+    if [[ -n $BLOCK_COUNTRIES || -n $BLOCK_EXTRA || -z $NAME_LISTS ]]; then act_update_lists || countries=$?; fi
+    if (( countries == ACT_CONFLICT )); then geo_daily_later; return 0; fi
+    if [[ -n $NAME_LISTS ]]; then act_update_name_lists daily || names=$?; fi
+    if (( names == ACT_CONFLICT )); then geo_daily_later; names=0; fi
+    (( countries == 0 && names == 0 ))
+}
+geo_daily_later() {
+    info 'The lists are not updated now: a change of settings waits for its confirmation. The next daily run updates them.'
 }
 names_health() {
     # Unbound has the zone of blocked names, and the lists are renewed.

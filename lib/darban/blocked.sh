@@ -68,7 +68,7 @@ blocked_apply() {
     # The list of blocked ranges from the settings in memory, then NAT from it, checked by nft and loaded in one
     # transaction. When anything fails, the rules that ran and both files stay as they were. Needs the lock.
     local nat=$CONFIG_DIR/nat.nft net iface cc lists=() block_new nat_new nat_old block_old had_block=0
-    change_held || return 1
+    change_held || return
     config_checked || { fail "$CONFIG_WHY.${BLOCKED_NOTE- Nothing was changed.}"; return 1; }
     if [[ ! -f $nat ]]; then
         fail "NAT on this server was not set up by this tool, so it cannot block destinations.${BLOCKED_NOTE- Nothing was changed.}"
@@ -127,6 +127,7 @@ blocked_commit() {
     if [[ $extra == "$BLOCK_EXTRA" ]]; then own_extra=0; fi
     if [[ -z $direct || $direct == "$COUNTRY_DIRECT" ]]; then own_direct=0; fi
     ca_lock || return 1
+    change_held || return
     old_countries=$BLOCK_COUNTRIES old_extra=$BLOCK_EXTRA old_direct=$COUNTRY_DIRECT
     if (( own_countries )); then BLOCK_COUNTRIES=$countries; fi
     if (( own_extra )); then BLOCK_EXTRA=$extra; fi
@@ -264,11 +265,13 @@ act_set_countries() {
     # act_set_countries <country codes, separated by spaces, or empty>: the countries whose addresses clients cannot
     # reach through this server, their lists downloaded first, applied at once. A list that cannot be downloaded
     # and was never there is left out. Record: setting countries <codes or none>. ACT_INVALID: not two-letter
-    # codes, or more than COUNTRIES_MAX; 1: nothing was changed.
+    # codes, or more than COUNTRIES_MAX; ACT_CONFLICT: a change of settings waits; 1: nothing was changed.
     local cc new parts=() kept=()
     read -ra parts <<<"$1"
     for cc in "${parts[@]}"; do [[ $cc =~ ^[a-z]{2}$ ]] || { warn 'Enter two-letter country codes such as kz, separated by spaces.'; return "$ACT_INVALID"; }; done
     if (( ${#parts[@]} > COUNTRIES_MAX )); then fail "At most $COUNTRIES_MAX countries can be blocked. Nothing was changed."; return "$ACT_INVALID"; fi
+    # Before a list is downloaded; blocked_commit asks again under the lock.
+    change_held || return
     for cc in "${parts[@]}"; do
         if [[ " $BLOCK_COUNTRIES " == *" $cc "* ]]; then kept+=("$cc"); continue; fi
         info "Downloading the list of $(country_name "$cc")..."
@@ -388,8 +391,10 @@ act_unblock_address() {
 }
 act_update_lists() {
     # act_update_lists: a new copy of the list of each blocked country, applied at once. Also what darban-geo.timer
-    # runs each day, through "darban geo-update". 1: a list was not updated, and its last copy stays in use.
+    # runs each day, through "darban geo-update". 1: a list was not updated, and its last copy stays in use;
+    # ACT_CONFLICT: a change of settings waits.
     local cc failed=0 summary='' number=0 total=0
+    change_held || return
     geo_migrate || true
     if [[ -z $BLOCK_COUNTRIES ]]; then
         info 'No country is blocked, so no list is used. Item 1 chooses them.'

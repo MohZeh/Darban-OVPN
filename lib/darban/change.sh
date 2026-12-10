@@ -2,9 +2,10 @@
 # Plan, apply, and confirm or roll back a change of settings (G16, #123): darban settings plan|apply|confirm|pending|
 # rollback. A plan reads server.conf, the NAT file and the settings, prepares the new files with the code of the menu, and
 # keeps them with the hash of every file it read. An apply writes a durable record of the change, arms a timer, and only
-# then puts the files in place. Only a person's confirm keeps the change: without it, the timer at the deadline, the boot
-# unit after a reboot, or a confirm that comes late puts the old files back, under the CA lock, the same lock a confirm
-# takes, so one of the two decides. docs/design/plan-apply-confirm.md says what each step writes and reports.
+# then puts the files in place, and last marks the record complete. Only a person's confirm keeps the change, and only a
+# complete one: without it, the timer at the deadline, the boot unit after a reboot, or a confirm that comes late or finds
+# the apply stopped half way puts the old files back, under the CA lock, the same lock a confirm takes, so one of the two
+# decides. docs/design/plan-apply-confirm.md says what each step writes and reports.
 # A part of bin/darban, which sources it after lib/darban/network.sh.
 #
 # Exit status of darban settings: 0 done, 1 failed (nothing was changed), 2 usage, 3 done in part (a rollback that did
@@ -38,11 +39,13 @@ settings_bad() {
 # ---------- the files ----------
 change_waiting() { [[ -d $CHANGE_DIR/pending ]]; }
 change_held() {
-    # For every other writer of server.conf and of the NAT file: a rollback puts back whole files, so nothing else
-    # changes them while a change waits for its confirmation.
+    # For every other writer of the files of change_path (server.conf, the NAT file, the settings file and the address
+    # file): a rollback puts back whole files, so nothing else changes them while a change waits for its confirmation.
+    # A writer asks under the CA lock, before it changes anything, since a change can begin to wait while it waits for
+    # the lock; one that downloads or installs first asks before that too. ACT_CONFLICT: a change waits.
     change_waiting || return 0
     fail 'A change of settings waits for its confirmation, so nothing else changes them now. See it: sudo darban settings pending'
-    return 1
+    return "$ACT_CONFLICT"
 }
 change_held_version() {
     # For Restore previous version: an older version may have no "darban settings", and then neither the timer nor the
@@ -80,13 +83,31 @@ change_outcome() {
     # change_outcome <plan>: confirmed or rolled_back, when that change has ended; nothing when it has not.
     awk -F '\t' -v p="$1" '$1 == p {o = $2} END {if (o != "") print o}' "$CHANGE_DIR/outcomes" 2>/dev/null || true
 }
+change_outcome_note() {
+    # change_outcome_note <plan>: "incomplete" when a confirm rolled that change back because it was not whole.
+    awk -F '\t' -v p="$1" '$1 == p {n = $4} END {if (n != "") print n}' "$CHANGE_DIR/outcomes" 2>/dev/null || true
+}
 change_outcome_write() {
-    # change_outcome_write <plan> <confirmed|rolled_back>: the final result, kept with the last 19 others; written whole
-    # and renamed, so a reader meets the old file or the new one.
+    # change_outcome_write <plan> <confirmed|rolled_back> [incomplete]: the final result, kept with the last 19 others;
+    # written whole and renamed, so a reader meets the old file or the new one. The note is for a later confirm.
     local tmp
     tmp=$(mktemp "$CHANGE_DIR/.outcomes.XXXXXXXX") || return 1
-    { if [[ -f $CHANGE_DIR/outcomes ]]; then tail -n 19 "$CHANGE_DIR/outcomes"; fi; printf '%s\t%s\t%s\n' "$1" "$2" "$(change_now)"; } >"$tmp" \
+    { if [[ -f $CHANGE_DIR/outcomes ]]; then tail -n 19 "$CHANGE_DIR/outcomes"; fi; printf '%s\t%s\t%s' "$1" "$2" "$(change_now)"; if [[ -n ${3:-} ]]; then printf '\t%s' "$3"; fi; echo; } >"$tmp" \
         && chmod 600 "$tmp" && sync && mv -f -- "$tmp" "$CHANGE_DIR/outcomes" || { rm -f -- "$tmp"; return 1; }
+}
+change_complete() { [[ -f $CHANGE_DIR/pending/complete ]]; }
+change_mark_complete() {
+    # The mark that every step of the apply worked, and the only thing a confirm keeps a change for. The files of the
+    # apply are synced first, so the mark never reaches the disk before them; then it is written whole and renamed.
+    local mark=$CHANGE_DIR/pending/complete
+    CHANGE_STEP='writing that the change is complete'
+    if darban_failpoint change_complete; then return 1; fi
+    sync && change_now >"$mark.new" && sync && mv -f -- "$mark.new" "$mark" && sync
+}
+change_die() {
+    # For the tests only: DARBAN_TEST_FAIL=change_die_<where> kills this process there, as SIGKILL or a lost machine
+    # would, with whatever it had written by then.
+    if darban_failpoint "change_die_$1"; then kill -KILL "$$" "$BASHPID"; fi
 }
 change_forget() {
     # change_forget <plan>: the pending record goes, and the timer stops. Only after the outcome is written.
@@ -485,6 +506,7 @@ change_put() {
         name=${file##*/}
         target=$(change_path "$name") || { CHANGE_STEP="an unknown file $name"; return 1; }
         if darban_failpoint "change_put_$name" || ! change_put_file "$file" "$target"; then CHANGE_STEP="writing $target"; return 1; fi
+        change_die "after_$name"
     done
     # The NAT file replaces its own table whole (darban_nat_rules), so loading it again is harmless.
     if [[ -f $dir/nat ]] && { darban_failpoint change_nft || ! nft -f "$CONFIG_DIR/nat.nft" >/dev/null 2>&1; }; then CHANGE_STEP='loading the NAT rules'; return 1; fi
@@ -501,11 +523,11 @@ change_put() {
 }
 change_moved() { if awk -F '\t' '$2 == "vpn_network" {f = 1} END {exit !f}' "$1" 2>/dev/null; then printf 'yes'; else printf 'no'; fi; }
 change_rollback_locked() {
-    # change_rollback_locked [plan] [boot]: under the CA lock, the pending change, or only that plan's, is rolled back:
-    # its old files put back and checked as an apply is, or at boot only put back, for the services to start with them
-    # (change_put). Only when every step worked is the outcome written and the record removed. ACT_PARTIAL: a step
-    # failed, the record stays and the timer tries again; nothing says the settings are back.
-    local want=${1:-} boot=${2:-} plan known pending=$CHANGE_DIR/pending CHANGE_STEP=''
+    # change_rollback_locked [plan] [boot] [incomplete]: under the CA lock, the pending change, or only that plan's, is
+    # rolled back: its old files put back and checked as an apply is, or at boot only put back, for the services to start
+    # with them (change_put). Only when every step worked is the outcome written, with the note given, and the record
+    # removed. ACT_PARTIAL: a step failed, the record stays and the timer tries again; nothing says the settings are back.
+    local want=${1:-} boot=${2:-} note=${3:-} plan known pending=$CHANGE_DIR/pending CHANGE_STEP=''
     change_waiting || return 0
     plan=$(change_field "$pending/record" plan)
     valid_change_id "$plan" || { fail "The record of the waiting change, $pending/record, cannot be read."; return 1; }
@@ -519,6 +541,9 @@ change_rollback_locked() {
         return 0
     fi
     critical_begin
+    # From here on the new files are not all in place, so the change can no longer be confirmed, even when this
+    # rollback stops half way.
+    rm -f -- "$pending/complete" && sync || warn "Could not remove $pending/complete."
     if ! change_put "$pending/old" "$(change_moved "$pending/changes")" "$boot"; then
         critical_end
         urgent "The previous settings are NOT all back: $CHANGE_STEP failed. The change still waits, and the rollback is tried again in $CHANGE_RETRY seconds. See: sudo darban status"
@@ -527,7 +552,7 @@ change_rollback_locked() {
         return "$ACT_PARTIAL"
     fi
     critical_end
-    change_outcome_write "$plan" rolled_back || { urgent "The previous settings are back, but $CHANGE_DIR/outcomes could not be written."; record partial settings "$plan" 'the outcome could not be written' || true; return "$ACT_PARTIAL"; }
+    change_outcome_write "$plan" rolled_back "$note" || { urgent "The previous settings are back, but $CHANGE_DIR/outcomes could not be written."; record partial settings "$plan" 'the outcome could not be written' || true; return "$ACT_PARTIAL"; }
     change_forget "$plan"
     audit "settings change $plan was not confirmed and was rolled back"
     eventlog_add settings_rolled_back '' "$plan"
@@ -572,10 +597,11 @@ act_settings_plan() {
     while IFS=$'\t' read -r where field old new; do record change "$where" "$field" "$old" "$new"; done <"$CHANGE_DIR/plans/$id/changes"
 }
 act_settings_apply() {
-    # act_settings_apply <plan>: the plan in place, after the pending record and the timer. Record: applied <plan>
-    # <deadline>. ACT_NOT_FOUND: no such plan, or expired; ACT_CONFLICT: a change waits, or (CHANGE_WHY plan_stale) a
-    # file the plan read has changed; ACT_UNAVAILABLE: OpenVPN is not running, or the timer could not be armed; 1: OpenVPN
-    # did not come back and the change was rolled back; ACT_PARTIAL: and the rollback did not finish.
+    # act_settings_apply <plan>: the plan in place, after the pending record and the timer, and the record marked
+    # complete. Record: applied <plan> <deadline>. ACT_NOT_FOUND: no such plan, or expired; ACT_CONFLICT: a change waits,
+    # or (CHANGE_WHY plan_stale) a file the plan read has changed; ACT_UNAVAILABLE: OpenVPN is not running, or the timer
+    # could not be armed; 1: a step did not work (OpenVPN did not come back, the mark could not be written) and the change
+    # was rolled back; ACT_PARTIAL: and the rollback did not finish.
     local id=$1 plan pending new_dir file name target now expires deadline actor=root CHANGE_STEP='' rc=0
     valid_change_id "$id" || { fail 'A plan ID is 32 hexadecimal digits.'; return "$ACT_NOT_FOUND"; }
     change_dirs || return 1
@@ -621,8 +647,9 @@ act_settings_apply() {
         return "$ACT_UNAVAILABLE"
     fi
     rm -rf -- "$plan"
+    change_die pending
     critical_begin
-    if ! change_put "$pending/new" "$(change_moved "$pending/changes")"; then
+    if ! change_put "$pending/new" "$(change_moved "$pending/changes")" || ! change_mark_complete; then
         critical_end
         warn "The change did not work: $CHANGE_STEP failed. Putting the previous settings back${S_ELL}"
         change_rollback_locked "$id" || rc=$?
@@ -636,11 +663,12 @@ act_settings_apply() {
     warn "Check that clients still connect, then confirm within $CHANGE_WAIT seconds, or it is rolled back: sudo darban settings confirm $id"
     record applied "$id" "$deadline"
 }
+change_say_incomplete() { fail 'The change was not complete, so it was not kept: it was rolled back.'; }
 act_settings_confirm() {
     # act_settings_confirm <plan>: a person keeps the change. Only this writes "confirmed", and nothing in this tool
     # calls it by itself. Record: confirmed <plan>. ACT_NOT_FOUND: no such change; ACT_CONFLICT with CHANGE_WHY
-    # confirm_expired: too late, and the change is rolled back (here, when the timer has not yet); ACT_PARTIAL: that
-    # rollback did not finish.
+    # confirm_expired: too late, and the change is rolled back (here, when the timer has not yet); ACT_CONFLICT without
+    # it: the change is not complete, and is rolled back here; ACT_PARTIAL: such a rollback did not finish.
     local id=$1 plan deadline known rc=0
     valid_change_id "$id" || { fail 'A plan ID is 32 hexadecimal digits.'; return "$ACT_NOT_FOUND"; }
     change_dirs || return 1
@@ -657,6 +685,15 @@ act_settings_confirm() {
             fail 'The change was not confirmed in time, so it was rolled back.'
             return "$ACT_CONFLICT"
         fi
+        # This holds the CA lock, which an apply holds until its end: a change without the mark is one whose apply (or
+        # rollback) stopped half way, never one still going on.
+        if ! change_complete; then
+            warn "The change $id is not complete: it stopped half way, so it cannot be kept. Putting the previous settings back${S_ELL}"
+            change_rollback_locked "$id" '' incomplete || rc=$?
+            if (( rc != 0 )); then return "$ACT_PARTIAL"; fi
+            change_say_incomplete
+            return "$ACT_CONFLICT"
+        fi
         change_outcome_write "$id" confirmed || { fail "The confirmation could not be written to $CHANGE_DIR/outcomes."; return 1; }
         change_forget "$id"
         audit "settings change $id confirmed"
@@ -667,13 +704,16 @@ act_settings_confirm() {
     if change_waiting && [[ $plan == "$id" ]]; then change_forget "$id"; fi
     case $known in
         confirmed) info 'This change was confirmed already; it stays.'; record confirmed "$id" ;;
-        rolled_back) CHANGE_WHY=confirm_expired; fail 'The change was not confirmed in time, so it was rolled back.'; return "$ACT_CONFLICT" ;;
+        rolled_back)
+            if [[ $(change_outcome_note "$id") == incomplete ]]; then change_say_incomplete; return "$ACT_CONFLICT"; fi
+            CHANGE_WHY=confirm_expired; fail 'The change was not confirmed in time, so it was rolled back.'; return "$ACT_CONFLICT" ;;
         *) fail 'No change with this ID waits for its confirmation. See: sudo darban settings pending'; return "$ACT_NOT_FOUND" ;;
     esac
 }
 act_settings_pending() {
     # act_settings_pending: the change that waits, and the seconds left. Records: waiting <plan> <deadline> <seconds
-    # left>, then change <where> <field> <old or -> <new or -> for each line; none when nothing waits.
+    # left>, then change <where> <field> <old or -> <new or -> for each line; none when nothing waits. The text says
+    # when the change is not complete; this takes no lock, so that may be an apply still going on.
     local plan deadline left where field old new
     if ! change_waiting; then info 'No change waits for its confirmation.'; return 0; fi
     plan=$(change_field "$CHANGE_DIR/pending/record" plan)
@@ -684,7 +724,11 @@ act_settings_pending() {
     kv Change "$plan"
     kv Left "$left seconds"
     change_say "$CHANGE_DIR/pending/changes"
-    info "Keep it: sudo darban settings confirm $plan"
+    if change_complete; then
+        info "Keep it: sudo darban settings confirm $plan"
+    else
+        warn "Not complete: it is still being applied, or that stopped half way. One that stopped cannot be kept; it is rolled back at its deadline, or now with: sudo darban settings rollback $plan"
+    fi
     record waiting "$plan" "$deadline" "$left"
     while IFS=$'\t' read -r where field old new; do record change "$where" "$field" "$old" "$new"; done <"$CHANGE_DIR/pending/changes"
 }
@@ -809,7 +853,7 @@ settings_own_names() {
     if (( ${#list[@]} > NAMES_OWN_MAX )); then fail "At most $NAMES_OWN_MAX names of each kind."; return "$ACT_INVALID"; fi
     if [[ $kind == block ]]; then current=$NAMES_BLOCK new_block="${list[*]}"; else current=$NAMES_ALLOW new_allow="${list[*]}"; fi
     if [[ ${list[*]} == "$current" ]]; then settings_same "names_$kind" "$current"; return 0; fi
-    names_commit "$NAME_LISTS" "$new_block" "$new_allow" || return 1
+    names_commit "$NAME_LISTS" "$new_block" "$new_allow" || return
     record setting "names_$kind" "${list[*]:-none}"
     audit "blocked names: $kind list ${list[*]}"
     ok "Saved: $(names_count_label "${list[*]}") to $kind. $(names_effect)"
@@ -819,10 +863,12 @@ settings_set_names_allow() { settings_own_names allow "$1"; }
 act_settings_set() {
     # act_settings_set <key=value>...: the settings of group 2, each through the act_ function of its menu screen, in
     # the order given, under the CA lock. Records: setting <key> <value> for each. ACT_INVALID: a key that is not of
-    # group 2; another code: what the first setting refused returns, and nothing was changed; ACT_PARTIAL: a later one
-    # was refused or stopped half way after others were changed, with a partial record for each that was not.
+    # group 2; ACT_CONFLICT before any of them: a change of settings waits for its confirmation; another code: what the
+    # first setting refused returns, and nothing was changed; ACT_PARTIAL: a later one was refused or stopped half way
+    # after others were changed, with a partial record for each that was not.
     local pair rest key value i=0 rc=0
     ca_lock || return 1
+    change_held || return
     config_checked || { fail "$CONFIG_WHY. Nothing was changed."; return "$ACT_UNAVAILABLE"; }
     for pair in "$@"; do
         key=${pair%%=*}

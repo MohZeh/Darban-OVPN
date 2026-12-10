@@ -13,7 +13,7 @@ SSH session or the server itself. The code is `lib/darban/change.sh`; the verbs 
 |---|---|---|---|
 | `darban settings plan KEY=VALUE... [--json]` | reads the files, prepares the new ones, keeps the plan | `plan`, then one `change` per line of the difference | `invalid`, `conflict` (a change is waiting), `unavailable` |
 | `darban settings apply PLAN [--json]` | puts the plan in place and arms the rollback | `applied` (the plan, the deadline) | `not_found`, `plan_stale`, `conflict`, `unavailable`; partial |
-| `darban settings confirm PLAN [--json]` | keeps the change | `confirmed` | `not_found`, `confirm_expired`; partial |
+| `darban settings confirm PLAN [--json]` | keeps the change | `confirmed` | `not_found`, `confirm_expired`, `conflict` (the change is not complete); partial |
 | `darban settings pending [--json]` | the change that waits, and the seconds left | `waiting`, then its `change` lines; nothing when none waits | |
 | `darban settings rollback [PLAN] [--boot] [--json]` | puts the old settings back now | `rolled_back` | partial |
 
@@ -50,18 +50,26 @@ All in `/var/lib/darban/settings` (`CHANGE_DIR`), mode 0700, written by root onl
 - `pending/`: the change that waits for its confirmation. `record` holds the plan's ID, when it was applied, its deadline
   (applied + 120 seconds) and who applied it; `changes` its lines; `old/` the files as they were before, `new/` the files
   that were put. It is made as `pending.new/`, every file synced, and renamed to `pending/` in one rename, before the first
-  effect of the apply. While it is there, nothing else changes `server.conf` or the NAT file (below).
+  effect of the apply. While it is there, nothing else changes `server.conf`, the NAT file, the settings file or the
+  address file (below).
+- `pending/complete`: the mark that every step of the apply worked, down to OpenVPN listening again. It is written last,
+  after the files are synced, whole and renamed, and removed as the first step of a rollback. Only a change that has it
+  can be confirmed. A record without it, one written by a version before the mark among them, is a change that is not
+  complete.
 - `outcomes`: the final result of the last 20 changes, one line each: the plan's ID, `confirmed` or `rolled_back`, and
-  the time. It is written in full to a temporary file, synced and renamed.
+  the time, with `incomplete` after it when a confirm rolled the change back for lack of the mark. It is written in full
+  to a temporary file, synced and renamed.
 
 ## The states
 
 ```
-plan ──apply──► pending ──confirm (before the deadline)──► confirmed
+plan ──apply──► pending ──every step worked──► pending, complete ──confirm (before the deadline)──► confirmed
+                   │                              │
+                   ├──timer (at the deadline), boot unit, rollback, late confirm──┴──► rolled back
                    │
-                   ├──timer (at the deadline), boot unit, late confirm, rollback──► rolled back
+                   ├──confirm of a change that is not complete──► rolled back
                    │
-                   └──a rollback that does not finish──► pending, reported partial; tried again
+                   └──a rollback that does not finish──► pending, not complete, reported partial; tried again
 ```
 
 1. **Apply**, under the CA lock. The plan must exist and not be expired, else `not_found`. No change may be pending
@@ -69,15 +77,20 @@ plan ──apply──► pending ──confirm (before the deadline)──► c
    changes. The pending record is written and renamed into place; then the transient timer
    `darban-settings-rollback-<ID>.timer` is armed with `systemd-run --on-active=120 --on-unit-inactive=30`; only then are
    the files put in place, the NAT file loaded, OpenVPN restarted and its listeners waited for. When the timer cannot be
-   armed, the pending record is removed, nothing was changed, and the apply fails `unavailable`. When OpenVPN does not come
-   back on the new files, the apply rolls the change back at once, under the lock it holds, and fails: "nothing was
-   changed", or partial when the rollback did not finish. With DNS on this server and a new VPN network, Unbound moves
-   too; when it cannot, the change is rolled back as well.
+   armed, the pending record is removed, nothing was changed, and the apply fails `unavailable`. With DNS on this server
+   and a new VPN network, Unbound moves too. Last, `pending/complete` is written, and only then does the apply say the
+   change is applied. When any of these steps does not work (OpenVPN does not come back on the new files, Unbound cannot
+   move, the mark cannot be written), the apply rolls the change back at once, under the lock it holds, and fails:
+   "nothing was changed", or partial when the rollback did not finish.
 2. **Confirm**, under the CA lock. When the pending change is the plan named and its deadline has not passed, `confirmed`
    is written to `outcomes`, the pending record is removed and the timer stopped. When the deadline has passed, the
-   confirm rolls the change back itself, under the same lock, and answers `confirm_expired`. When the plan was already
-   rolled back (`outcomes`), it answers `confirm_expired`; when it was already confirmed, it answers ok again.
-3. **Rollback**, under the CA lock. Each file of `old/` is put back by a rename, the NAT file loaded, OpenVPN restarted
+   confirm rolls the change back itself, under the same lock, and answers `confirm_expired`. When the change has no
+   `pending/complete`, the apply died half way (it held this lock until its end, so it cannot be still running), or a
+   rollback did: the confirm rolls the change back at once and answers `conflict`, not `confirm_expired`, since the
+   person was in time. A second confirm answers the same, from the `incomplete` of the outcome. When the plan was already
+   rolled back for another reason (`outcomes`), it answers `confirm_expired`; when it was already confirmed, it answers ok
+   again. `darban settings pending`, which takes no lock, says in its text when the waiting change is not complete.
+3. **Rollback**, under the CA lock, the same with and without the mark, which it removes first. Each file of `old/` is put back by a rename, the NAT file loaded, OpenVPN restarted
    and its listeners waited for, and Unbound moved back when the VPN network changed. Only when every step worked is
    `rolled_back` written to `outcomes`, the record removed, the timer stopped, and the rollback recorded in the system
    journal (`journalctl -t darban`, which `audit.list` reads). A step that fails keeps the pending record, says which step
@@ -110,13 +123,34 @@ tries again.
 
 ## What else is refused while a change waits
 
-A rollback puts back whole files. So while `pending/` exists, every other writer of `server.conf` and of the NAT file
-refuses, and says a change waits for its confirmation: the settings of the menu (`new_conf_file`, `conf_apply`), the MSS
-(`mss_apply`), blocked destinations (`blocked_apply`), the DNS pushed by DNS on this server, and a restore of the CA
-(`act_restore_apply`). Restore previous version refuses too (`change_held_version`), before it asks and again under the
-CA lock: an older version may have no `darban settings`, and then neither the timer nor the boot unit could roll the
-change back. The menu itself shows the plan of a change before it asks, and applies it as before: the person
-who answers is at the terminal.
+A rollback puts back whole files: `server.conf`, the NAT file, the settings file and the address file. So while
+`pending/` exists, every other writer of any of them refuses with `conflict` (`change_held`, `ACT_CONFLICT`) and says a
+change waits for its confirmation, before it loads a rule, restarts a service or writes a file. Each asks under the CA
+lock, since a change can begin to wait while it waits for that lock; one that downloads or installs something first asks
+before that too.
+
+| Writer | Writes | While a change waits |
+|---|---|---|
+| `darban settings set`, `settings.set` | the settings file | refused once, before the first key: nothing changes, never partial |
+| Download access, client days, link hours, link port, update notice | the settings file | refused |
+| Countries, their sites, own addresses (`blocked_commit`) | NAT, the settings file | refused |
+| DNS on this server, its upstream and its switches | `server.conf`, NAT, the settings file | refused |
+| Name lists and own names (`names_commit`) | the settings file | refused |
+| TCP MSS (`mss_apply`) | NAT, the settings file | refused |
+| Server address (`act_set_domain`) | the address file | refused |
+| The settings of the menu that restart OpenVPN (`new_conf_file`, `conf_apply`), port sharing | `server.conf` | refused |
+| A restore of the CA (`act_restore_apply`) | all of them | refused |
+| Update the lists, as a job or from the menu | NAT, the settings file | refused |
+| The daily update of the lists (`geo_daily`) | NAT, the settings file | skipped with a line saying so, exit 0; the next daily run updates them |
+| The first link ever (`choose_link_port`) | the link port, in the settings file | refused; a link whose port is saved writes nothing and works |
+| The five-minute sweep, the link service, connection events | none of them | run as always |
+
+`save_config` refuses too, for a writer that did not ask. The apply and the rollback do not pass through it: they copy
+whole files.
+
+Restore previous version refuses as well (`change_held_version`), before it asks and again under the CA lock: an older
+version may have no `darban settings`, and then neither the timer nor the boot unit could roll the change back. The menu
+itself shows the plan of a change before it asks, and applies it as before: the person who answers is at the terminal.
 
 ## The locks
 
@@ -133,7 +167,8 @@ the timer tries again. The CA lock is never held while a person is asked.
 | The port of a plan is held by another program | `port_in_use` | DRB-NET-201 |
 | The plan is not there, or expired | `not_found` | DRB-NET-204 |
 | A file the plan read has changed | `plan_stale` | DRB-NET-202 |
-| A change is already waiting, or the value clashes with a route or a setting | `conflict` | DRB-CORE-202 |
+| A change is already waiting (another plan, another writer), or the value clashes with a route or a setting | `conflict` | DRB-CORE-202 |
+| Confirm of a change that is not complete | `conflict` | DRB-CORE-202 |
 | Confirm after the deadline, or after the rollback | `confirm_expired` | DRB-NET-203 |
 | OpenVPN not active, the files not in a form the plan knows, or the timer cannot be armed | `unavailable` | DRB-CORE-203 |
 | A rollback that did not finish | partial, exit 3 | |
