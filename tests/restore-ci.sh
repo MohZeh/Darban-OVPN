@@ -78,15 +78,21 @@ echo 'PASS: Backup now makes an archive only the owner can open, with the closed
 # R18-11 and C.16.3: the daily backup comes after the CRL job. Starting darban-crl.service runs darban-backup.service
 # once it succeeds; that makes a backup when something changed, and none when nothing did.
 backups() { find "$BACKUPS" -maxdepth 1 -name 'darban-pki-*.tar.age' | wc -l; }
+backup_ended() {
+    # The unit is a oneshot: while it runs it is "activating", which is-active does not count as active.
+    [[ $(systemctl show -p ActiveState --value darban-backup.service) =~ ^(inactive|failed)$ ]]
+}
 daily_backup_after_crl_job() {
     # Starts the CRL job, and waits until the backup it starts has really run, and ended: a unit that never ran
-    # reports success too, so its invocation must be a new one.
+    # reports success too, so its invocation must be a new one. A run still going on ends first: a start that meets it
+    # joins it, and gives no new invocation.
     local before attempt
+    for attempt in $(seq 1 60); do if backup_ended; then break; fi; sleep 1; done
     before=$(systemctl show -p InvocationID --value darban-backup.service)
     systemctl start darban-crl.service
     for attempt in $(seq 1 60); do
         if [[ $(systemctl show -p InvocationID --value darban-backup.service) != "$before" ]] \
-            && ! systemctl is-active --quiet darban-backup.service; then
+            && backup_ended; then
             [[ $(systemctl show -p Result --value darban-backup.service) == success ]]
             return
         fi
