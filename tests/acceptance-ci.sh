@@ -700,11 +700,16 @@ echo 'PASS: port_share=no that is not confirmed is rolled back: the same port se
 # The certificate of that page, as a change of settings (#123): a self-signed one, then the owner's own files, given once
 # in the menu and chosen later by a plan. A VPN client stays connected through all of it, and a request in progress gets
 # its page.
-t1_own=$(mktemp -d)
+# Not in /tmp: the five-minute check has a /tmp of its own.
+t1_own=$(mktemp -d /root/darban-own.XXXXXX)
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$t1_own/ca.key" -out "$t1_own/ca.crt" -days 30 -subj '/CN=Darban acceptance CA' 2>/dev/null
 openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$t1_own/site.key" -out "$t1_own/site.csr" -subj /CN=127.0.0.1 2>/dev/null
-openssl x509 -req -in "$t1_own/site.csr" -CA "$t1_own/ca.crt" -CAkey "$t1_own/ca.key" -CAcreateserial -days 20 \
-    -extfile <(printf 'subjectAltName=IP:127.0.0.1\n') -out "$t1_own/site.pem" 2>/dev/null
+t1_sign() {
+    # t1_sign <days>: a certificate of that CA for the key, at the same path each time, as a renewal writes it.
+    openssl x509 -req -in "$t1_own/site.csr" -CA "$t1_own/ca.crt" -CAkey "$t1_own/ca.key" -CAcreateserial -days "$1" \
+        -extfile <(printf 'subjectAltName=IP:127.0.0.1\n') -out "$t1_own/site.pem" 2>/dev/null
+}
+t1_sign 20
 cp "$t1_own/ca.crt" /usr/local/share/ca-certificates/darban-acceptance.crt
 update-ca-certificates >/dev/null 2>&1
 t1_served() {
@@ -724,7 +729,8 @@ darban settings certs --json | tee "$LOG/t1-certs.json"
 echo "darban settings certs took $(( ($(date +%s%N) - t1_certs_from) / 1000000 )) ms"
 grep -q '"own"' "$LOG/t1-certs.json"
 if grep -qF "$t1_own" "$LOG/t1-certs.json"; then echo 'FAIL: settings certs shows the path of a file.'; exit 1; fi
-url=$(printf '5\nt1tcp\n1\n1\n0\n' | darban | grep -oE 'https://[^ ]+/l/[0-9a-f]{64}')
+# A link of another client: t1tcp connects below, which ends its own links.
+url=$(printf '5\naccept1\n1\n1\n0\n' | darban | grep -oE 'https://[^ ]+/l/[0-9a-f]{64}')
 t1_link_pid=$(systemctl show -p MainPID --value darban-links.service)
 t1_vpn_pid=$(systemctl show -p MainPID --value "$UNIT")
 t1_state=$(t1_share_state)
@@ -747,6 +753,25 @@ darban settings apply "$plan"
 darban settings confirm "$plan"
 [[ $(t1_served) == "$(t1_fp "$t1_own/site.pem")" && $(t1_page) == 410 ]]
 [[ $(find /etc/darban/link-cert/pairs -mindepth 1 -maxdepth 1 | wc -l) == 1 ]]
+# A renewal while a change waits is put off. The end of the change did not take it, as when the process died there, so
+# the five-minute check does, in its real unit, where /etc is read-only but for /etc/darban. Its timer stops meanwhile, so
+# that the check does not run before this asks for it.
+systemctl stop darban-sweep.timer
+plan=$(t1_plan link_cert=self)
+darban settings apply "$plan"
+t1_old=$(t1_fp "$t1_own/site.pem")
+t1_sign 25
+darban reload-links
+[[ -s /etc/darban/link-cert/refresh-due ]]
+[[ $(t1_fp /etc/darban/link-cert.pem) != "$(t1_fp "$t1_own/site.pem")" ]]
+if DARBAN_TEST_FAIL=change_die_ended darban settings rollback "$plan"; then echo 'FAIL: the rollback was to die at its end.'; exit 1; fi
+[[ ! -e /var/lib/darban/settings/pending && -s /etc/darban/link-cert/refresh-due && $(t1_served) == "$t1_old" ]]
+systemctl start darban-sweep.service
+journalctl -u darban-sweep.service -n 20 --no-pager | tee "$LOG/t1-sweep.log"
+[[ ! -e /etc/darban/link-cert/refresh-due ]] || { echo 'FAIL: the five-minute check left the renewal of the link certificate undone.'; exit 1; }
+[[ $(t1_served) == "$(t1_fp "$t1_own/site.pem")" && $(t1_served) != "$t1_old" ]] || { echo 'FAIL: the link page does not answer with the renewed certificate.'; exit 1; }
+systemctl start darban-sweep.timer
+echo 'PASS: a renewal put off by a change of settings is taken by the five-minute check, in its own unit.'
 plan=$(t1_plan link_cert=self)
 darban settings apply "$plan"
 darban settings confirm "$plan"

@@ -167,6 +167,7 @@ plan ──apply──► pending ──every step worked──► pending, comp
 record and `outcomes` as they are once the lock is held: the first to hold it writes the outcome, and the other finds it.
 The outcome is written before the pending record is removed, so a crash between the two leaves a record whose outcome is
 known: the next rollback or boot finds `confirmed` and only removes the record, never rolling a confirmed change back.
+For `link_cert=letsencrypt` it also sets certbot's hook, as the confirm does between the two.
 
 **Confirmation is a person's act.** Only `darban settings confirm`, which a person runs, or the panel sends for a person
 who pressed the button (G8b), writes `confirmed`. Nothing in this tool confirms by itself: not OpenVPN coming back, not a
@@ -250,7 +251,8 @@ of `link_cert` or of another key, `darban reload-links` changes nothing, writes 
 `/etc/darban/link-cert/refresh-due`, synced, and exits 0; so it does when another operation holds the CA lock. The end of
 the change, kept or rolled back, takes the renewal (`link_refresh_finish`), after the outcome is written and the record is
 gone. The mark is removed only when the certificate was taken and the link service, if it runs, answers with it; as long
-as it is there, the five-minute check (`darban sweep`) tries again. A renewal that comes while that runs writes the mark
+as it is there, the five-minute check (`darban sweep`) tries again; its units, with a read-only `/etc`, may write
+`/etc/darban` for this (`ReadWritePaths`). A renewal that comes while that runs writes the mark
 anew, and that one stays.
 
 `save_config` refuses too, for a writer that did not ask. The apply and the rollback do not pass through it: they copy

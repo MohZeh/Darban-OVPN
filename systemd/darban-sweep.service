@@ -13,6 +13,9 @@ NoNewPrivileges=true
 PrivateTmp=true
 PrivateDevices=true
 ProtectSystem=full
+# This check also takes a renewal of the link certificate that was put off while a change of settings waited. It writes
+# the new pair in /etc/darban/link-cert, and, for the files of a version before v1.0.0, their names in /etc/darban.
+ReadWritePaths=-/etc/darban
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectKernelLogs=true

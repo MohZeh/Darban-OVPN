@@ -828,10 +828,18 @@ change_pair_serve() {
     return 1
 }
 change_pair_keep() {
-    # A confirm: certbot's renewals of this tool's certificate reach the links, as when the menu takes it (use_own_cert).
+    # A confirm, before its record goes, so one that died before this is made up for (change_ended): certbot's renewals of
+    # this tool's certificate reach the links, as when the menu takes it (use_own_cert).
     change_pair && [[ $(link_cert_source) == letsencrypt ]] || return 0
     record_added "certbot_cert $CERT_NAME" || true
     set_link_renew_hook present || true
+}
+change_ended() {
+    # change_ended <plan> <its outcome> [boot]: the outcome was written just before a crash: the change ended, and only its
+    # record was left, with what a confirm does after its outcome.
+    if [[ $2 == confirmed ]]; then change_pair_keep; fi
+    change_forget "$1"
+    change_links_end "${3:-}"
 }
 change_links_end() {
     # change_links_end [boot]: after a change ended, kept or rolled back, and its record went: the pair it no longer needs
@@ -924,9 +932,7 @@ change_rollback_locked() {
     [[ -z $want || $want == "$plan" ]] || { change_disarm "$want"; return 0; }
     known=$(change_outcome "$plan")
     if [[ -n $known ]]; then
-        # An outcome written just before a crash: the change ended, and only its record was left.
-        change_forget "$plan"
-        change_links_end "$boot"
+        change_ended "$plan" "$known" "$boot"
         info "The change $plan had ended already: $known."
         return 0
     fi
@@ -1115,6 +1121,7 @@ act_settings_confirm() {
         else
             # OpenVPN hands over no connection any more, so nothing needs the folder.
             if change_services && [[ $(change_services_get share_new) == - ]]; then rm -rf -- "$PORT_SHARE_DIR"; fi
+            change_die confirmed
             change_pair_keep
             change_forget "$id"
             audit "settings change $id confirmed"
@@ -1127,7 +1134,7 @@ act_settings_confirm() {
         record partial settings "$id" 'what starts the link page at boot is neither the old state nor the new one' || true
         return "$ACT_PARTIAL"
     fi
-    if change_waiting && [[ $plan == "$id" ]]; then change_forget "$id"; change_links_end; fi
+    if change_waiting && [[ $plan == "$id" ]]; then change_ended "$id" "$known"; fi
     case $known in
         confirmed) info 'This change was confirmed already; it stays.'; record confirmed "$id" ;;
         rolled_back)

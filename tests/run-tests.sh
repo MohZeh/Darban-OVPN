@@ -11206,6 +11206,40 @@ test_g16_a_renewal_while_a_change_waits_is_taken_when_it_ends() {
     [[ $(pair_count) == 1 ]]; rc_is 'and no pair is left over' 0 "$?"
     stop_links_stub
 }
+test_g16_the_five_minute_check_may_write_the_link_certificate() {
+    # Its units have a read-only /etc, which no stand-in has: the acceptance test runs the real one.
+    local unit
+    for unit in darban-sweep darban-expire; do
+        grep -qx 'ReadWritePaths=-/etc/darban' "$REPO/systemd/$unit.service"; rc_is "$unit can take a renewal that was put off" 0 "$?"
+    done
+}
+test_g16_a_confirm_of_link_cert_that_dies_after_its_outcome_keeps_the_hook() {
+    # The outcome is written and the process dies: whatever finds the record next keeps the change, and certbot's hook.
+    local out id how conf=$E/le/renewal/darban-ovpn-links.conf
+    share_server
+    make_test_ca 127.0.0.1 "$E/le/live/darban-ovpn-links" fullchain.pem privkey.pem
+    mkdir -p "$E/le/renewal"
+    for how in timer boot confirm; do
+        echo 'authenticator = standalone' > "$conf"
+        id=$(g16_plan link_cert=letsencrypt)
+        mgr settings apply "$id" >/dev/null; rc_is "$how: it is applied" 0 "$?"
+        DARBAN_TEST_FAIL=change_die_confirmed mgr settings confirm "$id" >/dev/null; rc_not0 "$how: the confirm dies" "$?"
+        [[ $(g16_outcomes_of "$id") == confirmed && -d $E/varlib/settings/pending ]]; rc_is "$how: after its outcome, with the record still there" 0 "$?"
+        if grep -q renew_hook "$conf"; then result 0 "$how: and before the hook"; else result 1 "$how: and before the hook"; fi
+        case $how in
+            timer) mgr settings rollback "$id" >/dev/null ;;
+            boot) mgr settings rollback --boot >/dev/null ;;
+            confirm) mgr settings confirm "$id" >/dev/null ;;
+        esac
+        rc_is "$how: the next one ends it" 0 "$?"
+        ok_if "$how: nothing waits" test ! -e "$E/varlib/settings/pending"
+        cmp -s "$E/cfg/link-cert.pem" "$E/le/live/darban-ovpn-links/fullchain.pem"; rc_is "$how: the change is kept" 0 "$?"
+        [[ $(pair_count) == 1 ]]; rc_is "$how: and the pair from before is gone" 0 "$?"
+        grep -qx "renew_hook = $E/sbin/darban reload-links" "$conf"; rc_is "$how: certbot's renewals reach the links" 0 "$?"
+        cert_kept link_cert=self; rc_is "$how: back to a self-signed one" 0 "$?"
+    done
+    stop_links_stub
+}
 test_g16_a_link_made_while_link_cert_waits_keeps_both_pairs() {
     local out id before
     share_server
