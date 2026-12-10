@@ -6,8 +6,11 @@
 #   sudo bash scripts/ci-apt-mirrors.sh
 # It changes nothing where the runner has no such list, or on a CPU other than amd64, whose packages come from
 # other mirrors. It never fails the job: the list stays as it was when nothing can be measured.
+# It also fills apt's source file when the runner came with an empty one: some Ubuntu 26.04 runners of image 20261207.23
+# do, and then no Ubuntu package can be found (github.com/actions/runner-images/issues/15501).
 set -uo pipefail
 LIST=/etc/apt/apt-mirrors.txt
+SOURCES=/etc/apt/sources.list.d/ubuntu.sources
 BYTES=2097152
 summary() { printf '%s\n' "$*"; if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then printf '%s\n' "$*" >>"$GITHUB_STEP_SUMMARY"; fi; }
 
@@ -16,6 +19,14 @@ if [[ $(dpkg --print-architecture 2>/dev/null) != amd64 ]]; then summary 'apt mi
 . /etc/os-release
 codename=${VERSION_CODENAME:-}
 [[ $codename =~ ^[a-z]+$ ]] || { summary 'apt mirrors: no release codename; nothing changed.'; exit 0; }
+
+# Only a file that is there and empty: the one of a healthy runner is left alone.
+if [[ -e $SOURCES && ! -s $SOURCES ]]; then
+    if printf 'Types: deb\nURIs: mirror+file:%s\nSuites: %s %s-updates %s-backports %s-security\nComponents: main universe restricted multiverse\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
+        "$LIST" "$codename" "$codename" "$codename" "$codename" >"$SOURCES"; then
+        summary "apt sources: $SOURCES was empty on this runner, and was written again."
+    fi
+fi
 
 # The mirrors the runner lists, then others that carry the whole archive. Each once, with a trailing slash.
 mapfile -t mirrors < <({ awk '{print $1}' "$LIST"; printf '%s\n' http://mirrors.edge.kernel.org/ubuntu/ \
