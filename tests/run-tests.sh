@@ -10496,6 +10496,9 @@ share_server() {
 E=$E pidfile=$LINKS_PIDFILE conf=$SERVER_CONF
 STUB
     cat >> "$E/bin/systemctl" <<'STUB'
+# systemd gives a service no file of the one who starts it: a link program that kept the pipe of --json (5) or of the
+# records (3) would hold whoever reads that pipe to its end.
+exec 3>&- 5>&- 9>&-
 if [[ " $* " == *" restart openvpn-server@"* && -e $E/openvpn-fails-once ]]; then echo "systemctl $*" >> "$STUB_LOG"; rm -f "$E/openvpn-fails-once"; exit 1; fi
 if [[ ${*: -1} != darban-links.service ]]; then exec bash "$E/bin/systemctl.real" "$@"; fi
 up() { [[ -s $pidfile ]] && kill -0 "$(cat "$pidfile")" 2>/dev/null; }
