@@ -3,9 +3,11 @@
 package api
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	v1 "github.com/MohZeh/Darban-OVPN/api/v1"
@@ -36,6 +38,11 @@ func settingsServer(t *testing.T) *server {
 
 func TestSettingsGetReadsTheSchema(t *testing.T) {
 	srv := settingsServer(t)
+	srv.answer = `{"version":1,"kind":"result","command":"settings certs","status":"ok","exit":0,"reason":null,"records":[` +
+		`{"kind":"link_cert","fields":{"source":"self"}},` +
+		`{"kind":"cert_source","fields":{"source":"letsencrypt","available":"no","reason":"none_here"}},` +
+		`{"kind":"cert_source","fields":{"source":"own","available":"no","reason":"key_mismatch"}},` +
+		`{"kind":"cert_source","fields":{"source":"self","available":"yes","reason":null}}]}`
 	var got v1.Settings
 	result(t, srv.panel(srv.owner, "settings.get", `{}`), &got)
 	by := map[string]v1.Setting{}
@@ -51,8 +58,57 @@ func TestSettingsGetReadsTheSchema(t *testing.T) {
 	if s := by["server_address"]; s.Value != "vpn.example.com" || s.Hint != "" {
 		t.Errorf("a DNS name needs no hint: %+v", s)
 	}
+	// Only the certificate of the link page is the core's to say, in one question.
+	if want := []string{"settings", "certs", "--json", "--"}; len(srv.asked) != 1 || !slices.Equal(srv.asked[0], want) {
+		t.Errorf("settings.get asked darban %v, want %v once", srv.asked, want)
+	}
+	sources := []v1.SettingSource{{Value: "letsencrypt", Reason: "none_here"}, {Value: "own", Reason: "key_mismatch"}, {Value: "self", Available: true}}
+	if s := by["link_cert"]; s.Value != "self" || s.Group != v1.GroupConfirm || s.Restart || len(s.Choices) != 4 || !slices.Equal(s.Sources, sources) {
+		t.Errorf("link_cert: %+v", s)
+	}
+	// Without that answer every other setting is still given.
+	srv.answer = `{"version":1,"kind":"result","command":"settings certs","status":"failed","exit":1,"reason":"error","records":[]}`
+	var less v1.Settings
+	result(t, srv.panel(srv.owner, "settings.get", `{}`), &less)
+	if len(less.Settings) != len(got.Settings) {
+		t.Errorf("%d settings without the certificates, want %d", len(less.Settings), len(got.Settings))
+	}
+	for _, s := range less.Settings {
+		if s.Key == "link_cert" && (s.Value != "" || s.Sources != nil) {
+			t.Errorf("link_cert without an answer: %+v", s)
+		}
+	}
+}
+
+// link_cert takes one of its four names and never a path: neither reaches darban, and the refusal does not repeat it.
+func TestSettingsPlanOfTheLinkCertificateTakesNoPath(t *testing.T) {
+	srv := settingsServer(t)
+	for _, value := range []string{"/root/site.key", "own /root/site.key", "files", "acme.sh", ""} {
+		resp := srv.panel(srv.owner, "settings.plan", `{"changes":[{"key":"link_cert","value":"`+value+`"}]}`)
+		if resp.Error != "invalid" || strings.Contains(fmt.Sprintf("%+v", resp), "/root") {
+			t.Errorf("link_cert=%q: %+v", value, resp)
+		}
+	}
 	if len(srv.asked) != 0 {
-		t.Errorf("settings.get ran darban: %v", srv.asked)
+		t.Fatalf("darban was asked %v", srv.asked)
+	}
+	id := "b7d9f1a3c5e24b6d8f0a2c4e6b8d0f13"
+	srv.answer = `{"version":1,"kind":"result","command":"settings plan","status":"ok","exit":0,"reason":null,"records":[` +
+		`{"kind":"plan","fields":{"id":"` + id + `","expires":"1796083800","sessions_cut":"0","resend_profiles":"false","links_open":"1","links_move":"false","cert_mismatch":"false"}},` +
+		`{"kind":"change","fields":{"where":"links","field":"link_cert","old":"self","new":"own"}}]}`
+	var plan v1.SettingsPlan
+	result(t, srv.panel(srv.owner, "settings.plan", `{"changes":[{"key":"link_cert","value":"own"}]}`), &plan)
+	if plan.SessionsCut == nil || *plan.SessionsCut != 0 || plan.ResendProfiles || plan.LinksMove || plan.CertMismatch || len(plan.Changes) != 1 ||
+		plan.Changes[0] != (v1.SettingsChange{Where: "links", Field: "link_cert", Old: "self", New: "own"}) {
+		t.Errorf("the plan of link_cert: %+v", plan)
+	}
+	srv.answer = `{"version":1,"kind":"result","command":"settings plan","status":"ok","exit":0,"reason":null,"records":[` +
+		`{"kind":"plan","fields":{"id":"` + id + `","expires":"1796083800","sessions_cut":"0","resend_profiles":"true","links_open":"1","links_move":"true","cert_mismatch":"true"}},` +
+		`{"kind":"change","fields":{"where":"domain","field":"address","old":"a.example.com","new":"b.example.com"}}]}`
+	plan = v1.SettingsPlan{}
+	result(t, srv.panel(srv.owner, "settings.plan", `{"changes":[{"key":"server_address","value":"b.example.com"}]}`), &plan)
+	if !plan.CertMismatch {
+		t.Errorf("a new address the certificate is not for: %+v", plan)
 	}
 }
 

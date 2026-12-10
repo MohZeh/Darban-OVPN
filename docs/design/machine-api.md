@@ -286,5 +286,9 @@ nothing is written over it. `settings.get` reads the files as the menu reads the
 (`darban settings set KEY=VALUE...`) and refuses every key of group 3, which changes only through a plan
 (`docs/design/plan-apply-confirm.md`). `dns.lists` gives the downloaded lists and the server's own, and `dns.refresh`
 and `geo.refresh` start a job (`docs/design/jobs.md`). The endpoint list of G4 is read only, and `server_address`
-carries a hint when it is an IP address: a DNS name lets the server move without new profiles. Each group has a test
+carries a hint when it is an IP address: a DNS name lets the server move without new profiles. One setting is not read
+from a file: `link_cert`, where the certificate of the link page comes from. `settings.get` asks `darban settings certs`
+once, which runs the menu's checks and no network request, and gives each source with whether it can be chosen now and,
+when not, the reason in a word. When that command does not answer, the other settings are given all the same. The
+interface neither takes nor gives the path of a certificate or a key. Each group has a test
 that gives the same files through the menu and through the interface.

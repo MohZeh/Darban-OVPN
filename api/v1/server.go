@@ -256,6 +256,9 @@ type SettingsPlan struct {
 	// may stop opening, and so may one made while the change waits, if it is rolled back.
 	LinksOpen *int `json:"links_open,omitempty"`
 	LinksMove bool `json:"links_move,omitempty"`
+	// CertMismatch: the certificate of the link page is not for the new server address, so browsers warn until it
+	// follows (link_cert, in the same plan or after it).
+	CertMismatch bool `json:"cert_mismatch,omitempty"`
 }
 
 // SettingsPlanRef names one plan of settings.
@@ -305,6 +308,19 @@ type Setting struct {
 	Scope   string   `json:"scope"`
 	// Hint is advice about the value now, such as a DNS name over an IP for the server address (G17).
 	Hint string `json:"hint,omitempty"`
+	// Sources, of link_cert only: each of its choices, and whether it can be chosen now. Absent when the core could not
+	// say; Value is empty then too, as it is when the link page has no certificate.
+	Sources []SettingSource `json:"sources,omitempty"`
+}
+
+// SettingSource is one choice of link_cert: where the certificate of the link page can come from. Reason, when it cannot
+// be chosen now, is not_set (the owner's files were never given, over SSH), missing, unreadable, ended, key_mismatch,
+// wrong_address, not_trusted, none_here or no_address; a reader shows any other word as "cannot be used". It never names
+// a file.
+type SettingSource struct {
+	Value     string `json:"value"`
+	Available bool   `json:"available"`
+	Reason    string `json:"reason,omitempty"`
 }
 
 // Settings is settings.get's result, and settings.set's for the settings it changed. Endpoints are the server's
