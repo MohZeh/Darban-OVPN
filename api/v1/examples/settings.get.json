@@ -18,7 +18,7 @@
           "key": "server_address",
           "value": "203.0.113.10",
           "group": 3,
-          "restart": true,
+          "restart": false,
           "kind": "text",
           "pattern": "^[A-Za-z0-9.-]{1,253}$",
           "scope": "node",

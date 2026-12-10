@@ -733,6 +733,7 @@ act_link_make() {
     ca_unlock
     if (( seconds % 3600 == 0 )); then label=$(hours_label $(( seconds / 3600 ))); else label="$(( seconds / 60 )) minutes"; fi
     audit "temporary link created: $name, valid for $label"
+    if change_moves_links; then warn 'A change of settings that moves the address of links waits for its confirmation. If it is rolled back, this link stops opening: make another one then.'; fi
     LINK_URL=$url LINK_ID=$key LINK_EXPIRES=$expires
 }
 link_more_info() {

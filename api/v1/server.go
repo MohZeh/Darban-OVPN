@@ -248,9 +248,14 @@ type SettingsPlan struct {
 	Plan    string           `json:"plan"`
 	Expires int64            `json:"expires"`
 	Changes []SettingsChange `json:"changes"`
-	// SessionsCut is null when OpenVPN's management interface cannot say how many clients are connected.
+	// SessionsCut is null when OpenVPN's management interface cannot say how many clients are connected, and 0 when
+	// OpenVPN does not restart for this change.
 	SessionsCut    *int `json:"sessions_cut"`
 	ResendProfiles bool `json:"resend_profiles"`
+	// LinksOpen is how many links are open now. LinksMove: the change gives links another address, so those open now
+	// may stop opening, and so may one made while the change waits, if it is rolled back.
+	LinksOpen *int `json:"links_open,omitempty"`
+	LinksMove bool `json:"links_move,omitempty"`
 }
 
 // SettingsPlanRef names one plan of settings.
@@ -270,6 +275,8 @@ type Pending struct {
 	Deadline int64            `json:"deadline"`
 	Left     int              `json:"left"`
 	Changes  []SettingsChange `json:"changes"`
+	// LinksMove, as in SettingsPlan.
+	LinksMove bool `json:"links_move,omitempty"`
 }
 
 // SettingsPending is settings.pending's result: null when nothing waits.

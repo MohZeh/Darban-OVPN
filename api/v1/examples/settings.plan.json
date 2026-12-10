@@ -37,7 +37,9 @@
         }
       ],
       "sessions_cut": 9,
-      "resend_profiles": true
+      "resend_profiles": true,
+      "links_open": 2,
+      "links_move": true
     }
   }
 }

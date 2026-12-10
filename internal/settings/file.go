@@ -231,8 +231,14 @@ func directive(conf, key string) string {
 	return v
 }
 
-// Server are the settings of server.conf: the listeners, the routing, the DNS pushed, the VPN network, the
-// ciphers, the keepalive and the log detail.
+// shareRE is the port-share line this tool writes; a line someone else wrote shares the port with something else.
+var shareRE = regexp.MustCompile(`^port-share 127\.0\.0\.1 [0-9]{1,5} ` + shareDir + `$`)
+
+// shareDir is where OpenVPN writes a file for each connection it hands to the link service (PORT_SHARE_DIR).
+const shareDir = "/run/darban-port-share"
+
+// Server are the settings of server.conf: the listeners, whether the TCP port is shared with the link page, the
+// routing, the DNS pushed, the VPN network, the ciphers, the keepalive and the log detail.
 func Server(conf string) map[string]string {
 	out := map[string]string{}
 	if mode, udp, tcp, ok := Listeners(conf); ok {
@@ -244,10 +250,13 @@ func Server(conf string) map[string]string {
 			out["tcp_port"] = strconv.Itoa(tcp)
 		}
 	}
-	out["routing"] = "split"
+	out["port_share"], out["routing"] = "no", "split"
 	var dns []string
 	for _, line := range strings.Split(conf, "\n") {
 		f := strings.Fields(line)
+		if shareRE.MatchString(strings.Join(f, " ")) {
+			out["port_share"] = "yes"
+		}
 		if len(f) >= 2 && f[0] == "push" && strings.HasPrefix(f[1], `"redirect-gateway`) {
 			out["routing"] = "full"
 		}

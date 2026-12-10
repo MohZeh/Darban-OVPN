@@ -216,7 +216,8 @@ func settingsPlan(s *Service, c *Call) (Outcome, error) {
 		if r.Kind != "plan" {
 			continue
 		}
-		out := v1.SettingsPlan{Plan: field(r, "id"), Changes: changes(records), ResendProfiles: field(r, "resend_profiles") == "true"}
+		out := v1.SettingsPlan{Plan: field(r, "id"), Changes: changes(records), ResendProfiles: field(r, "resend_profiles") == "true",
+			LinksMove: field(r, "links_move") == "true"}
 		if out.Expires, err = number(field(r, "expires")); err != nil {
 			return Outcome{Target: target}, err
 		}
@@ -227,6 +228,14 @@ func settingsPlan(s *Service, c *Call) (Outcome, error) {
 			}
 			k := int(n)
 			out.SessionsCut = &k
+		}
+		if open := r.Fields["links_open"]; open != nil {
+			n, err := number(*open)
+			if err != nil {
+				return Outcome{Target: target}, err
+			}
+			k := int(n)
+			out.LinksOpen = &k
 		}
 		return Outcome{Result: &out, Target: out.Plan}, nil
 	}
@@ -303,7 +312,7 @@ func settingsPending(s *Service, c *Call) (Outcome, error) {
 		if r.Kind != "waiting" {
 			continue
 		}
-		p := v1.Pending{Plan: field(r, "plan"), Changes: changes(records)}
+		p := v1.Pending{Plan: field(r, "plan"), Changes: changes(records), LinksMove: field(r, "links_move") == "true"}
 		if p.Deadline, err = number(field(r, "deadline")); err != nil {
 			return Outcome{}, err
 		}

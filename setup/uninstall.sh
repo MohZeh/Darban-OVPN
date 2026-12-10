@@ -12,9 +12,17 @@ RENEW_HOOK='/usr/local/sbin/darban reload-links'
 CERT_NAME=darban-ovpn-links
 # The script OpenVPN runs for connection events; it stays, with its lines in server.conf.
 EVENT_SCRIPT=/usr/local/libexec/darban-ovpn-event
+PENDING_CHANGE=/var/lib/darban/settings/pending
 
 [[ ${1:-} == --yes ]] || { echo 'This removes the Darban OVPN tool. To confirm: uninstall.sh --yes' >&2; exit 2; }
 [[ $EUID == 0 ]] || { echo 'Run with sudo/root.' >&2; exit 1; }
+# A change of settings that waits for its confirmation is rolled back by this tool, from a timer or at boot: without the
+# tool it would stay for good, unconfirmed. Only remove-server.sh, which removes OpenVPN too, passes --everything.
+if [[ ${2:-} != --everything && -d $PENDING_CHANGE ]]; then
+    echo 'A change of settings waits for its confirmation. Confirm it, or let it roll back, before uninstalling the tool. See it: sudo darban settings pending' >&2
+    echo 'Nothing was changed.' >&2
+    exit 1
+fi
 # The library beside this script, read now: it is removed below.
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=lib/common.sh

@@ -5,7 +5,8 @@
 # then puts the files in place, and last marks the record complete. Only a person's confirm keeps the change, and only a
 # complete one: without it, the timer at the deadline, the boot unit after a reboot, or a confirm that comes late or finds
 # the apply stopped half way puts the old files back, under the CA lock, the same lock a confirm takes, so one of the two
-# decides. docs/design/plan-apply-confirm.md says what each step writes and reports.
+# decides. A change of port-share moves the link service too: its state is in the record, and a rollback brings it back.
+# docs/design/plan-apply-confirm.md says what each step writes and reports.
 # A part of bin/darban, which sources it after lib/darban/network.sh.
 #
 # Exit status of darban settings: 0 done, 1 failed (nothing was changed), 2 usage, 3 done in part (a rollback that did
@@ -21,9 +22,9 @@ Usage: darban settings plan KEY=VALUE... [--json]
        darban settings set KEY=VALUE... [--json]
 A plan's KEY is port (a server on one protocol), udp_port, tcp_port, protocol (udp, tcp or both), routing (full or
 split), client_dns (one or two IPv4 addresses), vpn_network (a private /24 such as 10.9.0.0), data_ciphers, keepalive
-("10 60"), verb (0 to 6), tcp_mss (536 to 1460, 0 for the default), link_port, server_address or restart (yes). A plan
-says what changes and is good for 10 minutes; apply puts it in place, and without confirm within 120 seconds the
-change is rolled back.
+("10 60"), verb (0 to 6), tcp_mss (536 to 1460, 0 for the default), port_share (yes or no: the OpenVPN TCP port also
+serves the link page), link_port, server_address or restart (yes). A plan says what changes and is good for 10 minutes;
+apply puts it in place, and without confirm within 120 seconds the change is rolled back.
 set changes the settings that apply at once, with no plan: download_ssh_host, download_ssh_port, download_ssh_user,
 client_days (0 for the default), link_hours, update_check, countries, country_direct, blocked_addresses, dns_server,
 dns_upstream, dns_tls, dns_force, dns_dnssec, name_lists, names_block and names_allow. A list is its items separated
@@ -48,10 +49,11 @@ change_held() {
     return "$ACT_CONFLICT"
 }
 change_held_version() {
-    # For Restore previous version: an older version may have no "darban settings", and then neither the timer nor the
-    # boot unit could roll the change back. So it waits until the change is confirmed or rolled back.
+    # change_held_version [what]: for Restore previous version, since an older version may have no "darban settings", and
+    # for the uninstall of the tool ("uninstalling the tool"): neither the timer nor the boot unit could roll the change
+    # back then. So it waits until the change is confirmed or rolled back.
     change_waiting || return 0
-    fail 'A change of settings waits for its confirmation. Confirm it, or let it roll back, before going back to an older version. See it: sudo darban settings pending'
+    fail "A change of settings waits for its confirmation. Confirm it, or let it roll back, before ${1:-going back to an older version}. See it: sudo darban settings pending"
     info 'Nothing was changed.'
     return 1
 }
@@ -64,6 +66,10 @@ change_path() {
         domain) printf '%s\n' "$DOMAIN_FILE" ;;
         *) return 1 ;;
     esac
+}
+change_moves_links() {
+    # The change that waits gives links another address: one made now stops opening when the change is rolled back.
+    change_waiting && [[ $(change_field "$CHANGE_DIR/pending/record" links_move) == true ]]
 }
 change_hash() {
     # change_hash <file>: the SHA-256 of its content, or "absent".
@@ -180,6 +186,7 @@ change_key_port() {
     conf_listeners_file "$udp" "$tcp" "$share" "$CHANGE_WORK/.t" "$CHANGE_WORK/server.conf" && mv -f -- "$CHANGE_WORK/.t" "$CHANGE_WORK/server.conf" || return 1
     change_line server.conf port "$old" "$value"
     CHANGE_RESEND=true
+    if [[ -n $share ]]; then CHANGE_LINKS_MOVE=true; fi
 }
 change_key_routing() {
     local value=$1 old=split item dns
@@ -289,6 +296,7 @@ change_listener_port() {
     conf_listeners_file "$udp" "$tcp" "$share" "$CHANGE_WORK/.t" "$CHANGE_WORK/server.conf" && mv -f -- "$CHANGE_WORK/.t" "$CHANGE_WORK/server.conf" || return 1
     change_line server.conf "${proto}_port" "$old" "$value"
     CHANGE_RESEND=true
+    if [[ $proto == tcp && -n $share ]]; then CHANGE_LINKS_MOVE=true; fi
 }
 change_key_udp_port() { change_listener_port udp "$1"; }
 change_key_tcp_port() { change_listener_port tcp "$1"; }
@@ -305,7 +313,7 @@ change_key_protocol() {
         return "$ACT_UNAVAILABLE"
     fi
     if conf_port_share "$CHANGE_WORK/server.conf" >/dev/null 2>&1; then
-        warn "The TCP port is shared with the link page: change the protocol from the menu (Settings $S_CRUMB 2 $S_CRUMB 3), which moves the links too."
+        warn "The TCP port is shared with the link page: stop sharing it first, with port_share=no in the same plan, or change the protocol from the menu (Settings $S_CRUMB 2 $S_CRUMB 3)."
         return "$ACT_CONFLICT"
     fi
     old_udp=$(listener_port udp "$CHANGE_WORK/server.conf") || old_udp=''
@@ -320,6 +328,39 @@ change_key_protocol() {
     change_line server.conf udp_port "$old_udp" "$udp"
     change_line server.conf tcp_port "$old_tcp" "$tcp"
     CHANGE_RESEND=true
+}
+change_key_port_share() {
+    # port_share=yes|no: the OpenVPN TCP port also serves the link page (Settings > 2 > 5), as set_port_share checks it.
+    # The line of server.conf is here; the link service follows it (change_services_before, change_services_after).
+    local new=$1 old=no udp tcp share='' link rc=0
+    case $new in yes|no) ;; *) warn 'port_share is yes or no.'; return "$ACT_INVALID" ;; esac
+    conf_port_share "$CHANGE_WORK/server.conf" >/dev/null 2>&1 || rc=$?
+    if (( rc == 2 )); then warn 'server.conf has a port-share line this tool did not write. Change it by hand, or remove it first.'; return "$ACT_UNAVAILABLE"; fi
+    if (( rc == 0 )); then old=yes; fi
+    [[ $new != "$old" ]] || return 0
+    udp=$(listener_port udp "$CHANGE_WORK/server.conf") || udp=''
+    tcp=$(listener_port tcp "$CHANGE_WORK/server.conf") || tcp=''
+    if [[ $new == yes ]]; then
+        [[ -n $tcp ]] || { warn 'OpenVPN does not listen on TCP here, so it has no port to share: set protocol=tcp or protocol=both in the same plan.'; return "$ACT_INVALID"; }
+        link=$(change_link_port_in "$CHANGE_WORK/config")
+        share=$(darban_free_port tcp "$tcp" "$udp" "$link") || return 1
+    else
+        # Links get a port of their own again. One that was never chosen is chosen here, since nothing else writes the
+        # settings file while the change waits.
+        change_need_config || return
+        if [[ -z $(change_link_port_in "$CHANGE_WORK/config") ]]; then
+            link=$(next_link_port) || { CHANGE_WHY=port_in_use; warn "Ports ${LINK_PORT_CHOICES// /, } are all used by other programs: add link_port to the same plan."; return "$ACT_CONFLICT"; }
+            change_config_set LINK_PORT "$link" || return 1
+            change_line config LINK_PORT '' "$link"
+        fi
+    fi
+    conf_listeners_file "$udp" "$tcp" "$share" "$CHANGE_WORK/.t" "$CHANGE_WORK/server.conf" && mv -f -- "$CHANGE_WORK/.t" "$CHANGE_WORK/server.conf" || return 1
+    change_line server.conf port_share "$old" "$new"
+    CHANGE_LINKS_MOVE=true
+}
+change_link_port_in() {
+    # change_link_port_in <settings file>: its link port, or nothing when none was chosen yet.
+    awk -F= '$1 == "LINK_PORT" && $2 ~ /^[0-9]+$/ {v = $2} END {if (v != "") print v}' "$1" 2>/dev/null || true
 }
 change_config_get() {
     # change_config_get <setting>: its value in the plan's copy of the settings file, read as load_config reads it.
@@ -345,7 +386,7 @@ change_key_link_port() {
     valid_link_port "$value" || { warn 'link_port is a number from 1 to 65535.'; return "$ACT_INVALID"; }
     value=$((10#$value))
     if conf_port_share "$CHANGE_WORK/server.conf" >/dev/null 2>&1; then
-        warn "Links use the OpenVPN TCP port while it is shared with the link page: turn sharing off first (Settings $S_CRUMB 2 $S_CRUMB 5)."
+        warn "Links use the OpenVPN TCP port while it is shared with the link page: turn sharing off first, with port_share=no in the same plan, or from the menu (Settings $S_CRUMB 2 $S_CRUMB 5)."
         return "$ACT_CONFLICT"
     fi
     tcp=$(listener_port tcp "$CHANGE_WORK/server.conf" 2>/dev/null) || tcp=''
@@ -355,6 +396,7 @@ change_key_link_port() {
     if tcp_port_taken "$value"; then CHANGE_WHY=port_in_use; warn "TCP $value is already used by another program."; return "$ACT_CONFLICT"; fi
     change_config_set LINK_PORT "$value" || return 1
     change_line config LINK_PORT "$old" "$value"
+    CHANGE_LINKS_MOVE=true
 }
 change_key_tcp_mss() {
     # tcp_mss=N, or 0 or empty for the default: the TCP MSS of the NAT rules (Advanced), written by darban_nat_rules
@@ -392,6 +434,7 @@ change_key_server_address() {
     printf '%s\n' "$value" >"$CHANGE_WORK/domain" || return 1
     change_line domain address "$old" "$value"
     CHANGE_RESEND=true
+    CHANGE_LINKS_MOVE=true
 }
 change_key_restart() {
     # restart=yes: OpenVPN restarted, as Settings > 6 does, with the rollback of every plan around it.
@@ -400,11 +443,19 @@ change_key_restart() {
 }
 change_prepare() {
     # change_prepare <folder> <key=value>...: the current files and their hashes, then each key in its order on the
-    # copies. Sets CHANGE_RESEND. Returns what the first key that is refused returns, with its reason said.
-    local pair key value name rc=0
+    # copies, but port_share=no before the others, which it can make possible, and port_share=yes after them, since it
+    # needs the listeners. Sets CHANGE_RESEND and CHANGE_LINKS_MOVE, and writes "services" in the folder when the link
+    # service changes too. Returns what the first key that is refused returns, with its reason said.
+    local pair key value name old new rc=0
+    local -a first=() rest=() last=()
     CHANGE_WORK=$1
     shift
+    for pair in "$@"; do
+        case $pair in port_share=no) first+=("$pair") ;; port_share=yes) last+=("$pair") ;; *) rest+=("$pair") ;; esac
+    done
+    set -- "${first[@]}" "${rest[@]}" "${last[@]}"
     CHANGE_RESEND=false
+    CHANGE_LINKS_MOVE=false
     : >"$CHANGE_WORK/changes"
     : >"$CHANGE_WORK/reads"
     for name in server.conf nat config domain; do
@@ -434,6 +485,12 @@ change_prepare() {
     fi
     if [[ -f $CHANGE_WORK/domain ]] && ! cmp -s -- "$CHANGE_WORK/domain" "$DOMAIN_FILE"; then
         mv -f -- "$CHANGE_WORK/domain" "$CHANGE_WORK/files/domain" || return 1
+    fi
+    old=$(change_share_of "$DARBAN_SERVER_CONF")
+    new=$(change_share_of "$(change_file_of "$CHANGE_WORK" server.conf)")
+    if [[ $old != "$new" ]]; then
+        printf 'share_old\t%s\nshare_new\t%s\n' "$old" "$new" >"$CHANGE_WORK/services" || return 1
+        change_services_check "$CHANGE_WORK" || return
     fi
     rm -f -- "$CHANGE_WORK/server.conf" "$CHANGE_WORK/nat" "$CHANGE_WORK/config" "$CHANGE_WORK/domain"
 }
@@ -472,6 +529,153 @@ change_prune_plans() {
     done
 }
 
+# ---------- the link service, for a change of port-share ----------
+# An apply changes what runs now: OpenVPN's line, the folder of port-share, links.env and the link service. What the next
+# boot reads changes only at confirm: the service enabled, its drop-in and the tmpfiles rule. A boot chooses what it
+# starts before the boot unit runs, so a service the apply had disabled would stay down in the boot that rolls the change
+# back. pending/services holds the state from before: "state" (share_old and share_new, the local port of the link page
+# or "-"; enabled; active) and a copy of each file that was there ("dropin", "rule", "env").
+change_file_of() {
+    # change_file_of <plan> <name>: the file as the plan makes it, or the one in place when the plan leaves it.
+    if [[ -f $1/files/$2 ]]; then printf '%s\n' "$1/files/$2"; else change_path "$2"; fi
+}
+change_share_of() {
+    # change_share_of <server.conf>: the local port this tool's port-share line hands links to, or "-".
+    conf_port_share "$1" 2>/dev/null || printf -- '-\n'
+}
+change_services() { [[ -d $CHANGE_DIR/pending/services ]]; }
+change_services_get() { change_field "$CHANGE_DIR/pending/services/state" "$1"; }
+change_services_path() {
+    case $1 in dropin) printf '%s\n' "$LINK_UNIT_DROPIN" ;; rule) printf '%s\n' "$PORT_SHARE_TMPFILES" ;; env) printf '%s\n' "$LINK_ENV" ;; *) return 1 ;; esac
+}
+change_links_enabled() { if systemctl is-enabled --quiet darban-links.service >/dev/null 2>&1; then printf 'yes\n'; else printf 'no\n'; fi; }
+change_services_check() {
+    # change_services_check <plan>: the link service can do what the plan asks of it, as this server is now. The plan asks
+    # it, and the apply again under the lock, before anything changes. ACT_CONFLICT: a port clashes, or is taken
+    # (CHANGE_WHY port_in_use); ACT_UNAVAILABLE: no server address, or no certificate the link page can use.
+    local share host port tcp
+    [[ -f $1/services ]] || return 0
+    share=$(change_field "$1/services" share_new)
+    if [[ $share != - ]]; then
+        host=$(head -n 1 "$(change_file_of "$1" domain)" 2>/dev/null) || host=''
+        [[ -n $host ]] && valid_server_address "$host" || { warn "Set the server address first: Settings $S_CRUMB 1."; return "$ACT_UNAVAILABLE"; }
+        link_cert_usable "$host" 0 || { warn "The link page has no certificate it can use for $(safe_text "$host"). Get one first: Settings $S_CRUMB 5."; return "$ACT_UNAVAILABLE"; }
+        if darban_port_busy tcp "$share"; then CHANGE_WHY=port_in_use; warn "TCP $share on this server, chosen for the link page, is used by another program now. Make the plan again."; return "$ACT_CONFLICT"; fi
+        return 0
+    fi
+    port=$(change_link_port_in "$(change_file_of "$1" config)")
+    tcp=$(listener_port tcp "$(change_file_of "$1" server.conf)") || tcp=''
+    if [[ -z $port || $port == "$tcp" ]]; then warn 'Links need a port of their own, other than the OpenVPN TCP port: add link_port to the same plan.'; return "$ACT_CONFLICT"; fi
+    if tcp_port_taken "$port"; then CHANGE_WHY=port_in_use; warn "TCP $port, the port for links, is used by $(safe_text "$(tcp_port_program "$port")"): add another link_port to the same plan."; return "$ACT_CONFLICT"; fi
+}
+change_services_save() {
+    # change_services_save <record> <plan>: the state of the link service now, into a record that is being made.
+    local name path active=no
+    [[ -f $2/services ]] || return 0
+    install -d -m 700 "$1/services" || return 1
+    for name in dropin rule env; do
+        path=$(change_services_path "$name") || return 1
+        if [[ -e $path ]]; then cp -a -- "$path" "$1/services/$name" || return 1; fi
+    done
+    if systemctl is-active --quiet darban-links.service 2>/dev/null; then active=yes; fi
+    { cat -- "$2/services" && printf 'enabled\t%s\nactive\t%s\n' "$(change_links_enabled)" "$active"; } >"$1/services/state"
+}
+change_services_file_back() {
+    # change_services_file_back <dropin|rule|env>: the file as the record has it, by one rename, or gone when there was none.
+    local saved=$CHANGE_DIR/pending/services/$1 path
+    path=$(change_services_path "$1") || return 1
+    if [[ -e $saved ]]; then
+        if cmp -s -- "$saved" "$path"; then return 0; fi
+        [[ -d ${path%/*} ]] || install -d -m 755 "${path%/*}" || return 1
+        cp -a -- "$saved" "$path.new" && sync && mv -f -- "$path.new" "$path" || { rm -f -- "$path.new"; return 1; }
+    else
+        rm -f -- "$path" || return 1
+        if [[ $1 == dropin ]]; then rmdir -- "${path%/*}" 2>/dev/null || true; fi
+    fi
+}
+change_services_boot_same() {
+    # What the next boot reads is as the record has it: always so, unless a confirm began to change it.
+    local name path saved
+    [[ $(change_links_enabled) == "$(change_services_get enabled)" ]] || return 1
+    for name in dropin rule; do
+        path=$(change_services_path "$name") saved=$CHANGE_DIR/pending/services/$name
+        if [[ -e $saved ]]; then cmp -s -- "$saved" "$path" || return 1; elif [[ -e $path ]]; then return 1; fi
+    done
+}
+change_services_boot_back() {
+    # change_services_boot_back [boot]: what the next boot reads, as it was before the change. This boot has already
+    # chosen what it starts, so at boot the link service is queued to start, or not to, and never waited for.
+    local want
+    change_services || return 0
+    if change_services_boot_same; then return 0; fi
+    want=$(change_services_get enabled)
+    change_services_file_back dropin && change_services_file_back rule || return 1
+    systemctl daemon-reload || return 1
+    if [[ $want == yes ]]; then systemctl enable darban-links.service >/dev/null 2>&1 || return 1
+    else systemctl disable darban-links.service >/dev/null 2>&1 || return 1; fi
+    change_services_boot_same || return 1
+    if [[ ${1:-} == boot ]]; then
+        if [[ $want == yes ]]; then want=start; else want=stop; fi
+        systemctl --no-block "$want" darban-links.service >/dev/null 2>&1 || return 1
+    fi
+}
+change_services_before() {
+    # change_services_before <old|new> [boot]: before OpenVPN starts with the files of that side: what the next boot reads
+    # is the old state, and the folder of port-share is there when OpenVPN needs it.
+    local rule
+    change_services || return 0
+    if [[ $1 == old ]] && { darban_failpoint change_boot_back || ! change_services_boot_back "${2:-}"; }; then CHANGE_STEP='putting back what starts the link page at boot'; return 1; fi
+    if [[ $(change_services_get "share_$1") == - ]]; then return 0; fi
+    # The rule itself stays away until the confirm, so this one is for now only.
+    CHANGE_STEP="making $PORT_SHARE_DIR for OpenVPN"
+    rule=$(mktemp --suffix=.conf) || return 1
+    darban_tmp_register "$rule"
+    port_share_rule_write "$rule" && port_share_dir_make "$rule" || return 1
+}
+change_services_after() {
+    # change_services_after <old|new> [boot]: once OpenVPN runs with the files of that side: the link service listens where
+    # they say, and has to answer there. One that did not run before the change is started as well as it can be, and
+    # does not hold a rollback up. At boot only links.env is put back: the service, when enabled, starts after the unit.
+    local share must=yes
+    change_services || return 0
+    share=$(change_services_get "share_$1")
+    if [[ $1 == old && $(change_services_get active) != yes ]]; then must=no; fi
+    if [[ ${2:-} == boot ]]; then
+        change_services_file_back env || { CHANGE_STEP="writing $LINK_ENV"; return 1; }
+        if [[ $share == - ]]; then rm -rf -- "$PORT_SHARE_DIR"; fi
+        return 0
+    fi
+    # The settings file may be another one now, and the port of links is read from it.
+    LINK_PORT=$(change_link_port_in "$CONFIG_FILE")
+    if [[ $share != - ]]; then
+        if darban_failpoint "change_links_$1" || ! port_share_service_now "$(domain)"; then
+            if [[ $must == yes ]]; then CHANGE_STEP="the link page answering on 127.0.0.1:$share"; return 1; fi
+        fi
+        return 0
+    fi
+    if [[ -z $LINK_PORT ]]; then
+        # Links never had a port of their own before the change, so none from then can be open on one.
+        systemctl stop darban-links.service >/dev/null 2>&1 || true
+    elif darban_failpoint "change_links_$1" || ! link_service_own_port; then
+        if [[ $must == yes ]]; then CHANGE_STEP="the link page answering on TCP $LINK_PORT"; return 1; fi
+    fi
+    if [[ $1 == old ]]; then
+        if ! systemctl is-active --quiet darban-links.service 2>/dev/null; then change_services_file_back env || { CHANGE_STEP="writing $LINK_ENV"; return 1; }; fi
+        rm -rf -- "$PORT_SHARE_DIR"
+    fi
+}
+change_services_keep() {
+    # A confirm: what the next boot reads follows the change. Fails when it does not, whatever it had changed by then.
+    change_services || return 0
+    if darban_failpoint change_keep; then return 1; fi
+    if [[ $(change_services_get share_new) != - ]]; then
+        port_share_boot_on && [[ $(change_links_enabled) == yes ]]
+    else
+        port_share_boot_off
+        [[ ! -e $LINK_UNIT_DROPIN && ! -e $PORT_SHARE_TMPFILES && $(change_links_enabled) == no ]]
+    fi
+}
+
 # ---------- putting files in place ----------
 change_put_file() {
     # change_put_file <source> <target>: a copy beside the target, with its mode and owner, synced, then one rename.
@@ -493,14 +697,22 @@ change_unbound_file() {
     if ! unbound-checkconf "$new" >/dev/null 2>&1; then DNS_WHY='unbound-checkconf refused the file'; return 1; fi
     mv -f -- "$new" "$UNBOUND_CONF" || { DNS_WHY='could not put its file in place'; return 1; }
 }
+change_restarts() {
+    # change_restarts <folder of files> <changes>: OpenVPN restarts for them: server.conf changes, or a restart was asked.
+    [[ -f $1/server.conf ]] || awk -F '\t' '$1 == "openvpn" && $2 == "restart" {f = 1} END {exit !f}' "$2" 2>/dev/null
+}
 change_put() {
-    # change_put <folder of files> <yes when the VPN network moved> [boot]: those files in place, the NAT rules
-    # loaded, OpenVPN restarted on its listeners, and Unbound on the gateway of the VPN network when it moved.
-    # CHANGE_STEP says what failed. At boot (darban-settings-boot.service, ordered before OpenVPN, darban-nat and
-    # Unbound) nothing is restarted or waited for: OpenVPN's start waits for this unit, so a restart here would wait
-    # for that start, which waits for it (a deadlock until the unit's timeout). The services start after it, with the
-    # files as they are now; one that is somehow running already is only queued to restart (--no-block).
-    local dir=$1 file name target moved=$2 boot=${3:-}
+    # change_put <old|new> [boot]: the files of that side of the waiting change in place, the NAT rules loaded, OpenVPN
+    # restarted on its listeners when it has to be (change_restarts), Unbound on the gateway of the VPN network when it
+    # moved, and the link service when the TCP port is shared with it or no longer is. Each step makes something so,
+    # whatever it was before, so this runs again after it stopped anywhere. CHANGE_STEP says what failed.
+    # At boot (darban-settings-boot.service, ordered before OpenVPN, darban-nat, Unbound and the link service) nothing is
+    # restarted or waited for: OpenVPN's start waits for this unit, so a restart here would wait for that start, which
+    # waits for it (a deadlock until the unit's timeout). The services start after it, with the files as they are now; one
+    # that is somehow running already is only queued to restart (--no-block).
+    local side=$1 boot=${2:-} dir=$CHANGE_DIR/pending/$1 file name target moved restarts=no
+    moved=$(change_moved "$CHANGE_DIR/pending/changes")
+    if change_restarts "$dir" "$CHANGE_DIR/pending/changes"; then restarts=yes; fi
     for file in "$dir"/*; do
         [[ -f $file ]] || continue
         name=${file##*/}
@@ -510,16 +722,22 @@ change_put() {
     done
     # The NAT file replaces its own table whole (darban_nat_rules), so loading it again is harmless.
     if [[ -f $dir/nat ]] && { darban_failpoint change_nft || ! nft -f "$CONFIG_DIR/nat.nft" >/dev/null 2>&1; }; then CHANGE_STEP='loading the NAT rules'; return 1; fi
+    change_services_before "$side" "$boot" || return 1
+    change_die before_openvpn
     if [[ $boot == boot ]]; then
-        if systemctl is-active --quiet "$DARBAN_UNIT" && ! systemctl --no-block restart "$DARBAN_UNIT"; then CHANGE_STEP='queueing a restart of OpenVPN'; return 1; fi
+        if [[ $restarts == yes ]] && systemctl is-active --quiet "$DARBAN_UNIT" && ! systemctl --no-block restart "$DARBAN_UNIT"; then CHANGE_STEP='queueing a restart of OpenVPN'; return 1; fi
         if [[ $moved == yes && $DNS_SERVER == yes ]]; then
             change_unbound_file || { CHANGE_STEP="DNS on this server moving back: $DNS_WHY"; return 1; }
             if systemctl is-active --quiet unbound.service; then systemctl --no-block restart unbound.service >/dev/null 2>&1 || true; fi
         fi
-        return 0
+        change_services_after "$side" boot
+        return
     fi
-    if ! systemctl restart "$DARBAN_UNIT" || ! wait_for_listeners; then CHANGE_STEP="OpenVPN coming back on $(listeners_label)"; return 1; fi
+    if [[ $restarts == yes ]] && { ! systemctl restart "$DARBAN_UNIT" || ! wait_for_listeners; }; then CHANGE_STEP="OpenVPN coming back on $(listeners_label)"; return 1; fi
+    change_die after_openvpn
     if [[ $moved == yes && $DNS_SERVER == yes ]] && ! unbound_apply; then CHANGE_STEP="DNS on this server moving: $DNS_WHY"; return 1; fi
+    change_services_after "$side" || return 1
+    change_die after_links
 }
 change_moved() { if awk -F '\t' '$2 == "vpn_network" {f = 1} END {exit !f}' "$1" 2>/dev/null; then printf 'yes'; else printf 'no'; fi; }
 change_rollback_locked() {
@@ -544,7 +762,7 @@ change_rollback_locked() {
     # From here on the new files are not all in place, so the change can no longer be confirmed, even when this
     # rollback stops half way.
     rm -f -- "$pending/complete" && sync || warn "Could not remove $pending/complete."
-    if ! change_put "$pending/old" "$(change_moved "$pending/changes")" "$boot"; then
+    if ! change_put old "$boot"; then
         critical_end
         urgent "The previous settings are NOT all back: $CHANGE_STEP failed. The change still waits, and the rollback is tried again in $CHANGE_RETRY seconds. See: sudo darban status"
         audit "settings change $plan: rollback did not finish ($CHANGE_STEP)"
@@ -567,10 +785,10 @@ change_rollback_locked() {
 # ---------- the actions ----------
 act_settings_plan() {
     # act_settings_plan <key=value>...: a plan of the change, kept 10 minutes. Records: plan <ID> <expires>
-    # <sessions cut or -> <resend profiles>, then change <where> <field> <old or -> <new or -> for each line.
+    # <sessions cut or -> <resend profiles> <links open> <links move>, then change <where> <field> <old or -> <new or -> for each line.
     # ACT_INVALID: a key or value refused, or nothing changes; ACT_CONFLICT: a change waits, or the value clashes
     # (CHANGE_WHY port_in_use for a port in use); ACT_UNAVAILABLE: this server's files are not in a form for it.
-    local id work now expires sessions where field old new rc=0
+    local id work now expires sessions=0 links restarts=no where field old new rc=0
     change_dirs || return 1
     ca_lock || return 1
     if change_waiting; then fail 'A change waits for its confirmation; confirm it or let it roll back first. See it: sudo darban settings pending'; return "$ACT_CONFLICT"; fi
@@ -585,23 +803,31 @@ act_settings_plan() {
     if (( rc != 0 )); then rm -rf -- "$work"; return "$rc"; fi
     now=$(change_now)
     expires=$((now + CHANGE_PLAN_LIFE))
-    sessions=$(change_sessions)
-    printf 'id\t%s\nmade\t%s\nexpires\t%s\nsessions\t%s\nresend\t%s\n' "$id" "$now" "$expires" "$sessions" "$CHANGE_RESEND" >"$work/plan" \
+    # Nobody is disconnected by a change OpenVPN does not restart for.
+    if change_restarts "$work/files" "$work/changes"; then restarts=yes sessions=$(change_sessions); fi
+    links=$(links_open_count)
+    printf 'id\t%s\nmade\t%s\nexpires\t%s\nsessions\t%s\nresend\t%s\nlinks_open\t%s\nlinks_move\t%s\n' "$id" "$now" "$expires" "$sessions" "$CHANGE_RESEND" "$links" "$CHANGE_LINKS_MOVE" >"$work/plan" \
         && sync && mv -f -T -- "$work" "$CHANGE_DIR/plans/$id" || { rm -rf -- "$work"; fail 'The plan could not be written.'; return 1; }
     ok "Plan $id, good for $((CHANGE_PLAN_LIFE / 60)) minutes:"
     change_say "$CHANGE_DIR/plans/$id/changes"
-    bullet "OpenVPN restarts: ${sessions/#-/the} connected clients are disconnected for a few seconds"
+    if [[ $restarts == yes ]]; then
+        bullet "OpenVPN restarts: ${sessions/#-/the} connected clients are disconnected for a few seconds"
+    else
+        bullet 'OpenVPN does not restart, so nobody is disconnected'
+    fi
+    if [[ $CHANGE_LINKS_MOVE == true ]]; then bullet "the address of links changes: the links open now ($links) may stop opening, so share them again"; fi
     if [[ $CHANGE_RESEND == true ]]; then bullet 'profiles must be shared again, since they carry this setting'; fi
     info "Apply it: sudo darban settings apply $id"
-    record plan "$id" "$expires" "$sessions" "$CHANGE_RESEND"
+    record plan "$id" "$expires" "$sessions" "$CHANGE_RESEND" "$links" "$CHANGE_LINKS_MOVE"
     while IFS=$'\t' read -r where field old new; do record change "$where" "$field" "$old" "$new"; done <"$CHANGE_DIR/plans/$id/changes"
 }
 act_settings_apply() {
     # act_settings_apply <plan>: the plan in place, after the pending record and the timer, and the record marked
     # complete. Record: applied <plan> <deadline>. ACT_NOT_FOUND: no such plan, or expired; ACT_CONFLICT: a change waits,
-    # or (CHANGE_WHY plan_stale) a file the plan read has changed; ACT_UNAVAILABLE: OpenVPN is not running, or the timer
-    # could not be armed; 1: a step did not work (OpenVPN did not come back, the mark could not be written) and the change
-    # was rolled back; ACT_PARTIAL: and the rollback did not finish.
+    # or (CHANGE_WHY plan_stale) a file the plan read has changed, or (port_in_use) a port was taken since; ACT_UNAVAILABLE:
+    # OpenVPN is not running, the link page has no certificate any more, or the timer could not be armed; 1: a step did not
+    # work (OpenVPN or the link page did not come back, the mark could not be written) and the change was rolled back;
+    # ACT_PARTIAL: and the rollback did not finish.
     local id=$1 plan pending new_dir file name target now expires deadline actor=root CHANGE_STEP='' rc=0
     valid_change_id "$id" || { fail 'A plan ID is 32 hexadecimal digits.'; return "$ACT_NOT_FOUND"; }
     change_dirs || return 1
@@ -625,8 +851,10 @@ act_settings_apply() {
         fi
     done <"$plan/reads"
     systemctl is-active --quiet "$DARBAN_UNIT" || { fail 'OpenVPN is not running; fix that first (sudo darban status). Nothing was changed.'; return "$ACT_UNAVAILABLE"; }
+    change_services_check "$plan" || { rc=$?; info 'Nothing was changed.'; return "$rc"; }
     if [[ ${SUDO_USER:-} =~ ^[A-Za-z_][A-Za-z0-9_.-]{0,31}$ ]]; then actor=$SUDO_USER; fi
-    # The durable record first: the old files, the new ones and the deadline, synced, then one rename.
+    # The durable record first: the old files, the new ones, the state of the link service when it changes too, and the
+    # deadline, synced, then one rename.
     rm -rf -- "$new_dir"
     install -d -m 700 "$new_dir" "$new_dir/old" "$new_dir/new" || return 1
     for file in "$plan"/files/*; do
@@ -636,8 +864,8 @@ act_settings_apply() {
         cp -a -- "$target" "$new_dir/old/$name" && cp -- "$file" "$new_dir/new/$name" || { rm -rf -- "$new_dir"; fail 'The record of the change could not be written. Nothing was changed.'; return 1; }
     done
     deadline=$((now + CHANGE_WAIT))
-    cp -- "$plan/changes" "$new_dir/changes" \
-        && printf 'plan\t%s\napplied\t%s\ndeadline\t%s\nactor\t%s\n' "$id" "$now" "$deadline" "$actor" >"$new_dir/record" \
+    cp -- "$plan/changes" "$new_dir/changes" && change_services_save "$new_dir" "$plan" \
+        && printf 'plan\t%s\napplied\t%s\ndeadline\t%s\nactor\t%s\nlinks_move\t%s\n' "$id" "$now" "$deadline" "$actor" "$(change_field "$plan/plan" links_move)" >"$new_dir/record" \
         && sync && mv -T -- "$new_dir" "$pending" && sync \
         || { rm -rf -- "$new_dir"; fail 'The record of the change could not be written. Nothing was changed.'; return 1; }
     # Then the timer, which rolls it back whatever happens to this process, the panel or the VPN.
@@ -649,7 +877,7 @@ act_settings_apply() {
     rm -rf -- "$plan"
     change_die pending
     critical_begin
-    if ! change_put "$pending/new" "$(change_moved "$pending/changes")" || ! change_mark_complete; then
+    if ! change_put new || ! change_mark_complete; then
         critical_end
         warn "The change did not work: $CHANGE_STEP failed. Putting the previous settings back${S_ELL}"
         change_rollback_locked "$id" || rc=$?
@@ -668,7 +896,8 @@ act_settings_confirm() {
     # act_settings_confirm <plan>: a person keeps the change. Only this writes "confirmed", and nothing in this tool
     # calls it by itself. Record: confirmed <plan>. ACT_NOT_FOUND: no such change; ACT_CONFLICT with CHANGE_WHY
     # confirm_expired: too late, and the change is rolled back (here, when the timer has not yet); ACT_CONFLICT without
-    # it: the change is not complete, and is rolled back here; ACT_PARTIAL: such a rollback did not finish.
+    # it: the change is not complete, and is rolled back here; ACT_PARTIAL: such a rollback did not finish, or what starts
+    # the link page at boot could be neither changed nor put back; 1: it could not be kept now, and still waits.
     local id=$1 plan deadline known rc=0
     valid_change_id "$id" || { fail 'A plan ID is 32 hexadecimal digits.'; return "$ACT_NOT_FOUND"; }
     change_dirs || return 1
@@ -694,12 +923,26 @@ act_settings_confirm() {
             change_say_incomplete
             return "$ACT_CONFLICT"
         fi
-        change_outcome_write "$id" confirmed || { fail "The confirmation could not be written to $CHANGE_DIR/outcomes."; return 1; }
-        change_forget "$id"
-        audit "settings change $id confirmed"
-        ok 'Confirmed: the change stays.'
-        record confirmed "$id"
-        return 0
+        # Before the outcome: were this process to die between the two, the change is not confirmed, and its rollback
+        # puts back what the next boot reads too.
+        if ! change_services_keep; then
+            change_services_boot_back || rc=$?
+            fail 'What starts the link page at boot could not be changed, so the change is not confirmed: it still waits, and is rolled back at its deadline.'
+        elif change_die kept; ! change_outcome_write "$id" confirmed; then
+            change_services_boot_back || rc=$?
+            fail "The confirmation could not be written to $CHANGE_DIR/outcomes."
+        else
+            # OpenVPN hands over no connection any more, so nothing needs the folder.
+            if change_services && [[ $(change_services_get share_new) == - ]]; then rm -rf -- "$PORT_SHARE_DIR"; fi
+            change_forget "$id"
+            audit "settings change $id confirmed"
+            ok 'Confirmed: the change stays.'
+            record confirmed "$id"
+            return 0
+        fi
+        (( rc != 0 )) || return 1
+        record partial settings "$id" 'what starts the link page at boot is neither the old state nor the new one' || true
+        return "$ACT_PARTIAL"
     fi
     if change_waiting && [[ $plan == "$id" ]]; then change_forget "$id"; fi
     case $known in
@@ -712,9 +955,9 @@ act_settings_confirm() {
 }
 act_settings_pending() {
     # act_settings_pending: the change that waits, and the seconds left. Records: waiting <plan> <deadline> <seconds
-    # left>, then change <where> <field> <old or -> <new or -> for each line; none when nothing waits. The text says
+    # left> <links move>, then change <where> <field> <old or -> <new or -> for each line; none when nothing waits. The text says
     # when the change is not complete; this takes no lock, so that may be an apply still going on.
-    local plan deadline left where field old new
+    local plan deadline left moves=false where field old new
     if ! change_waiting; then info 'No change waits for its confirmation.'; return 0; fi
     plan=$(change_field "$CHANGE_DIR/pending/record" plan)
     deadline=$(change_field "$CHANGE_DIR/pending/record" deadline)
@@ -724,12 +967,13 @@ act_settings_pending() {
     kv Change "$plan"
     kv Left "$left seconds"
     change_say "$CHANGE_DIR/pending/changes"
+    if change_moves_links; then moves=true; bullet 'the address of links changes: a link made now may stop opening if the change is rolled back'; fi
     if change_complete; then
         info "Keep it: sudo darban settings confirm $plan"
     else
         warn "Not complete: it is still being applied, or that stopped half way. One that stopped cannot be kept; it is rolled back at its deadline, or now with: sudo darban settings rollback $plan"
     fi
-    record waiting "$plan" "$deadline" "$left"
+    record waiting "$plan" "$deadline" "$left" "$moves"
     while IFS=$'\t' read -r where field old new; do record change "$where" "$field" "$old" "$new"; done <"$CHANGE_DIR/pending/changes"
 }
 act_settings_rollback() {

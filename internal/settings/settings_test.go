@@ -85,9 +85,11 @@ func TestEveryKeyHasItsGroupAndScope(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"server_address", "protocol", "udp_port", "tcp_port", "routing", "client_dns", "vpn_network",
-		"data_ciphers", "keepalive", "verb", "tcp_mss", "link_port"} {
-		if k, _ := Find(name); k.Group != v1.GroupConfirm || !k.Restart {
-			t.Errorf("%s: group %d, restart %v; want 3 with a restart", name, k.Group, k.Restart)
+		"port_share", "data_ciphers", "keepalive", "verb", "tcp_mss", "link_port"} {
+		// OpenVPN restarts only for what server.conf holds.
+		restart := name != "server_address" && name != "tcp_mss" && name != "link_port"
+		if k, _ := Find(name); k.Group != v1.GroupConfirm || k.Restart != restart {
+			t.Errorf("%s: group %d, restart %v; want 3, restart %v", name, k.Group, k.Restart, restart)
 		}
 	}
 }
@@ -177,7 +179,7 @@ func TestGetReadsTheFilesAsTheMenuDoes(t *testing.T) {
 	}
 	for key, want := range map[string]string{"link_hours": "24", "country_direct": "no-android", "protocol": "udp", "udp_port": "1543",
 		"tcp_port": "", "routing": "full", "vpn_network": "10.8.0.0", "keepalive": "10 60", "verb": "3", "server_address": "203.0.113.10",
-		"download_ssh_port": "22", "tcp_mss": "1330", "dns_server": "no"} {
+		"download_ssh_port": "22", "tcp_mss": "1330", "dns_server": "no", "port_share": "no"} {
 		if values[key].Value != want {
 			t.Errorf("%s = %q, want %q", key, values[key].Value, want)
 		}
@@ -199,6 +201,21 @@ func TestGetReadsTheFilesAsTheMenuDoes(t *testing.T) {
 	}
 	if lh := values["link_hours"]; lh.Min == nil || *lh.Min != 1 || *lh.Max != 72 || lh.Group != v1.GroupAtOnce || lh.Scope != ScopeGlobal {
 		t.Errorf("link_hours: %+v", lh)
+	}
+}
+
+// port_share is yes only for the line this tool writes: one handing the port to another program is not its to turn off.
+func TestPortShareIsThisToolsLine(t *testing.T) {
+	const both = "local * 1543 udp\nlocal * 443 tcp\n"
+	for conf, want := range map[string]string{
+		both: "no",
+		both + "port-share 127.0.0.1 1500 /run/darban-port-share\n":  "yes",
+		both + "port-share 127.0.0.1 8443\n":                         "no",
+		both + "#port-share 127.0.0.1 1500 /run/darban-port-share\n": "no",
+	} {
+		if got := Server(conf)["port_share"]; got != want {
+			t.Errorf("%q: %q, want %q", conf, got, want)
+		}
 	}
 }
 

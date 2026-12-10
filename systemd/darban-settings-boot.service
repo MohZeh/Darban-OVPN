@@ -3,11 +3,13 @@ Description=Darban OVPN rollback of a change of settings that was not confirmed 
 # A change of settings is kept only when a person confirms it (darban settings confirm). Its timer does not outlive a
 # reboot: a change still waiting at boot was not confirmed, and is rolled back before OpenVPN starts. When the rollback
 # cannot finish, it arms a timer that tries again every 30 seconds. docs/design/plan-apply-confirm.md.
-# It only puts the old files back: OpenVPN, the NAT rules (darban-nat.service) and Unbound start after it and read them.
-# It never restarts or waits for them, since their start jobs wait for this unit.
+# It only puts the old files back: OpenVPN, the NAT rules (darban-nat.service), Unbound and the link service start after
+# it and read them. It never restarts or waits for them, since their start jobs wait for this unit. This boot chose what
+# it starts before this unit runs, so a change leaves what is enabled as it was until it is confirmed.
 ConditionPathExists=/var/lib/darban/settings/pending
 After=local-fs.target
 Before=openvpn-server@server.service darban-nat.service unbound.service
+Before=darban-links.service
 
 [Service]
 Type=oneshot
