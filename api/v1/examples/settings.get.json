@@ -35,6 +35,40 @@
           "scope": "node"
         },
         {
+          "key": "link_cert",
+          "value": "self",
+          "group": 3,
+          "restart": false,
+          "kind": "choice",
+          "choices": [
+            "letsencrypt",
+            "tool",
+            "own",
+            "self"
+          ],
+          "scope": "node",
+          "sources": [
+            {
+              "value": "letsencrypt",
+              "available": false,
+              "reason": "none_here"
+            },
+            {
+              "value": "tool",
+              "available": false,
+              "reason": "none_here"
+            },
+            {
+              "value": "own",
+              "available": true
+            },
+            {
+              "value": "self",
+              "available": true
+            }
+          ]
+        },
+        {
           "key": "countries",
           "values": [
             "ir"

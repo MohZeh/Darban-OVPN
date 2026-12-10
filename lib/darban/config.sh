@@ -59,6 +59,12 @@ CERT_NAME=darban-ovpn-links
 # Let's Encrypt issues IP address certificates from Certbot 5.3 on; a hostname works with any version.
 CERTBOT_IP_MIN=5.3
 LINK_PAIRS=$CONFIG_DIR/link-cert
+# Where the owner's own certificate and key are, two lines; and the mark of a renewal that was put off, because a change of
+# settings waited when it came. Neither is in a backup, and a restore leaves both.
+LINK_OWN_FILE=$LINK_PAIRS/own
+LINK_REFRESH_DUE=$LINK_PAIRS/refresh-due
+# What link_cert_choice found: the pair a source has for the links now, or why it has none.
+LCC_KIND='' LCC_CERT='' LCC_KEY='' LCC_REASON=''
 # A test certificate from Let's Encrypt's staging server, which no browser trusts: a name of its own, so it never
 # replaces, renews or counts as the links' certificate.
 STAGING_CERT_NAME=darban-ovpn-links-staging

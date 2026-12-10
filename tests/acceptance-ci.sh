@@ -697,6 +697,71 @@ connect "$LOG/t1tcp.ovpn" "$LOG/t1-share-back-client.log"
 [[ $(t1_page) == 410 ]]
 disconnect
 echo 'PASS: port_share=no that is not confirmed is rolled back: the same port serves a VPN client and the link page again.'
+# The certificate of that page, as a change of settings (#123): a self-signed one, then the owner's own files, given once
+# in the menu and chosen later by a plan. A VPN client stays connected through all of it, and a request in progress gets
+# its page.
+t1_own=$(mktemp -d)
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$t1_own/ca.key" -out "$t1_own/ca.crt" -days 30 -subj '/CN=Darban acceptance CA' 2>/dev/null
+openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$t1_own/site.key" -out "$t1_own/site.csr" -subj /CN=127.0.0.1 2>/dev/null
+openssl x509 -req -in "$t1_own/site.csr" -CA "$t1_own/ca.crt" -CAkey "$t1_own/ca.key" -CAcreateserial -days 20 \
+    -extfile <(printf 'subjectAltName=IP:127.0.0.1\n') -out "$t1_own/site.pem" 2>/dev/null
+cp "$t1_own/ca.crt" /usr/local/share/ca-certificates/darban-acceptance.crt
+update-ca-certificates >/dev/null 2>&1
+t1_served() {
+    # The certificate the shared port answers with.
+    timeout 10 openssl s_client -connect "127.0.0.1:$T1_TCP" </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256 2>/dev/null | sed 's/^.*=//' || true
+}
+t1_fp() { openssl x509 -in "$1" -noout -fingerprint -sha256 | sed 's/^.*=//'; }
+printf '7\n5\n2\n2\n%s\n%s\n0\n0\n' "$t1_own/site.pem" "$t1_own/site.key" | darban | tee "$LOG/t1-own.log"
+grep 'Links use the trusted certificate from' "$LOG/t1-own.log" >/dev/null
+[[ $(t1_served) == "$(t1_fp "$t1_own/site.pem")" ]]
+printf '7\n5\n2\n3\n2\n0\n0\n' | darban | tee "$LOG/t1-self.log"
+t1_self=$(t1_fp /etc/darban/link-cert.pem)
+[[ $t1_self != "$(t1_fp "$t1_own/site.pem")" && $(t1_served) == "$t1_self" ]]
+# What settings.get asks, and how long it takes.
+t1_certs_from=$(date +%s%N)
+darban settings certs --json | tee "$LOG/t1-certs.json"
+echo "darban settings certs took $(( ($(date +%s%N) - t1_certs_from) / 1000000 )) ms"
+grep -q '"own"' "$LOG/t1-certs.json"
+if grep -qF "$t1_own" "$LOG/t1-certs.json"; then echo 'FAIL: settings certs shows the path of a file.'; exit 1; fi
+url=$(printf '5\nt1tcp\n1\n1\n0\n' | darban | grep -oE 'https://[^ ]+/l/[0-9a-f]{64}')
+t1_link_pid=$(systemctl show -p MainPID --value darban-links.service)
+t1_vpn_pid=$(systemctl show -p MainPID --value "$UNIT")
+t1_state=$(t1_share_state)
+connect "$LOG/t1tcp.ovpn" "$LOG/t1-cert-client.log"
+plan=$(t1_plan link_cert=own)
+rm -f "$LOG/go-cert" "$LOG/go-cert.ready"
+python3 tests/held-request.py "$url" "$LOG/go-cert" >"$LOG/held-cert.out" 2>&1 &
+held=$!
+for attempt in $(seq 1 100); do [[ -e $LOG/go-cert.ready ]] && break; sleep 0.1; done
+darban settings apply "$plan"
+: > "$LOG/go-cert"
+wait "$held" || { echo "FAIL: a change of the certificate cut a request in progress: $(head -c 300 "$LOG/held-cert.out")"; exit 1; }
+grep -q 'Download profile' "$LOG/held-cert.out"
+[[ $(t1_served) == "$(t1_fp "$t1_own/site.pem")" ]]
+t1_unconfirmed "$plan"
+[[ $(t1_served) == "$t1_self" ]] || { echo 'FAIL: the link page does not answer with the old certificate after the rollback.'; exit 1; }
+t1_same_state 'link_cert=own, not confirmed' "$t1_state"
+plan=$(t1_plan link_cert=own)
+darban settings apply "$plan"
+darban settings confirm "$plan"
+[[ $(t1_served) == "$(t1_fp "$t1_own/site.pem")" && $(t1_page) == 410 ]]
+[[ $(find /etc/darban/link-cert/pairs -mindepth 1 -maxdepth 1 | wc -l) == 1 ]]
+plan=$(t1_plan link_cert=self)
+darban settings apply "$plan"
+darban settings confirm "$plan"
+[[ $(t1_served) == "$(t1_fp /etc/darban/link-cert.pem)" && $(t1_served) != "$(t1_fp "$t1_own/site.pem")" ]]
+# The same client, on the connection it began with, and the same two services.
+[[ $(grep -c 'Initialization Sequence Completed' "$LOG/t1-cert-client.log") == 1 ]] && kill -0 "$(cat "$PIDFILE")"
+if grep -Eq 'SIGUSR1|Connection reset|process restarting' "$LOG/t1-cert-client.log"; then echo 'FAIL: a change of the certificate cut the VPN client off.'; exit 1; fi
+[[ $(systemctl show -p MainPID --value "$UNIT") == "$t1_vpn_pid" && $(systemctl show -p MainPID --value darban-links.service) == "$t1_link_pid" ]] \
+    || { echo 'FAIL: a change of the certificate restarted a service.'; exit 1; }
+disconnect
+if journalctl -t darban --no-pager | grep -F "$t1_own" >/dev/null; then echo 'FAIL: the journal names the path of the certificate files.'; exit 1; fi
+rm -f /run/darban-links/*.meta /run/darban-links/*.ovpn /run/darban-links/*.url
+rm -rf "$t1_own" /usr/local/share/ca-certificates/darban-acceptance.crt
+update-ca-certificates --fresh >/dev/null 2>&1
+echo 'PASS: link_cert that is not confirmed is rolled back, and confirmed it stays, with the shared port, the VPN client and a request in progress undisturbed.'
 printf '7\n2\n5\n2\n0\n0\n0\n' | darban | tee "$LOG/t1-share-off.log"
 if grep -q '^port-share' "$CONF"; then echo 'FAIL: port-share stayed after it was turned off.'; exit 1; fi
 if systemctl is-enabled --quiet darban-links.service; then echo 'FAIL: the link service stayed enabled.'; exit 1; fi

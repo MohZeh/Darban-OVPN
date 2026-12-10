@@ -18,13 +18,17 @@ Usage: darban settings plan KEY=VALUE... [--json]
        darban settings apply PLAN [--json]
        darban settings confirm PLAN [--json]
        darban settings pending [--json]
+       darban settings certs [--json]
        darban settings rollback [PLAN] [--boot] [--json]
        darban settings set KEY=VALUE... [--json]
 A plan's KEY is port (a server on one protocol), udp_port, tcp_port, protocol (udp, tcp or both), routing (full or
 split), client_dns (one or two IPv4 addresses), vpn_network (a private /24 such as 10.9.0.0), data_ciphers, keepalive
 ("10 60"), verb (0 to 6), tcp_mss (536 to 1460, 0 for the default), port_share (yes or no: the OpenVPN TCP port also
-serves the link page), link_port, server_address or restart (yes). A plan says what changes and is good for 10 minutes;
-apply puts it in place, and without confirm within 120 seconds the change is rolled back.
+serves the link page), link_port, server_address, link_cert or restart (yes). link_cert is where the certificate of the
+link page comes from: letsencrypt (the one this tool got), tool (one another tool got on this server), own (your own
+files, given once in the menu) or self (self-signed); it takes no path, and nothing is asked of the network. A plan says
+what changes and is good for 10 minutes; apply puts it in place, and without confirm within 120 seconds the change is
+rolled back. certs says which of the four can be chosen now.
 set changes the settings that apply at once, with no plan: download_ssh_host, download_ssh_port, download_ssh_user,
 client_days (0 for the default), link_hours, update_check, countries, country_direct, blocked_addresses, dns_server,
 dns_upstream, dns_tls, dns_force, dns_dnssec, name_lists, names_block and names_allow. A list is its items separated
@@ -41,7 +45,7 @@ settings_bad() {
 change_waiting() { [[ -d $CHANGE_DIR/pending ]]; }
 change_held() {
     # For every other writer of the files of change_path (server.conf, the NAT file, the settings file and the address
-    # file): a rollback puts back whole files, so nothing else changes them while a change waits for its confirmation.
+    # file), and of the certificate of the link page: a rollback puts back whole files, so nothing else changes them while a change waits for its confirmation.
     # A writer asks under the CA lock, before it changes anything, since a change can begin to wait while it waits for
     # the lock; one that downloads or installs first asks before that too. ACT_CONFLICT: a change waits.
     change_waiting || return 0
@@ -64,6 +68,8 @@ change_path() {
         nat) printf '%s\n' "$CONFIG_DIR/nat.nft" ;;
         config) printf '%s\n' "$CONFIG_FILE" ;;
         domain) printf '%s\n' "$DOMAIN_FILE" ;;
+        # Read by a plan of link_cert, and never written as a file: one rename switches the pair (change_pair_put).
+        cert) printf '%s\n' "$LINK_CERT" ;;
         *) return 1 ;;
     esac
 }
@@ -436,6 +442,52 @@ change_key_server_address() {
     CHANGE_RESEND=true
     CHANGE_LINKS_MOVE=true
 }
+change_cert_service_ready() {
+    # The running link service can take another certificate while it runs. One that has just started says so a moment
+    # later. 0 too when none runs.
+    local attempt
+    for attempt in 1 2 3 4 5 6 7 8 9 10; do
+        if ! systemctl is-active --quiet darban-links.service 2>/dev/null || link_service_reloadable; then return 0; fi
+        sleep 0.2
+    done
+    return 1
+}
+change_cert_ready() {
+    # change_cert_ready <host> <source>: that source has a certificate for the link page now (LCC_*), and the running
+    # link service can take it. The plan asks it, and the apply again under the lock. ACT_UNAVAILABLE: it cannot be chosen.
+    if ! link_cert_choice "$1" "$2"; then warn "$(link_cert_why "$2" "$LCC_REASON")"; return "$ACT_UNAVAILABLE"; fi
+    change_cert_service_ready && return 0
+    warn 'The link service still runs the version from before the last update, which cannot take another certificate while it runs. It ends a minute after the last link; or restart it, which stops a download in progress: sudo systemctl restart darban-links.service'
+    return "$ACT_UNAVAILABLE"
+}
+change_key_link_cert() {
+    # link_cert=letsencrypt|tool|own|self: where the certificate of the link page comes from (Settings > 5). Nothing is
+    # asked of the network, and a path is never taken or shown. Only "source" is kept in the plan (cert): the apply copies
+    # or makes the pair. A certificate of the same source that was renewed there is a change too.
+    local new=$1 host old end_old='' end_new='' same=no lines
+    case $new in letsencrypt|tool|own|self) ;; *) warn 'link_cert is letsencrypt, tool, own or self. It takes no path.'; return "$ACT_INVALID" ;; esac
+    if [[ -f $CHANGE_WORK/cert ]]; then warn 'link_cert is in this plan twice.'; return "$ACT_INVALID"; fi
+    printf 'cert\t%s\n' "$(change_hash "$LINK_CERT")" >>"$CHANGE_WORK/reads" || return 1
+    host=$(head -n 1 "$CHANGE_WORK/domain" 2>/dev/null) || host=''
+    old=$(link_cert_choice_now)
+    change_cert_ready "$host" "$new" || return
+    if [[ $new == self ]]; then
+        # One that is self-signed already and can still be used stays; another is made only for another address or age.
+        if [[ $old == self ]] && link_cert_usable "$host"; then same=yes; fi
+        end_new=$(date -u -d '+90 days' +%F)
+    else
+        if [[ $old == "$new" ]] && cmp -s -- "$LCC_CERT" "$LINK_CERT" && cmp -s -- "$LCC_KEY" "$LINK_KEY"; then same=yes; fi
+        end_new=$(cert_end_date "$LCC_CERT") || end_new=''
+    fi
+    [[ $same == no ]] || return 0
+    if [[ -s $LINK_CERT ]]; then end_old=$(cert_end_date "$LINK_CERT") || end_old=''; fi
+    printf 'source\t%s\n' "$new" >"$CHANGE_WORK/cert" || return 1
+    lines=$(wc -l <"$CHANGE_WORK/changes")
+    change_line links link_cert "$old" "$new"
+    change_line links valid_until "$end_old" "$end_new"
+    # The same source and the same last day, and another certificate.
+    if [[ $(wc -l <"$CHANGE_WORK/changes") == "$lines" ]]; then change_line links certificate current renewed; fi
+}
 change_key_restart() {
     # restart=yes: OpenVPN restarted, as Settings > 6 does, with the rollback of every plan around it.
     [[ $1 == yes ]] || { warn 'restart takes yes.'; return "$ACT_INVALID"; }
@@ -444,18 +496,21 @@ change_key_restart() {
 change_prepare() {
     # change_prepare <folder> <key=value>...: the current files and their hashes, then each key in its order on the
     # copies, but port_share=no before the others, which it can make possible, and port_share=yes after them, since it
-    # needs the listeners. Sets CHANGE_RESEND and CHANGE_LINKS_MOVE, and writes "services" in the folder when the link
-    # service changes too. Returns what the first key that is refused returns, with its reason said.
+    # needs the listeners. link_cert comes last of all, since the certificate has to be for the server address of the plan.
+    # Sets CHANGE_RESEND, CHANGE_LINKS_MOVE and CHANGE_CERT_MISMATCH, and writes "services" in the folder when the link
+    # service changes too, and "cert" when its certificate does. Returns what the first key that is refused returns, with
+    # its reason said.
     local pair key value name old new rc=0
-    local -a first=() rest=() last=()
+    local -a first=() rest=() last=() certs=()
     CHANGE_WORK=$1
     shift
     for pair in "$@"; do
-        case $pair in port_share=no) first+=("$pair") ;; port_share=yes) last+=("$pair") ;; *) rest+=("$pair") ;; esac
+        case $pair in port_share=no) first+=("$pair") ;; port_share=yes) last+=("$pair") ;; link_cert=*) certs+=("$pair") ;; *) rest+=("$pair") ;; esac
     done
-    set -- "${first[@]}" "${rest[@]}" "${last[@]}"
+    set -- "${first[@]}" "${rest[@]}" "${last[@]}" "${certs[@]}"
     CHANGE_RESEND=false
     CHANGE_LINKS_MOVE=false
+    CHANGE_CERT_MISMATCH=false
     : >"$CHANGE_WORK/changes"
     : >"$CHANGE_WORK/reads"
     for name in server.conf nat config domain; do
@@ -485,6 +540,8 @@ change_prepare() {
     fi
     if [[ -f $CHANGE_WORK/domain ]] && ! cmp -s -- "$CHANGE_WORK/domain" "$DOMAIN_FILE"; then
         mv -f -- "$CHANGE_WORK/domain" "$CHANGE_WORK/files/domain" || return 1
+        # Said, not refused: the link page still opens, with a warning of the browser, until its certificate follows.
+        if [[ ! -f $CHANGE_WORK/cert && -s $LINK_CERT ]] && ! cert_covers "$LINK_CERT" "$(head -n 1 "$CHANGE_WORK/files/domain")"; then CHANGE_CERT_MISMATCH=true; fi
     fi
     old=$(change_share_of "$DARBAN_SERVER_CONF")
     new=$(change_share_of "$(change_file_of "$CHANGE_WORK" server.conf)")
@@ -495,7 +552,7 @@ change_prepare() {
     rm -f -- "$CHANGE_WORK/server.conf" "$CHANGE_WORK/nat" "$CHANGE_WORK/config" "$CHANGE_WORK/domain"
 }
 change_where() {
-    case $1 in nat) printf 'NAT' ;; config) printf 'settings' ;; domain) printf 'server address' ;; openvpn) printf 'OpenVPN' ;; *) printf '%s' "$1" ;; esac
+    case $1 in nat) printf 'NAT' ;; config) printf 'settings' ;; domain) printf 'server address' ;; links) printf 'link page' ;; openvpn) printf 'OpenVPN' ;; *) printf '%s' "$1" ;; esac
 }
 change_say() {
     # change_say <changes file>: the difference, for a person.
@@ -559,7 +616,11 @@ change_services_check() {
     if [[ $share != - ]]; then
         host=$(head -n 1 "$(change_file_of "$1" domain)" 2>/dev/null) || host=''
         [[ -n $host ]] && valid_server_address "$host" || { warn "Set the server address first: Settings $S_CRUMB 1."; return "$ACT_UNAVAILABLE"; }
-        link_cert_usable "$host" 0 || { warn "The link page has no certificate it can use for $(safe_text "$host"). Get one first: Settings $S_CRUMB 5."; return "$ACT_UNAVAILABLE"; }
+        # With link_cert in the plan it is the new certificate that counts, and change_cert_ready asks about that one.
+        if [[ ! -f $1/cert ]] && ! link_cert_usable "$host" 0; then
+            warn "The link page has no certificate it can use for $(safe_text "$host"). Add link_cert to the same plan, such as link_cert=self, or get one first: Settings $S_CRUMB 5."
+            return "$ACT_UNAVAILABLE"
+        fi
         if darban_port_busy tcp "$share"; then CHANGE_WHY=port_in_use; warn "TCP $share on this server, chosen for the link page, is used by another program now. Make the plan again."; return "$ACT_CONFLICT"; fi
         return 0
     fi
@@ -676,6 +737,111 @@ change_services_keep() {
     fi
 }
 
+# ---------- the certificate of the link page ----------
+# Every certificate and its key have a folder of their own (certs.sh), and one rename says which is in use. A change of
+# link_cert copies or makes the new pair before the record, so a source that does not work changes nothing. pending/pair
+# holds the ID of the pair from before ("old", "-" when there was none) and of the new one ("new"), and whether the link
+# service ran ("active"); never a path or a key. Both folders stay as long as the change waits (link_pair_waits).
+change_pair() { [[ -f $CHANGE_DIR/pending/pair ]]; }
+change_pair_get() { change_field "$CHANGE_DIR/pending/pair" "$1"; }
+change_cert_make() {
+    # change_cert_make <plan>: the new pair in a folder of its own, checked there, as the server is now. Nothing uses it
+    # yet. Sets CHANGE_PAIR_OLD and CHANGE_PAIR_NEW. ACT_UNAVAILABLE: the source has none any more, or the pair in use
+    # could not be put back; 1: it could not be copied or made.
+    local source host dir rc=0
+    CHANGE_PAIR_OLD='' CHANGE_PAIR_NEW=''
+    [[ -f $1/cert ]] || return 0
+    source=$(change_field "$1/cert" source)
+    host=$(head -n 1 "$(change_file_of "$1" domain)" 2>/dev/null) || host=''
+    change_cert_ready "$host" "$source" || return
+    link_pair_migrate || true
+    if [[ ! -e $LINK_CERT && ! -e $LINK_KEY ]]; then
+        CHANGE_PAIR_OLD=-
+    elif ! link_pair_layout || ! CHANGE_PAIR_OLD=$(link_pair_current); then
+        warn "The link page's certificate and key are not a pair this tool can put back, so a plan cannot change them. Change the certificate from the menu: Settings $S_CRUMB 5."
+        return "$ACT_UNAVAILABLE"
+    fi
+    dir=$(link_pair_new) || { fail 'The new certificate could not be put in a folder of its own.'; return 1; }
+    CHANGE_PAIR_NEW=${dir##*/}
+    if darban_failpoint change_cert_copy; then rc=1
+    elif [[ $source == self ]]; then link_pair_make "$dir" "$host" || rc=1
+    elif [[ $source == letsencrypt ]]; then link_pair_copy "$dir" "$LCC_KIND" "$LCC_CERT" "$LCC_KEY" "$host" || rc=1
+    else link_pair_copy "$dir" "$LCC_KIND" "$LCC_CERT" "$LCC_KEY" "$host" "$LCC_CERT" "$LCC_KEY" "$source" || rc=1
+    fi
+    if (( rc == 0 )); then change_die pair_made; return 0; fi
+    change_cert_drop
+    fail 'The new certificate could not be copied or made whole.'
+    return 1
+}
+change_cert_drop() {
+    # The new pair of an apply that stopped before its record: nothing ever used it.
+    if [[ -n $CHANGE_PAIR_NEW ]]; then rm -rf -- "$LINK_PAIRS/pairs/$CHANGE_PAIR_NEW"; fi
+    CHANGE_PAIR_NEW=''
+}
+change_pair_save() {
+    # change_pair_save <record>: the two pairs, into a record that is being made.
+    local active=no
+    [[ -n $CHANGE_PAIR_NEW ]] || return 0
+    if systemctl is-active --quiet darban-links.service 2>/dev/null; then active=yes; fi
+    printf 'old\t%s\nnew\t%s\nactive\t%s\n' "$CHANGE_PAIR_OLD" "$CHANGE_PAIR_NEW" "$active" >"$1/pair"
+}
+change_pair_put() {
+    # change_pair_put <old|new>: the pair of that side in use, by one rename. At boot this is all there is to do: the link
+    # service starts after the boot unit, and reads the pair then.
+    local id
+    change_pair || return 0
+    CHANGE_STEP='switching the certificate of the link page'
+    if darban_failpoint "change_pair_$1"; then return 1; fi
+    id=$(change_pair_get "$1")
+    if [[ $id == - ]]; then link_pair_none; return; fi
+    [[ $id =~ ^[A-Za-z0-9]+$ && -s $LINK_PAIRS/pairs/$id/fullchain.pem && -s $LINK_PAIRS/pairs/$id/privkey.pem ]] || return 1
+    if link_pair_layout && [[ $(link_pair_current) == "$id" ]]; then return 0; fi
+    link_pair_switch "$id"
+}
+change_pair_serve() {
+    # change_pair_serve <old|new>: the link service, when it runs, answers with the pair of that side, without stopping a
+    # download. One that ran before the change and shares the OpenVPN TCP port has to run; any other that is not running
+    # reads the pair when it starts.
+    local want active rc=0
+    change_pair || return 0
+    CHANGE_STEP='the link page answering with its certificate'
+    active=$(change_pair_get active)
+    if [[ $(change_pair_get "$1") == - ]]; then
+        # There was no certificate, so no link page either.
+        systemctl stop darban-links.service >/dev/null 2>&1 || true
+        return 0
+    fi
+    if darban_failpoint "change_cert_$1"; then return 1; fi
+    want=$(cert_fingerprint "$LINK_CERT") || want=''
+    [[ -n $want ]] || return 1
+    if systemctl is-active --quiet darban-links.service 2>/dev/null && [[ $(served_link_cert_fingerprint) == "$want" ]]; then return 0; fi
+    change_cert_service_ready || true
+    link_service_take || rc=$?
+    case $rc in
+        0) return 0 ;;
+        2|4)
+            if [[ $active != yes ]] || ! port_share_on; then return 0; fi
+            if port_share_service_now "$(domain)" && link_service_serves "$want"; then return 0; fi ;;
+        # One that cannot reload came after the apply; the old certificate matters more than its download.
+        3) if [[ $1 == old ]] && systemctl restart darban-links.service 2>/dev/null && link_service_serves "$want"; then return 0; fi ;;
+    esac
+    return 1
+}
+change_pair_keep() {
+    # A confirm: certbot's renewals of this tool's certificate reach the links, as when the menu takes it (use_own_cert).
+    change_pair && [[ $(link_cert_source) == letsencrypt ]] || return 0
+    record_added "certbot_cert $CERT_NAME" || true
+    set_link_renew_hook present || true
+}
+change_links_end() {
+    # change_links_end [boot]: after a change ended, kept or rolled back, and its record went: the pair it no longer needs
+    # goes, and a renewal that was put off is taken. Not at boot: nothing is started or waited for then, and the
+    # five-minute check takes it.
+    change_die ended
+    link_pair_settle || true
+    if [[ ${1:-} != boot ]]; then link_refresh_finish || true; fi
+}
+
 # ---------- putting files in place ----------
 change_put_file() {
     # change_put_file <source> <target>: a copy beside the target, with its mode and owner, synced, then one rename.
@@ -704,8 +870,9 @@ change_restarts() {
 change_put() {
     # change_put <old|new> [boot]: the files of that side of the waiting change in place, the NAT rules loaded, OpenVPN
     # restarted on its listeners when it has to be (change_restarts), Unbound on the gateway of the VPN network when it
-    # moved, and the link service when the TCP port is shared with it or no longer is. Each step makes something so,
-    # whatever it was before, so this runs again after it stopped anywhere. CHANGE_STEP says what failed.
+    # moved, and the link service when the TCP port is shared with it or no longer is, or its certificate is another one.
+    # Each step makes something so, whatever it was before, so this runs again after it stopped anywhere. CHANGE_STEP says
+    # what failed.
     # At boot (darban-settings-boot.service, ordered before OpenVPN, darban-nat, Unbound and the link service) nothing is
     # restarted or waited for: OpenVPN's start waits for this unit, so a restart here would wait for that start, which
     # waits for it (a deadlock until the unit's timeout). The services start after it, with the files as they are now; one
@@ -722,6 +889,8 @@ change_put() {
     done
     # The NAT file replaces its own table whole (darban_nat_rules), so loading it again is harmless.
     if [[ -f $dir/nat ]] && { darban_failpoint change_nft || ! nft -f "$CONFIG_DIR/nat.nft" >/dev/null 2>&1; }; then CHANGE_STEP='loading the NAT rules'; return 1; fi
+    change_pair_put "$side" || return 1
+    change_die after_pair
     change_services_before "$side" "$boot" || return 1
     change_die before_openvpn
     if [[ $boot == boot ]]; then
@@ -738,6 +907,8 @@ change_put() {
     if [[ $moved == yes && $DNS_SERVER == yes ]] && ! unbound_apply; then CHANGE_STEP="DNS on this server moving: $DNS_WHY"; return 1; fi
     change_services_after "$side" || return 1
     change_die after_links
+    change_pair_serve "$side" || return 1
+    change_die after_cert
 }
 change_moved() { if awk -F '\t' '$2 == "vpn_network" {f = 1} END {exit !f}' "$1" 2>/dev/null; then printf 'yes'; else printf 'no'; fi; }
 change_rollback_locked() {
@@ -755,6 +926,7 @@ change_rollback_locked() {
     if [[ -n $known ]]; then
         # An outcome written just before a crash: the change ended, and only its record was left.
         change_forget "$plan"
+        change_links_end "$boot"
         info "The change $plan had ended already: $known."
         return 0
     fi
@@ -780,12 +952,14 @@ change_rollback_locked() {
         ok "Rolled back: the settings are as they were before the change $plan. OpenVPN is listening on $(listeners_label)."
     fi
     record rolled_back "$plan"
+    change_links_end "$boot"
 }
 
 # ---------- the actions ----------
 act_settings_plan() {
     # act_settings_plan <key=value>...: a plan of the change, kept 10 minutes. Records: plan <ID> <expires>
-    # <sessions cut or -> <resend profiles> <links open> <links move>, then change <where> <field> <old or -> <new or -> for each line.
+    # <sessions cut or -> <resend profiles> <links open> <links move> <certificate not for the new address>, then change
+    # <where> <field> <old or -> <new or -> for each line.
     # ACT_INVALID: a key or value refused, or nothing changes; ACT_CONFLICT: a change waits, or the value clashes
     # (CHANGE_WHY port_in_use for a port in use); ACT_UNAVAILABLE: this server's files are not in a form for it.
     local id work now expires sessions=0 links restarts=no where field old new rc=0
@@ -816,17 +990,20 @@ act_settings_plan() {
         bullet 'OpenVPN does not restart, so nobody is disconnected'
     fi
     if [[ $CHANGE_LINKS_MOVE == true ]]; then bullet "the address of links changes: the links open now ($links) may stop opening, so share them again"; fi
+    if [[ $CHANGE_CERT_MISMATCH == true ]]; then bullet 'the certificate of the link page is not for the new address, so browsers warn until it follows: add link_cert to the plan, or change it afterwards'; fi
+    if [[ -f $CHANGE_DIR/plans/$id/cert ]]; then bullet 'the link page takes the other certificate while it runs: no download stops'; fi
     if [[ $CHANGE_RESEND == true ]]; then bullet 'profiles must be shared again, since they carry this setting'; fi
     info "Apply it: sudo darban settings apply $id"
-    record plan "$id" "$expires" "$sessions" "$CHANGE_RESEND" "$links" "$CHANGE_LINKS_MOVE"
+    record plan "$id" "$expires" "$sessions" "$CHANGE_RESEND" "$links" "$CHANGE_LINKS_MOVE" "$CHANGE_CERT_MISMATCH"
     while IFS=$'\t' read -r where field old new; do record change "$where" "$field" "$old" "$new"; done <"$CHANGE_DIR/plans/$id/changes"
 }
 act_settings_apply() {
     # act_settings_apply <plan>: the plan in place, after the pending record and the timer, and the record marked
     # complete. Record: applied <plan> <deadline>. ACT_NOT_FOUND: no such plan, or expired; ACT_CONFLICT: a change waits,
     # or (CHANGE_WHY plan_stale) a file the plan read has changed, or (port_in_use) a port was taken since; ACT_UNAVAILABLE:
-    # OpenVPN is not running, the link page has no certificate any more, or the timer could not be armed; 1: a step did not
-    # work (OpenVPN or the link page did not come back, the mark could not be written) and the change was rolled back;
+    # OpenVPN is not running, the link page has no certificate any more, the one the plan chose is gone, or the timer could
+    # not be armed; 1: the new certificate could not be copied, and nothing was changed; or a step did not work (OpenVPN or
+    # the link page did not come back, the mark could not be written) and the change was rolled back;
     # ACT_PARTIAL: and the rollback did not finish.
     local id=$1 plan pending new_dir file name target now expires deadline actor=root CHANGE_STEP='' rc=0
     valid_change_id "$id" || { fail 'A plan ID is 32 hexadecimal digits.'; return "$ACT_NOT_FOUND"; }
@@ -846,31 +1023,35 @@ act_settings_apply() {
         target=$(change_path "$name") || return 1
         if [[ $(change_hash "$target") != "$file" ]]; then
             CHANGE_WHY=plan_stale
+            if [[ $name == cert ]]; then target='the certificate of the link page'; fi
             fail "The settings changed since this plan was made ($target). Nothing was changed; make the plan again."
             return "$ACT_CONFLICT"
         fi
     done <"$plan/reads"
     systemctl is-active --quiet "$DARBAN_UNIT" || { fail 'OpenVPN is not running; fix that first (sudo darban status). Nothing was changed.'; return "$ACT_UNAVAILABLE"; }
     change_services_check "$plan" || { rc=$?; info 'Nothing was changed.'; return "$rc"; }
+    # Before the record: a certificate that cannot be taken changes nothing.
+    change_cert_make "$plan" || { rc=$?; info 'Nothing was changed.'; return "$rc"; }
     if [[ ${SUDO_USER:-} =~ ^[A-Za-z_][A-Za-z0-9_.-]{0,31}$ ]]; then actor=$SUDO_USER; fi
-    # The durable record first: the old files, the new ones, the state of the link service when it changes too, and the
-    # deadline, synced, then one rename.
+    # The durable record first: the old files, the new ones, the state of the link service when it changes too, the two
+    # pairs when its certificate does, and the deadline, synced, then one rename.
     rm -rf -- "$new_dir"
-    install -d -m 700 "$new_dir" "$new_dir/old" "$new_dir/new" || return 1
+    install -d -m 700 "$new_dir" "$new_dir/old" "$new_dir/new" || { change_cert_drop; return 1; }
     for file in "$plan"/files/*; do
         [[ -f $file ]] || continue
         name=${file##*/}
-        target=$(change_path "$name") || return 1
-        cp -a -- "$target" "$new_dir/old/$name" && cp -- "$file" "$new_dir/new/$name" || { rm -rf -- "$new_dir"; fail 'The record of the change could not be written. Nothing was changed.'; return 1; }
+        target=$(change_path "$name") || { change_cert_drop; return 1; }
+        cp -a -- "$target" "$new_dir/old/$name" && cp -- "$file" "$new_dir/new/$name" || { rm -rf -- "$new_dir"; change_cert_drop; fail 'The record of the change could not be written. Nothing was changed.'; return 1; }
     done
     deadline=$((now + CHANGE_WAIT))
-    cp -- "$plan/changes" "$new_dir/changes" && change_services_save "$new_dir" "$plan" \
+    cp -- "$plan/changes" "$new_dir/changes" && change_services_save "$new_dir" "$plan" && change_pair_save "$new_dir" \
         && printf 'plan\t%s\napplied\t%s\ndeadline\t%s\nactor\t%s\nlinks_move\t%s\n' "$id" "$now" "$deadline" "$actor" "$(change_field "$plan/plan" links_move)" >"$new_dir/record" \
         && sync && mv -T -- "$new_dir" "$pending" && sync \
-        || { rm -rf -- "$new_dir"; fail 'The record of the change could not be written. Nothing was changed.'; return 1; }
+        || { rm -rf -- "$new_dir"; change_cert_drop; fail 'The record of the change could not be written. Nothing was changed.'; return 1; }
     # Then the timer, which rolls it back whatever happens to this process, the panel or the VPN.
     if darban_failpoint change_arm || ! change_arm "$id" "$CHANGE_WAIT"; then
         rm -rf -- "$pending"
+        change_cert_drop
         fail 'The timer that would roll the change back could not be armed (systemd-run). Nothing was changed.'
         return "$ACT_UNAVAILABLE"
     fi
@@ -934,17 +1115,19 @@ act_settings_confirm() {
         else
             # OpenVPN hands over no connection any more, so nothing needs the folder.
             if change_services && [[ $(change_services_get share_new) == - ]]; then rm -rf -- "$PORT_SHARE_DIR"; fi
+            change_pair_keep
             change_forget "$id"
             audit "settings change $id confirmed"
             ok 'Confirmed: the change stays.'
             record confirmed "$id"
+            change_links_end
             return 0
         fi
         (( rc != 0 )) || return 1
         record partial settings "$id" 'what starts the link page at boot is neither the old state nor the new one' || true
         return "$ACT_PARTIAL"
     fi
-    if change_waiting && [[ $plan == "$id" ]]; then change_forget "$id"; fi
+    if change_waiting && [[ $plan == "$id" ]]; then change_forget "$id"; change_links_end; fi
     case $known in
         confirmed) info 'This change was confirmed already; it stays.'; record confirmed "$id" ;;
         rolled_back)
@@ -975,6 +1158,26 @@ act_settings_pending() {
     fi
     record waiting "$plan" "$deadline" "$left" "$moves"
     while IFS=$'\t' read -r where field old new; do record change "$where" "$field" "$old" "$new"; done <"$CHANGE_DIR/pending/changes"
+}
+act_settings_certs() {
+    # act_settings_certs: where the certificate of the link page comes from, and which of the four sources link_cert can
+    # take now. It asks no network, changes nothing and takes no lock. Records: link_cert <source or ->, then cert_source
+    # <source> <yes|no> <reason or -> for each (link_cert_choice names the reasons). No path: only Details in the menu
+    # shows one.
+    local host now source
+    host=$(domain)
+    now=$(link_cert_choice_now)
+    kv 'In use' "${now:-none}"
+    record link_cert "${now:--}"
+    for source in letsencrypt tool own self; do
+        if link_cert_choice "$host" "$source"; then
+            kv "$source" 'can be chosen'
+            record cert_source "$source" yes -
+        else
+            kv "$source" "$(link_cert_why "$source" "$LCC_REASON")"
+            record cert_source "$source" no "$LCC_REASON"
+        fi
+    done
 }
 act_settings_rollback() {
     # act_settings_rollback [plan] [boot]: the timer's and the boot unit's, and root's to give up a change early. Record:
@@ -1176,7 +1379,7 @@ settings_exec() {
     return "$rc"
 }
 settings_command() {
-    # settings_command plan|apply|confirm|pending|rollback|set [argument]...: darban settings.
+    # settings_command plan|apply|confirm|pending|certs|rollback|set [argument]...: darban settings.
     local verb=${1:-} arg boot='' key
     local -a words=()
     case $verb in -h|--help|help|'') settings_usage; if [[ -z $verb ]]; then return 2; fi; return 0 ;; esac
@@ -1207,7 +1410,7 @@ settings_command() {
                 [[ $arg == *=* ]] && [[ " $SETTINGS_SET_KEYS " == *" $key "* ]] || { settings_bad "$(safe_text "$arg") is not KEY=VALUE with a key of: $SETTINGS_SET_KEYS."; return 2; }
             done ;;
         apply|confirm) (( ${#words[@]} == 1 )) || { settings_bad "settings $verb takes the ID of a plan."; return 2; } ;;
-        pending) (( ${#words[@]} == 0 )) || { settings_bad 'settings pending takes no argument.'; return 2; } ;;
+        pending|certs) (( ${#words[@]} == 0 )) || { settings_bad "settings $verb takes no argument."; return 2; } ;;
         rollback)
             (( ${#words[@]} <= 1 )) || { settings_bad 'settings rollback takes the ID of a plan, or none.'; return 2; }
             words=("${words[0]:-}" "$boot") ;;

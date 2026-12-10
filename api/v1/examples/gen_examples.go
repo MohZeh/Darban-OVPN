@@ -139,6 +139,10 @@ var examples = map[string]ex{
 			Kind: "text", Pattern: "^[A-Za-z0-9.-]{1,253}$", Scope: "node",
 			Hint: "a DNS name is better than an IP address: the server can move without breaking profiles already shared"},
 		setting,
+		{SettingValue: v1.SettingValue{Key: "link_cert", Value: "self"}, Group: v1.GroupConfirm, Kind: "choice",
+			Choices: []string{"letsencrypt", "tool", "own", "self"}, Scope: "node", Sources: []v1.SettingSource{
+				{Value: "letsencrypt", Reason: "none_here"}, {Value: "tool", Reason: "none_here"},
+				{Value: "own", Available: true}, {Value: "self", Available: true}}},
 		{SettingValue: v1.SettingValue{Key: "countries", Values: []string{"ir"}}, Group: v1.GroupAtOnce, Kind: "list",
 			Pattern: "^[a-z]{2}$", Scope: "global"}}, Endpoints: []string{"vpn.example.com 1194 udp"}}},
 	"settings.set": {v1.SettingsSetParams{Changes: []v1.SettingValue{{Key: "link_hours", Value: "48"}}},

@@ -104,29 +104,33 @@ link_service_reloadable() {
     [[ -s $LINK_DIR/.reloadable ]] && IFS= read -r pid <"$LINK_DIR/.reloadable"
     [[ -n $pid && $pid == "$(systemctl show -p MainPID --value darban-links.service 2>/dev/null)" ]]
 }
+link_service_take() {
+    # The running service takes the pair in use without stopping a download in progress. 0: it answers with it; 1: it
+    # does not; 2: no link service runs; 3: the one that runs cannot reload, being from before the last update; 4: it
+    # ended meanwhile, as it does a minute after the last link. It undoes nothing: that is the caller's, the menu's change
+    # (put_link_cert_in_service) or the rollback of a plan (change_pair_serve).
+    local want
+    systemctl is-active --quiet darban-links.service 2>/dev/null || return 2
+    link_service_reloadable || return 3
+    want=$(cert_fingerprint "$LINK_CERT") || want=''
+    if [[ -n $want ]] && systemctl reload darban-links.service 2>/dev/null && link_service_serves "$want"; then return 0; fi
+    systemctl is-active --quiet darban-links.service 2>/dev/null || return 4
+    return 1
+}
 put_link_cert_in_service() {
-    # put_link_cert_in_service <pair before the change>: the running service takes the new pair without stopping a
-    # download in progress, and it is called done only once the service answers with it. One it does not take is
-    # undone: the pair from before is put back whole, and the service answers with it again.
-    local previous=${1:-} want
-    if ! systemctl is-active --quiet darban-links.service 2>/dev/null; then
-        info 'No link is open, so the link service is not running: the next link uses this certificate.'
-        return 0
-    fi
-    if ! link_service_reloadable; then
-        warn "The link service still runs the version from before the last update, so open links keep the previous certificate until the next link. To change it now, which stops a download in progress: $(cmd sudo systemctl restart darban-links.service)"
-        return 0
-    fi
-    want=$(cert_fingerprint "$LINK_CERT")
-    if systemctl reload darban-links.service 2>/dev/null && link_service_serves "$want"; then
-        ok 'Open links use it now; no download was interrupted.'
-        return 0
-    fi
-    # The service ends a minute after the last link; if it just did, nothing serves the old pair either.
-    if ! systemctl is-active --quiet darban-links.service 2>/dev/null; then
-        info 'The last link just ended, so the link service stopped: the next link uses this certificate.'
-        return 0
-    fi
+    # put_link_cert_in_service <pair before the change>: the running service takes the new pair, and it is called done
+    # only once the service answers with it. One it does not take is undone: the pair from before is put back whole, and
+    # the service answers with it again.
+    local previous=${1:-} want rc=0
+    link_service_take || rc=$?
+    case $rc in
+        0) ok 'Open links use it now; no download was interrupted.'; return 0 ;;
+        2) info 'No link is open, so the link service is not running: the next link uses this certificate.'; return 0 ;;
+        3)
+            warn "The link service still runs the version from before the last update, so open links keep the previous certificate until the next link. To change it now, which stops a download in progress: $(cmd sudo systemctl restart darban-links.service)"
+            return 0 ;;
+        4) info 'The last link just ended, so the link service stopped: the next link uses this certificate.'; return 0 ;;
+    esac
     if [[ -n $previous ]] && with_link_lock link_pair_switch "$previous"; then
         want=$(cert_fingerprint "$LINK_CERT")
         if systemctl is-active --quiet darban-links.service 2>/dev/null; then

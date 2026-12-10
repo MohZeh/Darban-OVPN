@@ -117,7 +117,9 @@ func words(changes []v1.SettingValue, group int) ([]string, []string, error) {
 }
 
 // settingsGet is the verb settings.get: every setting with its value now, its group, whether OpenVPN restarts, its
-// rule and its scope, and the endpoint list of G4, read-only.
+// rule and its scope, and the endpoint list of G4, read-only. All of it is read from the files here, but link_cert: which
+// certificate the link page has, and which of its sources can be chosen now, is darban settings certs to say, by the
+// checks of the menu. When that does not answer, the other settings still do.
 func settingsGet(s *Service, c *Call) (Outcome, error) {
 	h, err := s.host()
 	if err != nil {
@@ -127,7 +129,27 @@ func settingsGet(s *Service, c *Call) (Outcome, error) {
 	if err != nil {
 		return Outcome{}, fmt.Errorf("%w: %v", ErrInternal, err)
 	}
+	if records, err := h.ask("settings", "certs"); err == nil {
+		linkCert(out, records)
+	}
 	return Outcome{Result: out}, nil
+}
+
+// linkCert fills link_cert from the records of darban settings certs.
+func linkCert(all *v1.Settings, records []clijson.Record) {
+	i := slices.IndexFunc(all.Settings, func(s v1.Setting) bool { return s.Key == "link_cert" })
+	if i < 0 {
+		return
+	}
+	for _, r := range records {
+		switch r.Kind {
+		case "link_cert":
+			all.Settings[i].Value = dash(field(r, "source"))
+		case "cert_source":
+			all.Settings[i].Sources = append(all.Settings[i].Sources, v1.SettingSource{Value: field(r, "source"),
+				Available: field(r, "available") == "yes", Reason: dash(field(r, "reason"))})
+		}
+	}
 }
 
 // settingsSet is the verb settings.set: the settings of group 2, through darban settings set; a key of group 3 is
@@ -168,18 +190,20 @@ func field(r clijson.Record, name string) string {
 	return ""
 }
 
+// dash is a value of a record, with "-" read as an empty one.
+func dash(v string) string {
+	if v == "-" {
+		return ""
+	}
+	return v
+}
+
 // changes are the "change" records of a command, as lines of a plan; "-" is an empty value.
 func changes(records []clijson.Record) []v1.SettingsChange {
 	out := []v1.SettingsChange{}
 	for _, r := range records {
 		if r.Kind != "change" {
 			continue
-		}
-		dash := func(v string) string {
-			if v == "-" {
-				return ""
-			}
-			return v
 		}
 		out = append(out, v1.SettingsChange{Where: field(r, "where"), Field: field(r, "field"), Old: dash(field(r, "old")),
 			New: dash(field(r, "new"))})
@@ -217,7 +241,7 @@ func settingsPlan(s *Service, c *Call) (Outcome, error) {
 			continue
 		}
 		out := v1.SettingsPlan{Plan: field(r, "id"), Changes: changes(records), ResendProfiles: field(r, "resend_profiles") == "true",
-			LinksMove: field(r, "links_move") == "true"}
+			LinksMove: field(r, "links_move") == "true", CertMismatch: field(r, "cert_mismatch") == "true"}
 		if out.Expires, err = number(field(r, "expires")); err != nil {
 			return Outcome{Target: target}, err
 		}

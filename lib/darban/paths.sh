@@ -43,7 +43,7 @@ JOBS_DIR=/var/lib/darban/jobs
 CHANGE_DIR=/var/lib/darban/settings
 # The keys a plan takes; the seconds a change waits for its confirmation, a plan stays good, and between two tries of a
 # rollback that did not finish.
-CHANGE_KEYS='port udp_port tcp_port protocol routing client_dns vpn_network data_ciphers keepalive verb tcp_mss port_share link_port server_address restart'
+CHANGE_KEYS='port udp_port tcp_port protocol routing client_dns vpn_network data_ciphers keepalive verb tcp_mss port_share link_port server_address link_cert restart'
 # The keys darban settings set takes: group 2 of the schema (internal/settings), applied at once without a plan (G17).
 SETTINGS_SET_KEYS='download_ssh_host download_ssh_port download_ssh_user client_days link_hours update_check countries country_direct blocked_addresses dns_server dns_upstream dns_tls dns_force dns_dnssec name_lists names_block names_allow'
 CHANGE_WAIT=120
@@ -263,6 +263,10 @@ SETTINGS_COMMAND=''
 CHANGE_WHY=''
 CHANGE_WORK=''
 CHANGE_RESEND=false
+# The certificate of the link page is not for the new address of a plan; and the pairs of an apply that changes it: the one
+# in use before, and the new one (change_cert_make).
+CHANGE_CERT_MISMATCH=false
+CHANGE_PAIR_OLD='' CHANGE_PAIR_NEW=''
 LIST_HIDDEN=0
 PROFILE_PASSWORD=''
 # The protocol a profile is shared for: auto, udp or tcp. Menu 5 asks only when the server listens on both.

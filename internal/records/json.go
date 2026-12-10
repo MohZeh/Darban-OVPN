@@ -64,13 +64,18 @@ var Kinds = map[string][]string{
 	// darban settings (G16): a plan, with its expiry and its effects, and each line of its difference; a change applied,
 	// with the deadline of its confirmation; its end, confirmed or rolled back; and the change that waits, with the
 	// seconds left. sessions_cut is null when OpenVPN cannot say how many are connected; links_move says that links made
-	// before the change, or while it waits and is then rolled back, may stop opening.
-	"plan":        {"id", "expires", "sessions_cut?", "resend_profiles", "links_open", "links_move"},
+	// before the change, or while it waits and is then rolled back, may stop opening; cert_mismatch, that the certificate
+	// of the link page is not for the new server address.
+	"plan":        {"id", "expires", "sessions_cut?", "resend_profiles", "links_open", "links_move", "cert_mismatch"},
 	"change":      {"where", "field", "old?", "new?"},
 	"applied":     {"plan", "deadline"},
 	"confirmed":   {"plan"},
 	"rolled_back": {"plan"},
 	"waiting":     {"plan", "deadline", "left", "links_move"},
+	// darban settings certs: the source of the link page's certificate now, null when there is none, and for each source
+	// the key link_cert takes, whether it can be chosen now, and why not.
+	"link_cert":   {"source?"},
+	"cert_source": {"source", "available", "reason?"},
 }
 
 // MaxInput is the most JSON reads.

@@ -4903,7 +4903,8 @@ test_link_certificate_for_a_public_ip() {
 make_test_ca() {
     # A certificate authority of its own, trusted as the system's, and a certificate from it for $1 in $2/$3,
     # valid for $5 days (30 by default).
-    local host=$1 dir=$2 leaf=$3 key=$4 days=${5:-30}
+    local host=$1 dir=$2 leaf=$3 key=$4 days=${5:-30} kind=DNS
+    if [[ $host =~ ^[0-9.]+$ ]]; then kind=IP; fi
     if [[ ! -s $E/test-ca.pem ]]; then
         openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$E/test-ca.key" -out "$E/test-ca.pem" \
             -days 60 -subj /CN=Darban-Test-Root >/dev/null 2>&1
@@ -4911,7 +4912,7 @@ make_test_ca() {
     fi
     mkdir -p "$dir"
     openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$dir/$key" -out "$E/leaf.csr" -subj "/CN=$host" >/dev/null 2>&1
-    printf 'subjectAltName=DNS:%s\n' "$host" > "$E/leaf.ext"
+    printf 'subjectAltName=%s:%s\n' "$kind" "$host" > "$E/leaf.ext"
     openssl x509 -req -in "$E/leaf.csr" -CA "$E/test-ca.pem" -CAkey "$E/test-ca.key" -CAcreateserial -days "$days" \
         -extfile "$E/leaf.ext" -out "$dir/$leaf" >/dev/null 2>&1
 }
@@ -10391,6 +10392,7 @@ test_g16_no_writer_changes_anything_while_a_change_waits() {
         'act_set_domain new.example.com'
         'act_set_verb 4'
         'act_port_share_leftovers_clear'
+        'act_link_cert_set 127.0.0.1 self'
         'save_config'
     )
     g16_network
@@ -10520,7 +10522,8 @@ case " $* " in
     *" enable "*) : > "$E/links-enabled" ;;
     *" disable "*) rm -f "$E/links-enabled" ;;
     *" stop "*) down ;;
-    *" reload "*) kill -HUP "$(cat "$pidfile")" ;;
+    # FAKE_RELOAD_FAIL: the signal never arrives.
+    *" reload "*) if [[ -z ${FAKE_RELOAD_FAIL:-} ]]; then kill -HUP "$(cat "$pidfile")"; fi ;;
     *" restart "*)
         down
         if [[ -n ${FAIL_LINKS:-} ]]; then exit 1; fi
@@ -10843,6 +10846,429 @@ test_g16_a_record_of_the_version_before_is_rolled_back() {
     has 'pending reads it' '"links_move":"false"' "$(mgr settings pending --json | flat)"
     mgr settings rollback "$id" >/dev/null; rc_is 'it is rolled back' 0 "$?"
     [[ $before == "$(share_state)" ]]; rc_is 'and all is as before' 0 "$?"
+    stop_links_stub
+}
+# ---------- a change of link_cert: the certificate of the link page ----------
+own_files() { make_test_ca 127.0.0.1 "$E/own-site" fullchain.pem privkey.pem "${1:-30}"; }
+own_set() { menu "7\n5\n2\n2\n$E/own-site/fullchain.pem\n$E/own-site/privkey.pem\n0\n0\n"; }
+self_set() { menu '7\n5\n2\n3\n2\n0\n0\n'; }
+pem_fp() { openssl x509 -in "$1" -noout -fingerprint -sha256 2>/dev/null | sed 's/^.*=//'; }
+served_now() {
+    # The certificate the link service answers with, on the port it listens on now.
+    timeout 5 openssl s_client -connect "127.0.0.1:$(sed -n 's/^LINK_PORT=//p' "$E/cfg/links.env")" </dev/null 2>/dev/null \
+        | openssl x509 -noout -fingerprint -sha256 2>/dev/null | sed 's/^.*=//'
+}
+cert_all() {
+    # All a change of link_cert or port_share touches: share_state, the pair in use, and the certificate that answers.
+    share_state
+    readlink "$E/cfg/link-cert/current"
+    file_fp
+    served_now
+}
+cert_choice() {
+    # cert_choice <source>: what "settings certs" says of it, as one line of its JSON.
+    mgr settings certs --json | flat | grep -oE "\{\"available\":\"(yes|no)\",\"reason\":(null|\"[a-z_]+\"),\"source\":\"$1\"\}"
+}
+cert_kept() {
+    # cert_kept <key=value>...: that plan, applied and confirmed.
+    local id
+    id=$(g16_plan "$@")
+    mgr settings apply "$id" >/dev/null && mgr settings confirm "$id" >/dev/null
+}
+
+test_g16_link_cert_is_applied_confirmed_and_rolled_back() {
+    local out rc id before own pid shared held try
+    share_server
+    own_files; own=$(pem_fp "$E/own-site/fullchain.pem")
+    has 'the menu takes the owner'"'"'s files once' 'Links use the trusted certificate from' "$(own_set)"
+    has 'and goes back to a self-signed one' 'Links use a self-signed certificate for 127.0.0.1' "$(self_set)"
+    for shared in no yes; do
+        if [[ $shared == yes ]]; then share_now yes; rc_is 'the port is shared' 0 "$?"; fi
+        before=$(cert_all) pid=$(cat "$LINKS_PIDFILE")
+        out=$(mgr settings plan link_cert=own)
+        has "shared $shared: the plan has its line" 'link page: link_cert, self to own' "$out"
+        has "shared $shared: with the last day of each" "link page: valid_until, " "$out"
+        has "shared $shared: nobody is disconnected" 'OpenVPN does not restart, so nobody is disconnected' "$out"
+        has "shared $shared: no download stops" 'no download stops' "$out"
+        out=$(mgr settings plan link_cert=own --json | flat)
+        has "shared $shared: the JSON has the line" '"field":"link_cert","new":"own","old":"self","where":"links"' "$out"
+        has "shared $shared: no session is cut" '"sessions_cut":"0"' "$out"
+        has "shared $shared: no profile is sent again" '"resend_profiles":"false"' "$out"
+        has "shared $shared: the links stay" '"links_move":"false"' "$out"
+        has "shared $shared: the certificate fits" '"cert_mismatch":"false"' "$out"
+        lacks "shared $shared: and no path" "$E" "$out"
+        [[ $before == "$(cert_all)" ]]; rc_is "shared $shared: a plan changes nothing" 0 "$?"
+        id=$(g16_plan link_cert=own)
+        if [[ $shared == no ]]; then
+            # A request of before the change waits half sent through the apply.
+            python3 "$REPO/tests/held-request.py" "$SHARE_URL" "$E/go-cert" >"$E/held-cert.out" 2>&1 &
+            held=$!
+            for (( try = 0; try < 100; try++ )); do [[ -e $E/go-cert.ready ]] && break; sleep 0.1; done
+        fi
+        : > "$STUB_LOG"
+        out=$(mgr settings apply "$id" --json); rc=$?
+        if [[ $shared == no ]]; then
+            : > "$E/go-cert"
+            wait "$held"; rc_is 'a request in progress gets its answer' 0 "$?"
+            has 'and its whole page' 'Download profile' "$(cat "$E/held-cert.out")"
+        fi
+        rc_is "shared $shared: it is applied" 0 "$rc"
+        lacks "shared $shared: with no path in its answer" "$E/own-site" "$out"
+        [[ $(file_fp) == "$own" && $(served_now) == "$own" ]]; rc_is "shared $shared: the link page answers with the owner's certificate" 0 "$?"
+        [[ $(cat "$LINKS_PIDFILE") == "$pid" ]] && kill -0 "$pid"; rc_is "shared $shared: by a reload, not a restart" 0 "$?"
+        lacks "shared $shared: and OpenVPN is left alone" 'restart openvpn-server@' "$(cat "$STUB_LOG")"
+        [[ $(pair_count) == 2 ]]; rc_is "shared $shared: the pair from before is kept" 0 "$?"
+        if grep -rq -e "$E/own-site" -e 'PRIVATE KEY' "$E/varlib/settings"; then result 0 "shared $shared: the record has no path and no key"; else result 1 "shared $shared: the record has no path and no key"; fi
+        has "shared $shared: pending has the line" '"field":"link_cert"' "$(mgr settings pending --json | flat)"
+        mgr settings rollback "$id" >/dev/null; rc_is "shared $shared: not confirmed, it is rolled back" 0 "$?"
+        [[ $before == "$(cert_all)" ]]; rc_is "shared $shared: the old certificate answers again, and all is as before" 0 "$?"
+        [[ $(cat "$LINKS_PIDFILE") == "$pid" ]]; rc_is "shared $shared: with the same link service" 0 "$?"
+        [[ $(pair_count) == 1 ]]; rc_is "shared $shared: and the pair not kept is gone" 0 "$?"
+        cert_kept link_cert=own; rc_is "shared $shared: it is confirmed" 0 "$?"
+        [[ $(served_now) == "$own" && $(pair_count) == 1 ]]; rc_is "shared $shared: and stays, alone" 0 "$?"
+        has "shared $shared: certs says which one is in use" '"fields":{"source":"own"}' "$(mgr settings certs --json | flat)"
+        cert_kept link_cert=self; rc_is "shared $shared: a self-signed one is made and kept" 0 "$?"
+        [[ $(served_now) == "$(file_fp)" && $(file_fp) != "$own" ]]; rc_is "shared $shared: and answers" 0 "$?"
+    done
+    has 'the one in use is nothing to change' 'there is nothing to change' "$(mgr settings plan link_cert=self)"
+    stop_links_stub
+}
+test_g16_the_owners_files_are_given_once_and_never_shown() {
+    local out rc id before word bad value reason
+    share_server
+    own_files
+    before=$(cert_all)
+    [[ $(cert_choice own) == '{"available":"no","reason":"not_set","source":"own"}' ]]; rc_is 'never given: own says not set' 0 "$?"
+    out=$(mgr settings plan link_cert=own); has 'and the plan says where to give them' 'Give them once over SSH' "$out"
+    has 'as unavailable' '"reason":"unavailable"' "$(mgr settings plan link_cert=own --json | flat)"
+    for value in "$E/own-site/fullchain.pem" files copied ''; do
+        out=$(mgr settings plan "link_cert=$value" --json 2>&1 | flat)
+        has "link_cert=${value##*/} is refused" '"reason":"invalid"' "$out"
+        lacks "link_cert=${value##*/} is not repeated" "$E/own-site" "$out"
+    done
+    ok_if 'nothing is remembered yet' test ! -e "$E/cfg/link-cert/own"
+    [[ $before == "$(cert_all)" ]]; rc_is 'and nothing changed' 0 "$?"
+
+    # A file the links refuse is not remembered; one they take is.
+    out=$(menu "7\n5\n2\n2\n$E/own-site/fullchain.pem\n$E/own-site/fullchain.pem\n0\n0\n")
+    has 'a key that does not fit is refused' 'Nothing changed' "$out"
+    ok_if 'and not remembered' test ! -e "$E/cfg/link-cert/own"
+    own_set >/dev/null
+    [[ $(cat "$E/cfg/link-cert/own") == "$E/own-site/fullchain.pem"$'\n'"$E/own-site/privkey.pem" ]]; rc_is 'the files the links took are remembered' 0 "$?"
+    [[ $(stat -c %a "$E/cfg/link-cert/own") == 600 ]]; rc_is 'for root only' 0 "$?"
+    self_set >/dev/null
+    ok_if 'they stay when the links use another certificate' test -s "$E/cfg/link-cert/own"
+    has 'and Details shows them' "$E/own-site/fullchain.pem" "$(menu '7\n5\n3\n0\n0\n')"
+    out=$(mgr settings certs; mgr settings certs --json)
+    lacks 'the interface does not' "$E/own-site" "$out"
+    [[ $(cert_choice own) == '{"available":"yes","reason":null,"source":"own"}' ]]; rc_is 'it says they can be chosen' 0 "$?"
+
+    # Each way they can be unusable: the reason, a plan refused, and nothing changed.
+    before=$(cert_all)
+    cp -r "$E/own-site" "$E/own-kept"
+    for bad in missing:gone ended:old key_mismatch:key wrong_address:name unreadable:text not_trusted:self; do
+        reason=${bad%%:*} word=${bad#*:}
+        rm -rf "$E/own-site"; cp -r "$E/own-kept" "$E/own-site"
+        case $word in
+            gone) rm -f "$E/own-site/privkey.pem" ;;
+            old) own_files 1 ;;
+            key) openssl ecparam -name prime256v1 -genkey -noout -out "$E/own-site/privkey.pem" 2>/dev/null ;;
+            name) make_test_ca vpn.example.com "$E/own-site" fullchain.pem privkey.pem ;;
+            text) echo 'no certificate' > "$E/own-site/fullchain.pem" ;;
+            self) openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$E/own-site/privkey.pem" -out "$E/own-site/fullchain.pem" \
+                -days 30 -subj /CN=127.0.0.1 -addext 'subjectAltName=IP:127.0.0.1' >/dev/null 2>&1 ;;
+        esac
+        [[ $(cert_choice own) == "{\"available\":\"no\",\"reason\":\"$reason\",\"source\":\"own\"}" ]]; rc_is "$reason: certs gives the reason" 0 "$?"
+        out=$(mgr settings plan link_cert=own --json 2>&1); rc=$?
+        rc_is "$reason: the plan is refused" 1 "$rc"
+        has "$reason: as unavailable" '"reason":"unavailable"' "$(flat <<<"$out")"
+        has "$reason: and says why" 'Your own certificate cannot be used: ' "$out"
+        lacks "$reason: without a path" "$E/own-site" "$out"
+        [[ $before == "$(cert_all)" ]]; rc_is "$reason: nothing changes" 0 "$?"
+    done
+    rm -rf "$E/own-site"; cp -r "$E/own-kept" "$E/own-site"
+
+    # Gone between the plan and the apply: nothing is changed, and no timer is armed.
+    id=$(g16_plan link_cert=own)
+    rm -rf "$E/own-site"
+    : > "$STUB_LOG"
+    out=$(mgr settings apply "$id" --json 2>&1 | flat)
+    has 'files gone since the plan are unavailable' '"reason":"unavailable"' "$out"
+    lacks 'and no timer is armed' 'systemd-run' "$(cat "$STUB_LOG")"
+    ok_if 'nothing waits' test ! -e "$E/varlib/settings/pending"
+    [[ $before == "$(cert_all)" && $(pair_count) == 1 ]]; rc_is 'and nothing changed' 0 "$?"
+    cp -r "$E/own-kept" "$E/own-site"
+    out=$(DARBAN_TEST_FAIL=change_cert_copy mgr settings apply "$id"); rc=$?
+    rc_is 'a copy that fails fails the apply' 1 "$rc"
+    has 'with nothing changed' 'Nothing was changed' "$out"
+    [[ $before == "$(cert_all)" && $(pair_count) == 1 && ! -e $E/varlib/settings/pending ]]; rc_is 'and nothing left behind' 0 "$?"
+
+    # Renewed at the same paths: the same source, and a change.
+    cert_kept link_cert=own; rc_is 'the files are chosen' 0 "$?"
+    has 'again is nothing to change' 'there is nothing to change' "$(mgr settings plan link_cert=own)"
+    own_files 40
+    out=$(mgr settings plan link_cert=own)
+    has 'renewed, the plan has the new last day' 'link page: valid_until, ' "$out"
+    cert_kept link_cert=own; rc_is 'and it is kept' 0 "$?"
+    cmp -s "$E/cfg/link-cert.pem" "$E/own-site/fullchain.pem"; rc_is 'the links use the renewed files' 0 "$?"
+    [[ $(served_now) == "$(pem_fp "$E/own-site/fullchain.pem")" ]]; rc_is 'and the page answers with them' 0 "$?"
+
+    # A certificate changed since the plan was made is another server than the plan read.
+    id=$(g16_plan link_cert=self)
+    self_set >/dev/null
+    out=$(mgr settings apply "$id" --json 2>&1)
+    has 'a certificate changed since is plan_stale' '"reason":"plan_stale"' "$(flat <<<"$out")"
+    lacks 'without the path of the certificate' 'link-cert.pem' "$out"
+    stop_links_stub
+}
+test_g16_the_owners_files_of_the_version_before_are_remembered_once() {
+    local id
+    share_server
+    own_files
+    own_set >/dev/null
+    # As the version before wrote it: the pair says where it came from, and nothing else remembers that.
+    rm -f "$E/cfg/link-cert/own" "$E/cfg/link-cert/current/choice"
+    has 'the pair in use is the owner'"'"'s own' '"fields":{"source":"own"}' "$(mgr settings certs --json | flat)"
+    [[ $(cert_choice own) == '{"available":"yes","reason":null,"source":"own"}' ]]; rc_is 'and can be chosen' 0 "$?"
+    ok_if 'asking writes nothing' test ! -e "$E/cfg/link-cert/own"
+    cert_kept link_cert=self; rc_is 'the links move to another certificate' 0 "$?"
+    [[ $(head -n 1 "$E/cfg/link-cert/own") == "$E/own-site/fullchain.pem" ]]; rc_is 'and the files are remembered by then' 0 "$?"
+    cert_kept link_cert=own; rc_is 'so they can come back' 0 "$?"
+    # Once: another pair of before, with other files, does not replace what is remembered.
+    printf '%s\n%s\n' "$E/elsewhere/a.pem" "$E/elsewhere/b.pem" > "$E/cfg/link-cert/current/origin"
+    rm -f "$E/cfg/link-cert/current/choice"
+    cert_kept link_cert=self
+    [[ $(head -n 1 "$E/cfg/link-cert/own") == "$E/own-site/fullchain.pem" ]]; rc_is 'what is remembered stays' 0 "$?"
+    # A pair taken from another tool is not the owner's own.
+    rm -f "$E/cfg/link-cert/own"
+    make_test_ca 127.0.0.1 "$E/panel-cert/site" fullchain.pem privkey.pem
+    cert_kept link_cert=tool; rc_is 'one another tool got is chosen' 0 "$?"
+    rm -f "$E/cfg/link-cert/current/choice"
+    has 'and known as such, also without its word' '"fields":{"source":"tool"}' "$(mgr settings certs --json | flat)"
+    cert_kept link_cert=self
+    ok_if 'it is not remembered as the owner'"'"'s' test ! -e "$E/cfg/link-cert/own"
+    stop_links_stub
+}
+test_g16_the_sources_of_link_cert() {
+    local out id
+    share_server
+    out=$(mgr settings plan link_cert=letsencrypt)
+    has 'without one of its own, letsencrypt says to get it first' 'Get it first from the menu' "$out"
+    [[ $(cert_choice letsencrypt) == '{"available":"no","reason":"none_here","source":"letsencrypt"}' ]]; rc_is 'and certs that there is none' 0 "$?"
+    [[ $(cert_choice tool) == '{"available":"no","reason":"none_here","source":"tool"}' ]]; rc_is 'nor of another tool' 0 "$?"
+    [[ $(cert_choice self) == '{"available":"yes","reason":null,"source":"self"}' ]]; rc_is 'self-signed is always there' 0 "$?"
+    : > "$STUB_LOG"
+    make_test_ca 127.0.0.1 "$E/le/live/darban-ovpn-links" fullchain.pem privkey.pem
+    make_test_ca 127.0.0.1 "$E/panel-cert/site" fullchain.pem privkey.pem 50
+    cert_kept link_cert=letsencrypt; rc_is 'the one this tool got is taken' 0 "$?"
+    cmp -s "$E/cfg/link-cert.pem" "$E/le/live/darban-ovpn-links/fullchain.pem" && [[ $(served_now) == "$(file_fp)" ]]; rc_is 'and answers' 0 "$?"
+    cert_kept link_cert=tool; rc_is 'the one another tool got is taken' 0 "$?"
+    cmp -s "$E/cfg/link-cert.pem" "$E/panel-cert/site/fullchain.pem" && [[ $(served_now) == "$(file_fp)" ]]; rc_is 'and answers' 0 "$?"
+    lacks 'nothing was asked of Let'"'"'s Encrypt' certbot "$(cat "$STUB_LOG")"
+    # One of its own that ends before a link would.
+    make_test_ca 127.0.0.1 "$E/le/live/darban-ovpn-links" fullchain.pem privkey.pem 1
+    [[ $(cert_choice letsencrypt) == '{"available":"no","reason":"ended","source":"letsencrypt"}' ]]; rc_is 'one that ends too soon is said' 0 "$?"
+    has 'and refused' 'Renew it first from the menu' "$(mgr settings plan link_cert=letsencrypt)"
+    stop_links_stub
+}
+test_g16_an_apply_of_link_cert_killed_anywhere_is_rolled_back_whole() {
+    local out id before where
+    share_server
+    own_files; own_set >/dev/null; self_set >/dev/null
+    share_now yes; rc_is 'the port is shared' 0 "$?"
+    before=$(cert_all)
+    # Before the record there is nothing to roll back, and the next change takes the pair that was made away.
+    id=$(g16_plan link_cert=own)
+    DARBAN_TEST_FAIL=change_die_pair_made mgr settings apply "$id" >/dev/null; rc_not0 'the apply dies before its record' "$?"
+    ok_if 'nothing waits' test ! -e "$E/varlib/settings/pending"
+    [[ $before == "$(cert_all)" ]]; rc_is 'and nothing changed' 0 "$?"
+    for where in pending after_pair before_openvpn after_links after_cert; do
+        id=$(g16_plan link_cert=own)
+        DARBAN_TEST_FAIL=change_die_$where mgr settings apply "$id" >/dev/null; rc_not0 "$where: the apply dies" "$?"
+        ok_if "$where: the change waits" test -s "$E/varlib/settings/pending/pair"
+        out=$(mgr settings confirm "$id" --json | flat)
+        has "$where: a confirm is refused" '"reason":"conflict"' "$out"
+        [[ $(g16_outcomes_of "$id") == rolled_back ]]; rc_is "$where: it is rolled back" 0 "$?"
+        [[ $before == "$(cert_all)" && $(pair_count) == 1 ]]; rc_is "$where: all is as before" 0 "$?"
+    done
+    # A rollback that dies too is run again by the timer, from its first step.
+    for where in after_pair before_openvpn after_links after_cert; do
+        id=$(g16_plan link_cert=own)
+        mgr settings apply "$id" >/dev/null
+        DARBAN_TEST_FAIL=change_die_$where mgr settings rollback "$id" >/dev/null; rc_not0 "$where: the rollback dies" "$?"
+        [[ -z $(g16_outcomes_of "$id") && $(pair_count) == 2 ]]; rc_is "$where: with no outcome, and both pairs" 0 "$?"
+        mgr settings rollback "$id" >/dev/null; rc_is "$where: the next one finishes" 0 "$?"
+        [[ $before == "$(cert_all)" && $(pair_count) == 1 ]]; rc_is "$where: and all is as before" 0 "$?"
+    done
+    stop_links_stub
+}
+test_g16_a_link_service_that_does_not_take_the_certificate() {
+    local out rc id before
+    share_server
+    own_files; own_set >/dev/null; self_set >/dev/null
+    before=$(cert_all)
+    id=$(g16_plan link_cert=own)
+    out=$(FAKE_RELOAD_FAIL=1 mgr settings apply "$id"); rc=$?
+    rc_is 'a service that does not take the new certificate fails the apply' 1 "$rc"
+    has 'it names the step' 'The change did not work: the link page answering with its certificate' "$out"
+    has 'and nothing was changed' 'Nothing was changed: the previous settings are back' "$out"
+    [[ $before == "$(cert_all)" && $(pair_count) == 1 ]]; rc_is 'the old one answers' 0 "$?"
+    # One that does not take the old certificate back holds the rollback up: nothing says the settings are back.
+    id=$(g16_plan link_cert=own)
+    mgr settings apply "$id" >/dev/null; rc_is 'the next apply works' 0 "$?"
+    out=$(FAKE_RELOAD_FAIL=1 mgr settings rollback "$id" --json 2>&1); rc=$?
+    rc_is 'a rollback the service does not take is partial' 3 "$rc"
+    has 'it names the step too' 'rollback did not finish: the link page answering with its certificate' "$out"
+    [[ -z $(g16_outcomes_of "$id") && -d $E/varlib/settings/pending ]]; rc_is 'the change still waits' 0 "$?"
+    mgr settings rollback "$id" >/dev/null; rc_is 'and the next try finishes' 0 "$?"
+    [[ $before == "$(cert_all)" && $(g16_outcomes_of "$id") == rolled_back ]]; rc_is 'with all as before' 0 "$?"
+    # One from before the last update cannot take another certificate while it runs: the plan says so.
+    rm -f "$E/links/.reloadable"
+    out=$(mgr settings plan link_cert=own --json 2>&1)
+    has 'a service that cannot reload makes it unavailable' '"reason":"unavailable"' "$(flat <<<"$out")"
+    has 'and says what to do' 'It ends a minute after the last link' "$out"
+    # With no link service the files are enough.
+    stop_links_stub; sleep 0.3
+    id=$(g16_plan link_cert=own)
+    : > "$STUB_LOG"
+    mgr settings apply "$id" >/dev/null; rc_is 'with no link service it is applied' 0 "$?"
+    [[ $(file_fp) == "$(pem_fp "$E/own-site/fullchain.pem")" ]]; rc_is 'the pair is switched' 0 "$?"
+    mgr settings rollback "$id" >/dev/null; rc_is 'and switched back' 0 "$?"
+    [[ $(file_fp) != "$(pem_fp "$E/own-site/fullchain.pem")" ]]; rc_is 'to the old one' 0 "$?"
+    ! grep -Eq '^systemctl (--no-block )?(start|restart|reload) darban-links' "$STUB_LOG"; rc_is 'and nothing was started' 0 "$?"
+}
+test_g16_a_boot_with_a_waiting_link_cert_starts_the_old_certificate() {
+    local id shared old
+    share_server
+    own_files; own_set >/dev/null; self_set >/dev/null
+    old=$(file_fp)
+    for shared in no yes; do
+        if [[ $shared == yes ]]; then share_now yes; rc_is 'the port is shared' 0 "$?"; fi
+        id=$(g16_plan link_cert=own)
+        mgr settings apply "$id" >/dev/null; rc_is "shared $shared: it is applied" 0 "$?"
+        systemctl stop darban-links.service; systemctl stop openvpn-server@server.service
+        : > "$STUB_LOG"
+        mgr settings rollback --boot >/dev/null; rc_is "shared $shared: the boot unit rolls it back" 0 "$?"
+        [[ $(file_fp) == "$old" ]] && pair_layout && pair_matches; rc_is "shared $shared: the old pair is in use" 0 "$?"
+        [[ $(g16_outcomes_of "$id") == rolled_back && $(pair_count) == 1 ]]; rc_is "shared $shared: alone, with its outcome" 0 "$?"
+        ! grep -Eq '^systemctl (--no-block )?(start|restart|reload|enable|disable) ' "$STUB_LOG"; rc_is "shared $shared: the unit starts nothing" 0 "$?"
+        systemctl start openvpn-server@server.service
+        systemctl restart darban-links.service; sleep 0.5
+        [[ $(served_now) == "$old" ]]; rc_is "shared $shared: the service that starts after it has the old certificate" 0 "$?"
+    done
+    stop_links_stub
+}
+test_g16_a_renewal_while_a_change_waits_is_taken_when_it_ends() {
+    local out rc id key end live=$E/le/live/darban-ovpn-links mark=$E/cfg/link-cert/refresh-due days=40 during
+    share_server
+    make_test_ca 127.0.0.1 "$live" fullchain.pem privkey.pem
+    for key in link_cert=self verb=4; do
+        for end in rollback confirm; do
+            if [[ $(mgr settings certs --json | flat) != *'"fields":{"source":"letsencrypt"}'* ]]; then cert_kept link_cert=letsencrypt; fi
+            if [[ $key == verb=* ]]; then key=verb=$(( ${key#*=} + 1 )); fi
+            id=$(g16_plan "$key")
+            mgr settings apply "$id" >/dev/null; rc_is "$key, $end: a change waits" 0 "$?"
+            during=$(file_fp)
+            # certbot renews, and runs the hook once.
+            days=$((days + 1))
+            make_test_ca 127.0.0.1 "$live" fullchain.pem privkey.pem "$days"
+            out=$(mgr reload-links); rc=$?
+            rc_is "$key, $end: the hook does not fail" 0 "$rc"
+            has "$key, $end: it says the renewal comes later" 'links take it later' "$out"
+            ok_if "$key, $end: and marks it" test -s "$mark"
+            [[ $(file_fp) == "$during" && $(served_now) == "$during" ]]; rc_is "$key, $end: nothing changes while it waits" 0 "$?"
+            mgr settings "$end" "$id" >/dev/null; rc_is "$key, $end: the change ends" 0 "$?"
+            ok_if "$key, $end: the mark is gone" test ! -e "$mark"
+            if [[ $key == link_cert=self && $end == confirm ]]; then
+                [[ $(file_fp) == "$during" ]]; rc_is "$key, $end: the certificate that was confirmed stays" 0 "$?"
+            else
+                cmp -s "$E/cfg/link-cert.pem" "$live/fullchain.pem"; rc_is "$key, $end: the renewed certificate is in use" 0 "$?"
+                has "$key, $end: from the same source" '"fields":{"source":"letsencrypt"}' "$(mgr settings certs --json | flat)"
+            fi
+            [[ $(served_now) == "$(file_fp)" && $(pair_count) == 1 ]]; rc_is "$key, $end: and answers, alone" 0 "$?"
+        done
+    done
+    # The process dies once the change has ended, before it took the renewal: the five-minute check does.
+    id=$(g16_plan link_cert=self)
+    mgr settings apply "$id" >/dev/null
+    make_test_ca 127.0.0.1 "$live" fullchain.pem privkey.pem 60
+    mgr reload-links >/dev/null
+    mgr sweep >/dev/null 2>&1
+    ok_if 'the check leaves the mark while the change waits' test -s "$mark"
+    DARBAN_TEST_FAIL=change_die_ended mgr settings rollback "$id" >/dev/null; rc_not0 'the rollback dies at its end' "$?"
+    [[ $(g16_outcomes_of "$id") == rolled_back && ! -e $E/varlib/settings/pending && -s $mark ]]; rc_is 'the change has ended, and the mark is there' 0 "$?"
+    # A service that does not take it keeps the mark for the next check.
+    FAKE_RELOAD_FAIL=1 mgr sweep >/dev/null 2>&1
+    ok_if 'a refresh that did not work keeps the mark' test -s "$mark"
+    mgr sweep >/dev/null 2>&1; rc_is 'the five-minute check runs' 0 "$?"
+    ok_if 'and the mark is gone' test ! -e "$mark"
+    cmp -s "$E/cfg/link-cert.pem" "$live/fullchain.pem" && [[ $(served_now) == "$(file_fp)" ]]; rc_is 'the renewed certificate is in use, and answers' 0 "$?"
+    [[ $(pair_count) == 1 ]]; rc_is 'and no pair is left over' 0 "$?"
+    stop_links_stub
+}
+test_g16_a_link_made_while_link_cert_waits_keeps_both_pairs() {
+    local out id before
+    share_server
+    own_files; own_set >/dev/null; self_set >/dev/null
+    before=$(file_fp)
+    id=$(g16_plan link_cert=own)
+    mgr settings apply "$id" >/dev/null
+    out=$(menu '5\nalice\n1\n1\n0\n')
+    has 'a link is made while the change waits' '/l/' "$out"
+    [[ $(pair_count) == 2 && $(served_now) == "$(pem_fp "$E/own-site/fullchain.pem")" ]]; rc_is 'with the certificate that waits, and both pairs stay' 0 "$?"
+    out=$(self_set)
+    has 'the menu does not change the certificate now' 'waits for its confirmation' "$out"
+    lacks 'and does not say it did' 'Links use a self-signed certificate' "$out"
+    [[ $(pair_count) == 2 && $(file_fp) == "$(pem_fp "$E/own-site/fullchain.pem")" ]]; rc_is 'nothing moved' 0 "$?"
+    mgr settings rollback "$id" >/dev/null; rc_is 'it is rolled back' 0 "$?"
+    [[ $(file_fp) == "$before" && $(served_now) == "$before" ]]; rc_is 'to the old certificate' 0 "$?"
+    # A new address waits, and the certificate is for the old one: a link to try it can still be made.
+    out=$(mgr settings plan server_address=127.0.0.2)
+    has 'an address the certificate is not for is said' 'the certificate of the link page is not for the new address' "$out"
+    has 'in JSON too' '"cert_mismatch":"true"' "$(mgr settings plan server_address=127.0.0.2 --json | flat)"
+    id=$(g16_plan server_address=127.0.0.2)
+    mgr settings apply "$id" >/dev/null; rc_is 'and not refused' 0 "$?"
+    has 'a link is made for the new address' 'https://127.0.0.2:' "$(menu '5\nalice\n1\n1\n0\n')"
+    [[ $(file_fp) == "$before" ]]; rc_is 'with the certificate as it was' 0 "$?"
+    mgr settings rollback "$id" >/dev/null
+    stop_links_stub
+}
+test_g16_link_cert_with_another_key_in_one_plan() {
+    local out id before
+    share_server
+    before=$(cert_all)
+    # In any order the certificate is made for the new address.
+    out=$(mgr settings plan link_cert=self server_address=127.0.0.2 --json | flat)
+    has 'an address and a certificate for it: both lines' '"field":"address","new":"127.0.0.2"' "$out"
+    has 'and no mismatch' '"cert_mismatch":"false"' "$out"
+    has 'the links move with the address' '"links_move":"true"' "$out"
+    id=$(g16_plan link_cert=self server_address=127.0.0.2)
+    mgr settings apply "$id" >/dev/null; rc_is 'they are one change' 0 "$?"
+    openssl x509 -in "$E/cfg/link-cert.pem" -noout -ext subjectAltName | grep -q '127\.0\.0\.2'; rc_is 'the certificate is for the new address' 0 "$?"
+    [[ $(served_now) == "$(file_fp)" ]]; rc_is 'and answers' 0 "$?"
+    mgr settings rollback "$id" >/dev/null; rc_is 'and roll back as one' 0 "$?"
+    [[ $before == "$(cert_all)" ]]; rc_is 'to the old address and the old certificate' 0 "$?"
+    # An own certificate for the old address does not fit a plan that moves it.
+    own_files; own_set >/dev/null
+    out=$(mgr settings plan server_address=127.0.0.2 link_cert=own --json 2>&1 | flat)
+    has 'files for another address are refused in it' '"reason":"unavailable"' "$out"
+    self_set >/dev/null
+    has 'twice in one plan is refused' '"reason":"invalid"' "$(mgr settings plan link_cert=own link_cert=self --json | flat)"
+    # The certificate in use cannot serve links: port_share alone is refused, and with link_cert the new one counts.
+    make_test_ca vpn.example.com "$E/cfg/link-cert/current" fullchain.pem privkey.pem
+    systemctl reload darban-links.service; sleep 0.5
+    before=$(cert_all)
+    out=$(mgr settings plan port_share=yes)
+    has 'port_share without a usable certificate says what to add' 'Add link_cert to the same plan' "$out"
+    id=$(g16_plan port_share=yes link_cert=own)
+    [[ -n $id ]]; rc_is 'with link_cert it is a plan' 0 "$?"
+    mgr settings apply "$id" >/dev/null; rc_is 'and applied' 0 "$?"
+    conf_shares; rc_is 'the port is shared' 0 "$?"
+    [[ $(served_now) == "$(pem_fp "$E/own-site/fullchain.pem")" ]]; rc_is 'and the page behind it has the new certificate' 0 "$?"
+    mgr settings rollback "$id" >/dev/null; rc_is 'not confirmed, it is rolled back' 0 "$?"
+    [[ $before == "$(cert_all)" ]]; rc_is 'the port and the certificate are as before' 0 "$?"
+    cert_kept port_share=yes link_cert=own; rc_is 'and both can be kept' 0 "$?"
+    [[ $(served_now) == "$(pem_fp "$E/own-site/fullchain.pem")" ]]; rc_is 'and stay' 0 "$?"
     stop_links_stub
 }
 test_g16_the_tool_is_not_uninstalled_while_a_change_waits() {

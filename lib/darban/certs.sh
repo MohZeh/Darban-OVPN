@@ -12,7 +12,10 @@ link_cert_usable() {
     # A key and a certificate that do not belong together, whatever left them so, are replaced like any
     # unusable pair, instead of stopping every link until the certificate is changed by hand.
     darban_cert_facts "$LINK_CERT" --end-within "$seconds" "${where[@]}" --key "$LINK_KEY" || return 1
-    [[ $DCF_CHECKEND == ok && $DCF_KEY == match && $DCF_HOST == yes ]]
+    [[ $DCF_CHECKEND == ok && $DCF_KEY == match ]] || return 1
+    # While a change of settings waits the certificate stays as it is, also when the change is a new address: the owner
+    # needs a link to try the change, and the browser warns of it as it does of a self-signed one.
+    [[ $DCF_HOST == yes ]] || change_waiting
 }
 link_cert_source() {
     # Where the links' certificate came from: letsencrypt (this tool's, by certbot), acme.sh (this tool's, by acme.sh),
@@ -585,8 +588,13 @@ link_pair_hold() {
     install -d -m 700 "$LINK_PAIRS" || return 1
     printf '%s\n' "$@" >>"$LINK_PAIRS/hold.$$"
 }
+link_pair_waits() {
+    # link_pair_waits <id>: a change of settings that waits needs this pair: the one it put in use, or the one its
+    # rollback puts back.
+    [[ $(change_pair_get old) == "$1" || $(change_pair_get new) == "$1" ]]
+}
 link_pair_settle() {
-    # The end of a change: this session needs no pair any more, and every pair nobody uses or holds goes.
+    # The end of a change: this session needs no pair any more, and every pair nobody uses, holds or waits for goes.
     local current file pid id dir
     local -A keep=()
     rm -f -- "$LINK_PAIRS/hold.$$"
@@ -604,7 +612,8 @@ link_pair_settle() {
     for dir in "$LINK_PAIRS"/pairs/*; do
         [[ -d $dir ]] || continue
         id=${dir##*/}
-        [[ -v keep[$id] ]] || rm -rf -- "$dir"
+        if [[ -v keep[$id] ]] || link_pair_waits "$id"; then continue; fi
+        rm -rf -- "$dir"
     done
 }
 link_pair_name() {
@@ -616,37 +625,49 @@ link_pair_name() {
 link_pair_switch() {
     # link_pair_switch <id>: one rename puts the pair in use. The names the link service opens point through it.
     local temp=$LINK_PAIRS/.current.new
+    # The last moment a pair from before this version still says where the owner's own files are.
+    link_own_fill || true
     rm -f -- "$temp"
     ln -s "pairs/$1" "$temp" && mv -fT -- "$temp" "$LINK_PAIRS/current" || { rm -f -- "$temp"; return 1; }
     link_pair_name "$LINK_KEY" link-cert/current/privkey.pem \
         && link_pair_name "$LINK_CERT" link-cert/current/fullchain.pem \
         && link_pair_name "$LINK_CERT_SOURCE" link-cert/current/origin
 }
+link_pair_none() {
+    # No pair is in use, as before the links had their first certificate.
+    rm -f -- "$LINK_CERT" "$LINK_KEY" "$LINK_CERT_SOURCE" "$LINK_PAIRS/current"
+}
 link_pair_discard() {
-    # link_pair_discard <dir>: a pair that failed goes, unless it was already put in use.
-    [[ $(link_pair_current 2>/dev/null) == "${1##*/}" ]] || rm -rf -- "$1"
+    # link_pair_discard <dir>: a pair that failed goes, unless it was already put in use, or a waiting change needs it.
+    if [[ $(link_pair_current 2>/dev/null) == "${1##*/}" ]] || link_pair_waits "${1##*/}"; then return 0; fi
+    rm -rf -- "$1"
 }
 link_pair_new() {
     # An empty folder for a pair, which nothing uses until link_pair_switch.
     install -d -m 700 "$LINK_PAIRS" "$LINK_PAIRS/pairs" || return 1
     mktemp -d "$LINK_PAIRS/pairs/XXXXXXXX"
 }
-link_pair_install() {
-    # link_pair_install <kind> <cert> <key> [host] [origin cert] [origin key]: a copy of the pair in a folder of its
-    # own, checked there as a pair, and for host when one is given, then put in use. A renewal elsewhere between the
-    # two copies gives a pair that does not match, which is refused. On failure the pair in use is unchanged.
-    local kind=$1 cert=$2 key=$3 host=${4:-} dir
-    link_pair_migrate
-    dir=$(link_pair_new) || return 1
-    if cp -L -- "$cert" "$dir/fullchain.pem" && cp -L -- "$key" "$dir/privkey.pem" \
+link_pair_copy() {
+    # link_pair_copy <dir> <kind> <cert> <key> [host] [origin cert] [origin key] [tool|own]: a copy of the pair in its
+    # folder, checked there as a pair, and for host when one is given. Nothing uses it yet. A renewal elsewhere between
+    # the two copies gives a pair that does not match, which is refused.
+    local dir=$1 kind=$2 cert=$3 key=$4 host=${5:-}
+    cp -L -- "$cert" "$dir/fullchain.pem" && cp -L -- "$key" "$dir/privkey.pem" \
         && chmod 600 "$dir/fullchain.pem" "$dir/privkey.pem" \
         && cert_key_matches "$dir/fullchain.pem" "$dir/privkey.pem" \
-        && { [[ -z $host ]] || [[ -z $(cert_problem "$dir/fullchain.pem" "$dir/privkey.pem" "$host") ]]; } \
+        && { [[ -z $host ]] || [[ $(cert_state "$dir/fullchain.pem" "$dir/privkey.pem" "$host") == good ]]; } \
         && printf '%s\n' "$kind" >"$dir/kind" \
-        && { [[ -z ${5:-} ]] || printf '%s\n%s\n' "$5" "$6" >"$dir/origin"; } \
-        && link_pair_hold "${dir##*/}" && link_pair_switch "${dir##*/}"; then
-        return 0
-    fi
+        && { [[ -z ${6:-} ]] || printf '%s\n%s\n' "$6" "$7" >"$dir/origin"; } \
+        && { [[ -z ${8:-} ]] || printf '%s\n' "$8" >"$dir/choice"; }
+}
+link_pair_install() {
+    # link_pair_install <kind> <cert> <key> [host] [origin cert] [origin key] [tool|own]: link_pair_copy in a new folder,
+    # then put in use. On failure the pair in use is unchanged. ACT_CONFLICT: a change of settings waits.
+    local dir
+    change_held || return
+    link_pair_migrate
+    dir=$(link_pair_new) || return 1
+    if link_pair_copy "$dir" "$@" && link_pair_hold "${dir##*/}" && link_pair_switch "${dir##*/}"; then return 0; fi
     link_pair_discard "$dir"
     return 1
 }
@@ -677,21 +698,74 @@ link_pair_migrate() {
     link_pair_discard "$dir"
     return 0
 }
-link_pair_self_signed() {
-    # link_pair_self_signed <host>: made in a folder of its own and then put in use.
-    local host=$1 san dir
+link_pair_make() {
+    # link_pair_make <dir> <host>: a self-signed pair for host in its folder. Nothing uses it yet.
+    local dir=$1 host=$2 san
     if host_is_ip "$host"; then san=IP:$host; else san=DNS:$host; fi
-    link_pair_migrate
-    dir=$(link_pair_new) || return 1
-    if openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$dir/privkey.pem" -out "$dir/fullchain.pem" \
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$dir/privkey.pem" -out "$dir/fullchain.pem" \
         -days 90 -subj "/CN=$host" -addext "subjectAltName=$san" >/dev/null 2>&1 \
         && chmod 600 "$dir/privkey.pem" "$dir/fullchain.pem" \
-        && printf 'self-signed\n' >"$dir/kind" \
-        && link_pair_hold "${dir##*/}" && link_pair_switch "${dir##*/}"; then
-        return 0
-    fi
+        && printf 'self-signed\n' >"$dir/kind"
+}
+link_pair_self_signed() {
+    # link_pair_self_signed <host>: made in a folder of its own and then put in use. ACT_CONFLICT: a change waits.
+    local dir
+    change_held || return
+    link_pair_migrate
+    dir=$(link_pair_new) || return 1
+    if link_pair_make "$dir" "$1" && link_pair_hold "${dir##*/}" && link_pair_switch "${dir##*/}"; then return 0; fi
     link_pair_discard "$dir"
     return 1
+}
+
+# ---------- the owner's own certificate files ----------
+# LINK_OWN_FILE holds the paths of the certificate and the key the owner gave once in the menu, over SSH, a line each. It
+# stays when the links use another certificate, so link_cert=own brings this one back, from the files as they are then.
+# The interface never takes a path and never shows one, so a panel account cannot make root open a file of its choice.
+link_cert_choice_now() {
+    # The source of the links' certificate as the setting link_cert names it: letsencrypt (certbot or acme.sh), tool, own
+    # or self; nothing when there is none. A copy says in its folder which of tool and own it is; one from before that
+    # was the owner's own files when it came from outside the folders of other tools.
+    local choice='' origin='' root
+    case $(link_cert_source) in
+        letsencrypt|acme.sh) printf 'letsencrypt\n' ;;
+        self-signed) printf 'self\n' ;;
+        copied)
+            if link_pair_layout && [[ -r $LINK_PAIRS/current/choice ]]; then IFS= read -r choice <"$LINK_PAIRS/current/choice" || true; fi
+            if [[ $choice != tool && $choice != own ]]; then
+                choice=own
+                IFS= read -r origin 2>/dev/null <"$LINK_CERT_SOURCE" || true
+                for root in $CERT_SEARCH_DIRS; do if [[ $origin == "$root"/* ]]; then choice=tool; fi; done
+            fi
+            printf '%s\n' "$choice" ;;
+    esac
+}
+link_own_source() {
+    # The two paths, a line each; 1: none were ever given. Before LINK_OWN_FILE is there, the pair in use may have them.
+    local file=$LINK_OWN_FILE cert='' key=''
+    if [[ ! -e $file ]]; then
+        [[ $(link_cert_choice_now) == own ]] || return 1
+        file=$LINK_CERT_SOURCE
+    fi
+    { IFS= read -r cert; IFS= read -r key; } 2>/dev/null <"$file" || true
+    if ! valid_abs_path "$cert" || ! valid_abs_path "$key"; then return 1; fi
+    printf '%s\n%s\n' "$cert" "$key"
+}
+link_own_write() {
+    # link_own_write <two lines>: remembered, whole, by one rename.
+    local temp
+    install -d -m 700 "$LINK_PAIRS" || return 1
+    temp=$(mktemp "$LINK_PAIRS/.own.XXXXXXXX") || return 1
+    if chmod 600 "$temp" && printf '%s\n' "$1" >"$temp" && sync && mv -f -- "$temp" "$LINK_OWN_FILE"; then return 0; fi
+    rm -f -- "$temp"
+    return 1
+}
+link_own_fill() {
+    # Once, for a server whose owner gave the files before this version: the pair in use names them, and goes soon.
+    local paths
+    [[ ! -e $LINK_OWN_FILE ]] || return 0
+    paths=$(link_own_source) || return 0
+    link_own_write "$paths"
 }
 
 # ---------- a certificate that is already on this server ----------
@@ -733,36 +807,44 @@ existing_cert_pairs() {
         done
     done
 }
-cert_problem() {
-    # cert_problem <cert> <key> <host> [seconds]: why this pair cannot serve links, or nothing when it can. It must
+cert_state() {
+    # cert_state <cert> <key> <host> [seconds]: good when this pair can serve links, or in one word why it cannot. It must
     # stay valid that many seconds longer, a day and an hour by default.
-    if [[ ! -s $1 ]]; then printf 'There is no certificate file at %s.\n' "$1"; return; fi
-    if [[ ! -s $2 ]]; then printf 'There is no key file at %s.\n' "$2"; return; fi
-    local seconds=${4:-90000} asked=${4:+1}
+    if [[ ! -s $1 ]]; then printf 'no_certificate\n'; return; fi
+    if [[ ! -s $2 ]]; then printf 'no_key\n'; return; fi
     local -a where
     cert_host_option "$3" where
     # One reading of the certificate answers every question below; the trust of its issuer is the last, and is asked
     # whatever came before, which costs no more than the reading.
-    if ! darban_cert_facts "$1" --end-within "$seconds" "${where[@]}" --key "$2" --roots "$SYSTEM_CA_FILE"; then printf '%s is not a PEM certificate.\n' "$1"; return; fi
-    if [[ $DCF_HOST != yes ]]; then printf 'The certificate in %s is not for %s.\n' "$1" "$3"; return; fi
-    if [[ $DCF_KEY != match ]] && ! cert_key_matches "$1" "$2"; then printf 'The key in %s does not belong to that certificate.\n' "$2"; return; fi
-    if [[ $DCF_CHECKEND != ok ]]; then
-        if [[ -z $asked ]]; then
-            printf 'The certificate in %s ends within a day.\n' "$1"
-        else
-            printf 'The certificate in %s ends in less than %s hours, sooner than a link may last.\n' "$1" "$(( seconds / 3600 ))"
-        fi
-        return
-    fi
-    if [[ ${DCF_ISSUER,,} == *'cloudflare origin'* ]]; then
-        printf '%s\n' "The certificate in $1 is a Cloudflare Origin certificate. Browsers trust it only through Cloudflare's proxy, and the VPN address cannot go through that proxy, because OpenVPN uses UDP. The browser would still warn."
-        return
-    fi
-    if [[ $DCF_TLSSERVER != yes ]]; then
-        printf 'The certificate in %s is not made for a server, only to identify a client, so browsers would refuse it.\n' "$1"
-        return
-    fi
-    if [[ $DCF_TRUST != yes ]]; then printf 'Browsers would not trust the certificate in %s: it is self-signed, or its file lacks the intermediate certificates.\n' "$1"; fi
+    if ! darban_cert_facts "$1" --end-within "${4:-90000}" "${where[@]}" --key "$2" --roots "$SYSTEM_CA_FILE"; then printf 'unreadable\n'; return; fi
+    if [[ $DCF_HOST != yes ]]; then printf 'wrong_address\n'; return; fi
+    if [[ $DCF_KEY != match ]] && ! cert_key_matches "$1" "$2"; then printf 'key_mismatch\n'; return; fi
+    if [[ $DCF_CHECKEND != ok ]]; then printf 'ended\n'; return; fi
+    if [[ ${DCF_ISSUER,,} == *'cloudflare origin'* ]]; then printf 'cloudflare\n'; return; fi
+    if [[ $DCF_TLSSERVER != yes ]]; then printf 'not_server\n'; return; fi
+    if [[ $DCF_TRUST != yes ]]; then printf 'not_trusted\n'; return; fi
+    printf 'good\n'
+}
+cert_problem() {
+    # cert_problem <cert> <key> <host> [seconds]: what cert_state says, as a sentence for the person at the terminal, who
+    # sees which file it is; nothing when the pair can serve links.
+    case $(cert_state "$@") in
+        good) ;;
+        no_certificate) printf 'There is no certificate file at %s.\n' "$1" ;;
+        no_key) printf 'There is no key file at %s.\n' "$2" ;;
+        wrong_address) printf 'The certificate in %s is not for %s.\n' "$1" "$3" ;;
+        key_mismatch) printf 'The key in %s does not belong to that certificate.\n' "$2" ;;
+        ended)
+            if [[ -z ${4:-} ]]; then
+                printf 'The certificate in %s ends within a day.\n' "$1"
+            else
+                printf 'The certificate in %s ends in less than %s hours, sooner than a link may last.\n' "$1" "$(( $4 / 3600 ))"
+            fi ;;
+        cloudflare) printf '%s\n' "The certificate in $1 is a Cloudflare Origin certificate. Browsers trust it only through Cloudflare's proxy, and the VPN address cannot go through that proxy, because OpenVPN uses UDP. The browser would still warn." ;;
+        not_server) printf 'The certificate in %s is not made for a server, only to identify a client, so browsers would refuse it.\n' "$1" ;;
+        not_trusted) printf 'Browsers would not trust the certificate in %s: it is self-signed, or its file lacks the intermediate certificates.\n' "$1" ;;
+        *) printf '%s is not a PEM certificate.\n' "$1" ;;
+    esac
 }
 find_existing_cert() {
     # Prints "cert<TAB>key<TAB>end date" of the trusted pair for this host that lasts longest.
@@ -784,24 +866,97 @@ explain_untrusted_certs() {
         if [[ -n $problem ]]; then info "$problem"; fi
     done < <(existing_cert_pairs)
 }
+link_cert_choice() {
+    # link_cert_choice <host> <letsencrypt|tool|own|self>: what link_cert would take from that source now, without asking
+    # the network. 0: LCC_KIND, LCC_CERT and LCC_KEY say which pair (no files for self, which is made then). 1: LCC_REASON
+    # says why not: no_address, none_here, not_set, missing, unreadable, ended, key_mismatch, wrong_address or
+    # not_trusted. It changes nothing and takes no lock.
+    local host=$1 cert='' key='' state=none_here other life
+    LCC_KIND='' LCC_CERT='' LCC_KEY='' LCC_REASON=''
+    if [[ -z $host ]] || ! valid_endpoint "$host"; then LCC_REASON=no_address; return 1; fi
+    case $2 in
+        self) LCC_KIND=self-signed; return 0 ;;
+        letsencrypt)
+            # What this tool got: certbot's first, then acme.sh's, each good for as long as a link may last.
+            life=$(link_lifetime_seconds)
+            LCC_KIND=letsencrypt cert=$LE_DIR/live/$CERT_NAME/fullchain.pem key=$LE_DIR/live/$CERT_NAME/privkey.pem
+            if [[ -s $cert ]]; then state=$(cert_state "$cert" "$key" "$host" "$life"); fi
+            if [[ $state != good ]] && acme_cert_known "$ACME_DATA" "$host"; then
+                other=$(cert_state "$ACME_LINKS_DIR/fullchain.pem" "$ACME_LINKS_DIR/privkey.pem" "$host" "$life")
+                if [[ $other == good || $state == none_here ]]; then
+                    LCC_KIND=acme.sh cert=$ACME_LINKS_DIR/fullchain.pem key=$ACME_LINKS_DIR/privkey.pem state=$other
+                fi
+            fi ;;
+        tool)
+            LCC_KIND=copied
+            if other=$(find_existing_cert "$host"); then
+                IFS=$'\t' read -r cert key _ <<<"$other"
+                state=good
+            else
+                # One that is for this address and cannot be used says more than that there is none.
+                while IFS=$'\t' read -r cert key; do
+                    if [[ -n $cert ]] && cert_covers "$cert" "$host"; then state=$(cert_state "$cert" "$key" "$host"); break; fi
+                done < <(existing_cert_pairs)
+            fi ;;
+        own)
+            LCC_KIND=copied
+            if ! other=$(link_own_source); then LCC_REASON=not_set; return 1; fi
+            { IFS= read -r cert; IFS= read -r key; } <<<"$other"
+            state=$(cert_state "$cert" "$key" "$host") ;;
+    esac
+    LCC_CERT=$cert LCC_KEY=$key
+    case $state in
+        good) return 0 ;;
+        no_certificate|no_key) LCC_REASON=missing ;;
+        cloudflare|not_server) LCC_REASON=not_trusted ;;
+        *) LCC_REASON=$state ;;
+    esac
+    return 1
+}
+link_cert_why() {
+    # link_cert_why <letsencrypt|tool|own|self> <reason of link_cert_choice>: the reason as a sentence. It names no file:
+    # it goes to the interface as well, and Details in the menu shows the paths.
+    local what
+    case $1 in
+        letsencrypt) what="The Let's Encrypt certificate this tool got" ;;
+        tool) what='The certificate another tool got' ;;
+        *) what='Your own certificate' ;;
+    esac
+    case $1:$2 in
+        *:no_address) printf 'Set the server address first.\n' ;;
+        letsencrypt:none_here) printf "This tool has no Let's Encrypt certificate for this address yet. Get it first from the menu: Settings %s 5.\\n" "$S_CRUMB" ;;
+        letsencrypt:ended) printf "The Let's Encrypt certificate this tool got ends sooner than a link may last. Renew it first from the menu: Settings %s 5.\\n" "$S_CRUMB" ;;
+        tool:none_here) printf 'No other tool on this server has a certificate for this address.\n' ;;
+        own:not_set) printf 'Your own certificate files were never given. Give them once over SSH, from the menu: Settings %s 5.\n' "$S_CRUMB" ;;
+        *:missing) printf '%s cannot be used: its certificate file or its key file is not there any more.\n' "$what" ;;
+        *:ended) printf '%s cannot be used: it has ended, or ends within a day.\n' "$what" ;;
+        *:key_mismatch) printf '%s cannot be used: its key does not belong to it.\n' "$what" ;;
+        *:wrong_address) printf '%s cannot be used: it is not for the server address.\n' "$what" ;;
+        *:not_trusted) printf '%s cannot be used: browsers would not trust it for a web page.\n' "$what" ;;
+        *) printf '%s cannot be used: it cannot be read.\n' "$what" ;;
+    esac
+}
 copy_cert_pair() {
-    # copy_cert_pair <cert> <key> <host>: both files are copied into a folder of their own and checked there as a
+    # copy_cert_pair <cert> <key> <host> <tool|own>: both files are copied into a folder of their own and checked there as a
     # pair, then put in use. A failure leaves the current pair as it was.
-    with_link_lock link_pair_install copied "$1" "$2" "$3" "$1" "$2"
+    with_link_lock link_pair_install copied "$1" "$2" "$3" "$1" "$2" "$4"
 }
 use_existing_cert() {
+    # use_existing_cert <cert> <key> <tool|own>
     # A copy, not a link: the link service cannot read /root. Each new link copies it again after a renewal.
     local cert=$1 key=$2 host
     host=$(domain)
-    copy_cert_pair "$cert" "$key" "$host" || { fail "Could not take the certificate from $(safe_text "$cert"); the current one stays."; return 1; }
-    audit "link certificate taken from $cert"
+    copy_cert_pair "$cert" "$key" "$host" "$3" || { fail "Could not take the certificate from $(safe_text "$cert"); the current one stays."; return 1; }
+    # The journal holds no path of a key: Details in the menu shows it.
+    if [[ $3 == own ]]; then audit "link certificate taken from the owner's own files"; else audit 'link certificate taken from another tool on this server'; fi
     ok "Links use the trusted certificate from $(safe_text "$cert"). When it is renewed there, the next link takes the new one."
 }
 refresh_link_pair() {
     # refresh_link_pair <host>: the links hold a copy, so a renewal where it came from is copied again: certbot's for
     # this tool's own certificate, another tool's for one taken from it. Returns 1 when the renewed pair could not
-    # be taken, and the current one stays.
-    local host=$1 cert='' key='' label
+    # be taken, and the current one stays. While a change of settings waits nothing is copied: it is marked, and the end
+    # of the change takes it (link_refresh_finish).
+    local host=$1 cert='' key='' label rc=0
     case $(link_cert_source) in
         letsencrypt)
             # A link into /etc/letsencrypt from before v1.0.0 follows the renewal by itself, until its first change.
@@ -810,16 +965,22 @@ refresh_link_pair() {
         acme.sh) cert=$ACME_LINKS_DIR/fullchain.pem key=$ACME_LINKS_DIR/privkey.pem label="acme.sh's folder" ;;
         copied)
             [[ -r $LINK_CERT_SOURCE ]] && { IFS= read -r cert; IFS= read -r key; } <"$LINK_CERT_SOURCE"
-            label=$(safe_text "$cert") ;;
+            # No path: the end of a change runs this too, and what it says may reach the interface.
+            label='the folder it was copied from' ;;
         *) return 0 ;;
     esac
     [[ -n $cert && -n $key && -s $cert && -s $key ]] || return 0
     if cmp -s -- "$cert" "$LINK_CERT" && cmp -s -- "$key" "$LINK_KEY"; then return 0; fi
+    if change_waiting; then link_refresh_defer; return; fi
     if [[ $(link_cert_source) == letsencrypt || $(link_cert_source) == acme.sh ]]; then
-        with_link_lock link_pair_install "$(link_cert_source)" "$cert" "$key" || return 1
+        with_link_lock link_pair_install "$(link_cert_source)" "$cert" "$key" || rc=$?
     else
-        [[ -z $(cert_problem "$cert" "$key" "$host") ]] && copy_cert_pair "$cert" "$key" "$host" || return 1
+        [[ $(cert_state "$cert" "$key" "$host") == good ]] || return 1
+        copy_cert_pair "$cert" "$key" "$host" "$(link_cert_choice_now)" || rc=$?
     fi
+    # A change that began to wait while this waited for the lock.
+    if (( rc == ACT_CONFLICT )); then link_refresh_defer; return; fi
+    (( rc == 0 )) || return 1
     info "The link certificate was renewed in $label; links use the new one."
 }
 offer_trusted_cert() {
@@ -843,7 +1004,7 @@ offer_trusted_cert() {
         info "This server already has a trusted certificate for $host, in $(safe_text "$cert"), valid until $end."
         choose_one 'Which certificate should links use?' 'The one already on this server' "A new one from Let's Encrypt" 'A self-signed one (browser warning)' || return 1
         case $CHOSEN in
-            1) use_existing_cert "$cert" "$key"; return ;;
+            1) use_existing_cert "$cert" "$key" tool; return ;;
             2) get_trusted_cert "$host" asked; return ;;
             *) return 1 ;;
         esac
@@ -861,14 +1022,47 @@ set_link_renew_hook() {
     warn "Could not change certbot's renewal file $conf, so it stays as it was. It should say: renew_hook = $SBIN_DIR/darban reload-links"
     return 1
 }
+link_refresh_defer() {
+    # A renewal that cannot be taken now, because a change of settings waits or another operation holds the lock, leaves
+    # this mark, on disk, so it is never lost: certbot runs its hook once. The end of the change takes it, and the
+    # five-minute check (darban sweep) tries as long as the mark is there.
+    if ! { install -d -m 700 "$LINK_PAIRS" && printf '%s\n' "$EPOCHREALTIME" >"$LINK_REFRESH_DUE" && sync; }; then
+        warn 'The renewed link certificate could not be marked for later. Once no change waits: sudo darban reload-links'
+        return 1
+    fi
+    info 'The link certificate was renewed; links take it later, once nothing else changes the settings.'
+}
+link_refresh_finish() {
+    # Under the CA lock, once a change of settings ended, and from the five-minute check: the renewal that was put off.
+    if [[ ! -e $LINK_REFRESH_DUE ]] || change_waiting; then return 0; fi
+    reload_links_locked || true
+    [[ -e $LINK_REFRESH_DUE ]] || return 0
+    warn 'The renewed link certificate is not in use yet. The five-minute check tries again.'
+    return 1
+}
 reload_links_now() {
-    # certbot's deploy hook: the renewed certificate is copied for the links, and reaches open links without ending
-    # a download in progress. A link service from before v1.0.0-rc.9 would end on a reload, so it is restarted.
-    local before='' rc=0
-    with_link_lock link_pair_migrate || true
+    # certbot's deploy hook, and acme.sh's reload command: the renewed certificate is copied for the links, and reaches
+    # open links without ending a download in progress. While a change of settings waits it is put off instead, which is
+    # no failure: certbot would report one.
+    local rc=0
+    if ! ca_lock || change_waiting; then
+        link_refresh_defer || rc=1
+    else
+        reload_links_locked || rc=1
+    fi
+    ca_unlock
+    return "$rc"
+}
+reload_links_locked() {
+    # Under the CA lock, with no change waiting. 1: the link service did not take the renewed pair. The mark of a renewal
+    # that was put off goes only when the pair was taken. A link service from before v1.0.0-rc.9 would end on a reload,
+    # so it is restarted.
+    local before='' rc=0 taken=yes due='' now=''
+    IFS= read -r due 2>/dev/null <"$LINK_REFRESH_DUE" || true
+    link_pair_migrate || true
     before=$(link_pair_current) || before=''
     if [[ -n $before ]]; then link_pair_hold "$before" || true; fi
-    refresh_link_pair "$(domain)" || true
+    refresh_link_pair "$(domain)" || taken=no
     if systemctl is-active --quiet darban-links.service 2>/dev/null; then
         if [[ $(link_pair_current 2>/dev/null) != "$before" ]]; then
             put_link_cert_in_service "$before" || rc=1
@@ -878,12 +1072,24 @@ reload_links_now() {
             systemctl restart darban-links.service || rc=1
         fi
     fi
-    with_link_lock link_pair_settle || true
+    link_pair_settle || true
+    # One put off since this began has a mark of its own, which stays.
+    if (( rc == 0 )) && [[ $taken == yes && -e $LINK_REFRESH_DUE ]]; then
+        IFS= read -r now 2>/dev/null <"$LINK_REFRESH_DUE" || true
+        if [[ $now == "$due" ]]; then rm -f -- "$LINK_REFRESH_DUE"; fi
+    fi
     return "$rc"
 }
 ensure_link_cert() {
-    # A usable certificate for a new link. The pairs this replaced go once it is done.
+    # A usable certificate for a new link. The pairs this replaced go once it is done. While a change of settings waits
+    # the pair in use stays, whatever it is, and only has to open a link: the owner needs one to try the change.
     local rc=0
+    if change_waiting; then
+        refresh_link_pair "$1" || true
+        if link_cert_usable "$1" 0; then return 0; fi
+        fail 'The link page has no certificate it can use now, and none is taken while a change of settings waits for its confirmation. See it: sudo darban settings pending'
+        return 1
+    fi
     set_link_renew_hook present || true
     with_link_lock link_pair_migrate || true
     choose_link_cert "$1" || rc=$?
@@ -962,7 +1168,7 @@ link_cert_renewal_text() {
     esac
 }
 show_link_cert_details() {
-    local host=$1 new renewed unknown client renewal
+    local host=$1 new renewed unknown client renewal own
     kv Current "$(safe_text "$(link_cert_summary)")"
     if [[ -s $LINK_CERT ]]; then
         kv Valid "from $(cert_start_date "$LINK_CERT") until $(cert_end_date "$LINK_CERT")"
@@ -974,6 +1180,8 @@ show_link_cert_details() {
         esac
         kv SHA-256 "$(cert_fingerprint "$LINK_CERT")"
     fi
+    # Also while the links use another one: link_cert=own takes these files again.
+    if own=$(link_own_source); then kv 'Own files' "$(safe_text "${own%%$'\n'*}"), $(safe_text "${own#*$'\n'}")"; fi
     if client=$(link_cert_client); then kv Client "$client"; fi
     if renewal=$(link_cert_renewal_text); then kv Renewal "$renewal"; fi
     if ! { host_is_ip "$host" && is_private_ip "$host"; }; then
@@ -1051,17 +1259,33 @@ choose_another_cert() {
         *) info 'The current certificate stays.' ;;
     esac
 }
+link_cert_set_begin() {
+    # Under the lock, before anything is asked of the network.
+    change_held || return
+    link_pair_migrate || true
+}
+link_cert_set_end() {
+    # link_cert_set_end <pair before the change>: under the lock, the running service takes the new pair. A change of
+    # settings that began to wait since then put a pair of its own in service, with this one to go back to.
+    local rc=0
+    if ! change_waiting && [[ $(link_pair_current 2>/dev/null) != "$1" ]]; then put_link_cert_in_service "$1" || rc=1; fi
+    link_pair_settle || true
+    return "$rc"
+}
 act_link_cert_set() {
     # act_link_cert_set <host> <letsencrypt|tool|files|self> [certificate file] [key file]: the certificate of the
-    # link page, then the running service takes it. Record: setting link_cert <choice>. 0: changed and served, or
-    # nothing changed; 1: the change failed, or the service did not take it and the previous pair was put back.
+    # link page, then the running service takes it. Files the links took are remembered for link_cert=own. Record:
+    # setting link_cert <choice>. 0: changed and served, or nothing changed; ACT_CONFLICT: a change of settings waits;
+    # 1: the change failed, or the service did not take it and the previous pair was put back.
     local host=$1 before='' rc=0
-    with_link_lock link_pair_migrate || true
+    with_link_lock link_cert_set_begin || return
     before=$(link_pair_current) || before=''
     if [[ -n $before ]]; then link_pair_hold "$before" || { fail 'Could not keep the current certificate; nothing changed.'; return 1; }; fi
     link_cert_apply "$host" "$2" "${3:-}" "${4:-}" || rc=$?
-    if [[ $(link_pair_current 2>/dev/null) != "$before" ]]; then put_link_cert_in_service "$before" || rc=1; fi
-    with_link_lock link_pair_settle || true
+    with_link_lock link_cert_set_end "$before" || rc=1
+    if (( rc == 0 )) && [[ $2 == files ]]; then
+        with_link_lock link_own_write "$3"$'\n'"$4" || warn 'Links use these files, but where they are could not be remembered, so the web panel cannot choose them later.'
+    fi
     if (( rc == 0 )); then record setting link_cert "$2"; fi
     return "$rc"
 }
@@ -1082,7 +1306,7 @@ link_cert_apply() {
             if found=$(find_existing_cert "$host"); then
                 IFS=$'\t' read -r cert key end <<<"$found"
                 info "Found: $(safe_text "$cert"), valid until $end."
-                use_existing_cert "$cert" "$key"
+                use_existing_cert "$cert" "$key" tool
             else
                 info "No trusted certificate for $host was found there. Nothing changed."
                 explain_untrusted_certs "$host"
@@ -1090,7 +1314,7 @@ link_cert_apply() {
         files)
             problem=$(cert_problem "$cert" "$key" "$host")
             if [[ -n $problem ]]; then warn "$problem Nothing changed."; return 1; fi
-            use_existing_cert "$cert" "$key" ;;
+            use_existing_cert "$cert" "$key" own ;;
         self)
             # A Let's Encrypt certificate this tool got stays in /etc/letsencrypt, so it can be taken back later.
             make_self_signed_cert "$host" && ok "Links use a self-signed certificate for $host, valid until $(cert_end_date "$LINK_CERT")." ;;

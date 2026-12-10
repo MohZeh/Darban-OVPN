@@ -348,6 +348,8 @@ func Get(f Files) (*v1.Settings, error) {
 			value = server[k.Name]
 		case InAddress:
 			value = address
+		case InLinks:
+			// Only the core can say: settings.get asks "darban settings certs" (internal/api).
 		}
 		s := k.API(value)
 		if k.Name == "server_address" && IPv4(value) {

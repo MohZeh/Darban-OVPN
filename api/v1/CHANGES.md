@@ -73,3 +73,14 @@ why, and that the panel agreed. Additions are written here too. After `v1.1.0` t
   `settings.apply`, when a port was taken or the certificate ended after the plan was made, and `settings.confirm` is
   `partial` when what starts the link page at boot is left in neither state. No code, name or type changed. The panel's
   agreement is asked in the pull request.
+- `link_cert` (follow-up to #123 and #124) is a setting: where the certificate of the link page comes from,
+  `letsencrypt` (the one this tool got), `tool` (one another tool got on the server), `own` (the owner's own files, given
+  once over SSH) or `self` (self-signed). `settings.plan` takes it, in group 3, with `restart` false. It takes no path, and
+  no answer ever has one. `Setting` gains the optional `sources`, for `link_cert` only: each of the four (`SettingSource`:
+  `value`, `available`, and `reason` when it is not available). `reason` is `not_set`, `missing`, `unreadable`, `ended`,
+  `key_mismatch`, `wrong_address`, `not_trusted`, `none_here` or `no_address`; show any other word as "cannot be used". An
+  absent `sources`, or an empty `value`, is not known. A source that is not available is refused by `settings.plan` with
+  `unavailable`, and by `settings.apply` when it stopped being so after the plan was made.
+- `SettingsPlan` gains the optional `cert_mismatch`: the plan changes `server_address`, and the certificate of the link
+  page is not for the new address. A plan's `where` may now be `links` too, with the fields `link_cert`, `valid_until` and
+  `certificate`. No code, name or type changed. The panel's agreement is asked in the pull request.

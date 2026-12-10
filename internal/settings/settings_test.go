@@ -85,9 +85,9 @@ func TestEveryKeyHasItsGroupAndScope(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"server_address", "protocol", "udp_port", "tcp_port", "routing", "client_dns", "vpn_network",
-		"port_share", "data_ciphers", "keepalive", "verb", "tcp_mss", "link_port"} {
+		"port_share", "data_ciphers", "keepalive", "verb", "tcp_mss", "link_port", "link_cert"} {
 		// OpenVPN restarts only for what server.conf holds.
-		restart := name != "server_address" && name != "tcp_mss" && name != "link_port"
+		restart := name != "server_address" && name != "tcp_mss" && name != "link_port" && name != "link_cert"
 		if k, _ := Find(name); k.Group != v1.GroupConfirm || k.Restart != restart {
 			t.Errorf("%s: group %d, restart %v; want 3, restart %v", name, k.Group, k.Restart, restart)
 		}

@@ -506,6 +506,8 @@ sweep() {
             ca_unlock
         fi
     fi
+    # A renewal of the link certificate that was put off, when the change of settings it waited for ended without it.
+    if [[ -e $LINK_REFRESH_DUE ]] && ! change_waiting && ca_lock 2>/dev/null; then link_refresh_finish || true; ca_unlock; fi
     # What finished restores replaced, once its time is over.
     if compgen -G "$PKI_BACKUP_DIR/pre-restore-*" >/dev/null && ca_lock 2>/dev/null; then pre_restore_prune || true; ca_unlock; fi
     sweep_queue
