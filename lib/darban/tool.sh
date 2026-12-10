@@ -385,6 +385,8 @@ about_text() {
 }
 uninstall_tool() {
     local expiry=''
+    # The timer and the boot unit run this tool: without it, a change that waits would stay for good, unconfirmed.
+    change_held_version 'uninstalling the tool' || return 1
     if expiry=$(darban_crl_expiry_epoch "$DARBAN_CRL" 2>/dev/null); then expiry=$(date -u -d "@$expiry" +%Y-%m-%d); else expiry=unknown; fi
     printf '%sThis removes the tool, its menu and its daily CRL renewal.%s\n' "$C_BOLD" "$C_RESET"
     bullet 'OpenVPN, connected users, the PKI, the CRL and server.conf are not touched'
@@ -393,6 +395,8 @@ uninstall_tool() {
     say
     confirm_choice 'Uninstall Darban OVPN?' 'No, keep it' 'Uninstall' danger uninstall || { cancelled; return 0; }
     ca_lock || return 1
+    # Again under the lock, since an apply takes it.
+    change_held_version 'uninstalling the tool' || return 1
     audit 'tool uninstalled'
     bash "$DARBAN_LIB/uninstall.sh" --yes || { fail 'The uninstall did not finish. See the messages above.'; return 1; }
     exit "$RC_QUIT"

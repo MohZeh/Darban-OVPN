@@ -657,11 +657,74 @@ sleep 75
 systemctl is-active --quiet darban-links.service
 [[ $(curl -ks -o /dev/null -w '%{http_code}' "https://127.0.0.1:$T1_TCP/") == 410 ]]
 echo 'PASS: with port-share, the link page still answers after the last link is gone.'
+# The same as a change of settings that nobody confirms (#123): the line, what starts at boot, the folder and the link
+# page come back with the rollback. The unit the timer would start at its deadline runs it here, without the wait.
+t1_plan() { darban settings plan "$@" | tee -a "$LOG/t1-share-plans.log" | sed -n 's/.*Plan \([0-9a-f]\{32\}\), good for.*/\1/p'; }
+t1_share_state() {
+    sha256sum "$CONF" /etc/darban/config /etc/darban/links.env
+    systemctl is-enabled darban-links.service || true
+    systemctl is-active darban-links.service || true
+    sha256sum /etc/tmpfiles.d/darban-port-share.conf /etc/systemd/system/darban-links.service.d/darban-port-share.conf 2>/dev/null || true
+    stat -c '%U %G %a' /run/darban-port-share 2>/dev/null || echo 'no folder'
+}
+t1_page() { curl -ks --max-time 10 -o /dev/null -w '%{http_code}' "https://127.0.0.1:$T1_TCP/" || true; }
+t1_unconfirmed() {
+    # t1_unconfirmed <plan>: its time runs out, and the timer's unit rolls it back.
+    local attempt
+    systemctl is-active --quiet "darban-settings-rollback-$1.timer"
+    systemctl start "darban-settings-rollback-$1.service"
+    for attempt in $(seq 1 60); do [[ -e /var/lib/darban/settings/pending ]] || break; sleep 0.5; done
+    [[ ! -e /var/lib/darban/settings/pending ]]
+    grep -q "^$1"$'\t'"rolled_back"$'\t' /var/lib/darban/settings/outcomes
+}
+t1_same_state() {
+    # t1_same_state <what> <state before>
+    local now
+    now=$(t1_share_state)
+    [[ $now == "$2" ]] || { echo "FAIL: $1: not as before the change."; diff <(printf '%s\n' "$2") <(printf '%s\n' "$now") || true; exit 1; }
+}
+t1_state=$(t1_share_state)
+plan=$(t1_plan port_share=no)
+darban settings apply "$plan"
+if grep -q '^port-share' "$CONF"; then echo 'FAIL: port_share=no left the line.'; exit 1; fi
+[[ $(t1_page) != 410 ]]
+systemctl is-enabled --quiet darban-links.service
+connect "$LOG/t1tcp.ovpn" "$LOG/t1-share-off-client.log"; disconnect
+t1_unconfirmed "$plan"
+t1_same_state 'port_share=no, not confirmed' "$t1_state"
+[[ $(t1_page) == 410 ]]
+connect "$LOG/t1tcp.ovpn" "$LOG/t1-share-back-client.log"
+[[ $(t1_page) == 410 ]]
+disconnect
+echo 'PASS: port_share=no that is not confirmed is rolled back: the same port serves a VPN client and the link page again.'
 printf '7\n2\n5\n2\n0\n0\n0\n' | darban | tee "$LOG/t1-share-off.log"
 if grep -q '^port-share' "$CONF"; then echo 'FAIL: port-share stayed after it was turned off.'; exit 1; fi
 if systemctl is-enabled --quiet darban-links.service; then echo 'FAIL: the link service stayed enabled.'; exit 1; fi
 [[ ! -e /etc/tmpfiles.d/darban-port-share.conf && ! -e /etc/systemd/system/darban-links.service.d/darban-port-share.conf ]]
 echo 'PASS: port-share off: the line, the folder and the always-on link service go.'
+# The mirror: sharing turned on as a change of settings, and not confirmed. Then confirmed, both ways.
+t1_state=$(t1_share_state)
+plan=$(t1_plan port_share=yes)
+darban settings apply "$plan"
+[[ $(t1_page) == 410 ]]
+connect "$LOG/t1tcp.ovpn" "$LOG/t1-share-on-client.log"; disconnect
+if systemctl is-enabled --quiet darban-links.service; then echo 'FAIL: the link service starts at boot before the change is confirmed.'; exit 1; fi
+t1_unconfirmed "$plan"
+t1_same_state 'port_share=yes, not confirmed' "$t1_state"
+[[ $(t1_page) != 410 ]]
+connect "$LOG/t1tcp.ovpn" "$LOG/t1-share-unshared-client.log"; disconnect
+plan=$(t1_plan port_share=yes)
+darban settings apply "$plan"
+darban settings confirm "$plan"
+systemctl is-enabled --quiet darban-links.service
+[[ -e /etc/tmpfiles.d/darban-port-share.conf && $(t1_page) == 410 ]]
+plan=$(t1_plan port_share=no)
+darban settings apply "$plan"
+darban settings confirm "$plan"
+if grep -q '^port-share' "$CONF"; then echo 'FAIL: port_share=no, confirmed, left the line.'; exit 1; fi
+if systemctl is-enabled --quiet darban-links.service; then echo 'FAIL: port_share=no, confirmed, left the link service enabled.'; exit 1; fi
+[[ ! -e /etc/tmpfiles.d/darban-port-share.conf && ! -e /etc/systemd/system/darban-links.service.d/darban-port-share.conf && ! -e /run/darban-port-share ]]
+echo 'PASS: port_share=yes that is not confirmed is rolled back, and confirmed, on and off, it stays.'
 
 # Back to UDP 1194 alone: server.conf is as before T1, byte for byte.
 printf '7\n2\n1\n1194\n2\n0\n0\n0\n' | darban | tee "$LOG/t1-udp.log"

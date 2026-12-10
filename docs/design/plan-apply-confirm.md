@@ -19,24 +19,42 @@ SSH session or the server itself. The code is `lib/darban/change.sh`; the verbs 
 
 `rollback` is what the timer and the boot unit run; root may run it too, to give up a change before its time.
 
-The keys of G16 are those whose change is only a change of `server.conf` and of the NAT file, followed by a restart:
+The keys of G16 are those whose change is only a change of `server.conf` and of the NAT file:
 `port` (a server that listens on one protocol), `routing` (`full` or `split`), `client_dns`, `vpn_network`,
 `data_ciphers`, `keepalive` and `verb`. Each is checked as its menu screen checks it, and prepared by the same code
 (`conf_set_directive`, `conf_listeners_file`, the NAT lines of `act_set_vpn_network`).
 
 G17 adds `udp_port` and `tcp_port` (one listener each), `protocol` (`udp`, `tcp` or `both`; a listener that is added
-gets a free port, and the protocol is refused while `port-share` is on), `link_port` and `tcp_mss` (written to the
+gets a free port, and the protocol is refused while the TCP port is shared, unless `port_share=no` is in the same plan), `link_port` and `tcp_mss` (written to the
 plan's copy of the settings file, `config`, by `config_write`, as the menu writes it; `tcp_mss` also regenerates the
 NAT file), `server_address` (the address file `/etc/darban/domain`, `domain`; the profiles are resent), and
-`restart=yes`, a plan that only restarts OpenVPN. `port-share` and the link certificate are not plan keys: both act on
-services (the link page, certbot) and not only on files, so the rollback of a plan could not undo them. They stay in
-the menu.
+`restart=yes`, a plan that only restarts OpenVPN.
+
+`port_share` (`yes` or `no`) is the first key that moves a service and not only files: the OpenVPN TCP port also serves
+the link page, as in the menu (Settings > 2 > 5). `yes` needs a TCP listener, a server address and a certificate the link
+page can use now; a plan never gets one, since that takes the network and can take minutes. `no` gives links a port of
+their own again, and when none was ever chosen the plan chooses it and shows it as a `config` line. What it does to the
+services is below. The link certificate is not a plan key yet, and stays in the menu and in the job `cert.get`.
+
+The keys of one plan are prepared in the order given, except that `port_share=no` goes first, since it makes others
+possible (`link_port`, `protocol`), and `port_share=yes` last, since it needs the listeners of the others.
 
 A plan lists every line that changes: where (`server.conf`, `nat`, `config` or `domain`), the field, the old value and the new one. This tool
 never edits the host's firewall (`host_firewall_check`), so no plan has a `firewall` line; the menu warns about a port the
-firewall may block, as before. The effects are `sessions_cut`, the clients connected now, all of whom the restart
-disconnects (`-`, null, when OpenVPN's management interface cannot say), and `resend_profiles`, true for `port` and
-`data_ciphers`, which the profiles carry.
+firewall may block, as before.
+
+The effects of a plan are:
+
+- `sessions_cut`: the clients connected now, all of whom the restart disconnects (`-`, null, when OpenVPN's management
+  interface cannot say). OpenVPN restarts only when `server.conf` changes, or for `restart=yes`; for the others
+  (`link_port`, `server_address`, `tcp_mss`) it is 0.
+- `resend_profiles`: true for what the profiles carry, such as the ports, the protocol, `data_ciphers` and
+  `server_address`.
+- `links_open`: the links open now.
+- `links_move`: the change gives links another address (`port_share`, `link_port`, `server_address`, and the TCP port
+  while it is shared), so those open now may stop opening. The `waiting` record has it too: a link made while such a
+  change waits has the address of the change, and stops opening if the change is rolled back. It is made all the same,
+  since the owner needs one to try the new port, and the tool warns of it (`act_link_make`).
 
 ## The files
 
@@ -48,10 +66,15 @@ All in `/var/lib/darban/settings` (`CHANGE_DIR`), mode 0700, written by root onl
   difference; `files/` holds the new `server.conf`, NAT file (`nat`), settings file (`config`) and address file
   (`domain`), only those that change. An expired plan is removed by the next plan and is `not_found`.
 - `pending/`: the change that waits for its confirmation. `record` holds the plan's ID, when it was applied, its deadline
-  (applied + 120 seconds) and who applied it; `changes` its lines; `old/` the files as they were before, `new/` the files
+  (applied + 120 seconds), who applied it and whether links move; `changes` its lines; `old/` the files as they were before, `new/` the files
   that were put. It is made as `pending.new/`, every file synced, and renamed to `pending/` in one rename, before the first
   effect of the apply. While it is there, nothing else changes `server.conf`, the NAT file, the settings file or the
   address file (below).
+- `pending/services/`: only for a change of `port_share`, and made with the rest of `pending.new/`. `state` holds the
+  local port of the link page before and after (`-` for none), and whether `darban-links.service` was enabled and was
+  running; beside it are copies of its drop-in (`dropin`), the tmpfiles rule (`rule`) and `links.env` (`env`), each only
+  when it was there. A record without this folder, one written by an older version among them, moves no service, and is
+  rolled back by its files alone.
 - `pending/complete`: the mark that every step of the apply worked, down to OpenVPN listening again. It is written last,
   after the files are synced, whole and renamed, and removed as the first step of a rollback. Only a change that has it
   can be confirmed. A record without it, one written by a version before the mark among them, is a change that is not
@@ -76,22 +99,25 @@ plan ──apply──► pending ──every step worked──► pending, comp
    (`conflict`). Each file the plan read is read again and hashed: one hash that differs is `plan_stale`, and nothing
    changes. The pending record is written and renamed into place; then the transient timer
    `darban-settings-rollback-<ID>.timer` is armed with `systemd-run --on-active=120 --on-unit-inactive=30`; only then are
-   the files put in place, the NAT file loaded, OpenVPN restarted and its listeners waited for. When the timer cannot be
+   the files put in place, the NAT file loaded, OpenVPN restarted when it has to be and its listeners waited for, and the
+   link service moved when the change is one of `port_share`. When the timer cannot be
    armed, the pending record is removed, nothing was changed, and the apply fails `unavailable`. With DNS on this server
    and a new VPN network, Unbound moves too. Last, `pending/complete` is written, and only then does the apply say the
    change is applied. When any of these steps does not work (OpenVPN does not come back on the new files, Unbound cannot
-   move, the mark cannot be written), the apply rolls the change back at once, under the lock it holds, and fails:
+   move, the link page does not answer, the mark cannot be written), the apply rolls the change back at once, under the lock it holds, and fails:
    "nothing was changed", or partial when the rollback did not finish.
-2. **Confirm**, under the CA lock. When the pending change is the plan named and its deadline has not passed, `confirmed`
-   is written to `outcomes`, the pending record is removed and the timer stopped. When the deadline has passed, the
+2. **Confirm**, under the CA lock. When the pending change is the plan named and its deadline has not passed, what the
+   next boot reads is made to follow the change (only for one with `pending/services`, below), and then `confirmed` is written to `outcomes`, the pending record is removed and the timer stopped. When the deadline has passed, the
    confirm rolls the change back itself, under the same lock, and answers `confirm_expired`. When the change has no
    `pending/complete`, the apply died half way (it held this lock until its end, so it cannot be still running), or a
    rollback did: the confirm rolls the change back at once and answers `conflict`, not `confirm_expired`, since the
    person was in time. A second confirm answers the same, from the `incomplete` of the outcome. When the plan was already
    rolled back for another reason (`outcomes`), it answers `confirm_expired`; when it was already confirmed, it answers ok
    again. `darban settings pending`, which takes no lock, says in its text when the waiting change is not complete.
-3. **Rollback**, under the CA lock, the same with and without the mark, which it removes first. Each file of `old/` is put back by a rename, the NAT file loaded, OpenVPN restarted
-   and its listeners waited for, and Unbound moved back when the VPN network changed. Only when every step worked is
+3. **Rollback**, under the CA lock, the same with and without the mark, which it removes first. Each file of `old/` is put back by a rename, the NAT file loaded, OpenVPN restarted when
+   it has to be and its listeners waited for, Unbound moved back when the VPN network changed, and the link service put
+   back where it was when `port_share` changed. Each step makes something so, whatever it was, so a rollback that stopped
+   anywhere runs again from its first step. Only when every step worked is
    `rolled_back` written to `outcomes`, the record removed, the timer stopped, and the rollback recorded in the system
    journal (`journalctl -t darban`, which `audit.list` reads). A step that fails keeps the pending record, says which step
    failed, and ends as partial (`ACT_PARTIAL`, with a `partial` record): it never says the old settings are back. The
@@ -106,6 +132,30 @@ known: the next rollback or boot finds `confirmed` and only removes the record, 
 who pressed the button (G8b), writes `confirmed`. Nothing in this tool confirms by itself: not OpenVPN coming back, not a
 check of health, not the boot. A test reads `lib/darban/change.sh` and finds the confirm called by no other function.
 
+## What runs now, and what the next boot reads
+
+**An apply changes what runs now. What the next boot reads changes only at confirm.**
+
+| | The apply changes it | It stays as it was until the confirm |
+|---|---|---|
+| `port_share=yes` | the line of `server.conf`, the folder `/run/darban-port-share`, `links.env`, the link service on its local port | `darban-links.service` not enabled, no drop-in, no tmpfiles rule |
+| `port_share=no` | the line of `server.conf`, `links.env`, the link service on the link port, or stopped when no link is open | `darban-links.service` enabled, its drop-in, its tmpfiles rule, and the folder |
+
+The reason is the boot. systemd decides what a boot starts, and tmpfiles makes its folders, before the boot unit runs: the
+unit is itself one job of that decision. A service the apply had disabled would not be part of the boot that rolls the
+change back, and the unit could bring it back only by starting it itself, from inside the boot. With the rule, a boot that
+meets a waiting change reads the old state, the unit puts the old files back, and the right services start with them. The
+files of a plan, such as `server.conf`, need no such care: they are read when the service starts, after the unit.
+
+A confirm makes the persistent state follow the change first, and writes the outcome after it. If the process dies
+between the two, the change is not confirmed: the rollback, from the timer or at boot, finds the persistent state other
+than the record has it, and puts that back as well. When the state cannot be changed, the confirm puts back what it had
+changed and fails, and the change still waits; when it cannot be put back either, the confirm is partial. A change
+without `pending/services`, such as one of `verb`, has none of these steps.
+
+The link service has to answer for the apply and for the rollback to count as done, as OpenVPN has to listen. One that
+did not run before the change does not hold its rollback up.
+
 ## The boot unit
 
 The transient timer does not outlive a reboot. `darban-settings-boot.service` (oneshot, `WantedBy=multi-user.target`,
@@ -115,11 +165,12 @@ When the rollback does not finish, the unit arms the same transient timer, which
 
 At boot the rollback only puts the old files back (and loads the NAT file, which replaces its own table whole, so a second
 load by `darban-nat.service` is harmless). It restarts nothing and waits for no listener: the unit is ordered before
-`openvpn-server@server.service`, `darban-nat.service` and `unbound.service`, whose start jobs wait for it, so a blocking
+`openvpn-server@server.service`, `darban-nat.service`, `unbound.service` and `darban-links.service`, whose start jobs wait for it, so a blocking
 `systemctl restart` there would wait for a job that waits for it, until the unit's timeout killed it with the record still
 there. Those services start after it with the old files; Unbound's file is written, checked and renamed without starting
 Unbound. A service that is somehow running already is only queued to restart (`--no-block`), and so is the timer that
-tries again.
+tries again. Only after a confirm that died does the unit find the persistent state of the link service changed: it puts
+it back, and queues the service to start, or to stop, since this boot had read the other state.
 
 ## What else is refused while a change waits
 
@@ -149,7 +200,9 @@ before that too.
 whole files.
 
 Restore previous version refuses as well (`change_held_version`), before it asks and again under the CA lock: an older
-version may have no `darban settings`, and then neither the timer nor the boot unit could roll the change back. The menu
+version may have no `darban settings`, and then neither the timer nor the boot unit could roll the change back. So does
+the uninstall of the tool, for the same reason, in the menu and in `setup/uninstall.sh` itself; the removal of everything
+does not wait, since the server it would roll back goes too. The menu
 itself shows the plan of a change before it asks, and applies it as before: the person who answers is at the terminal.
 
 ## The locks
@@ -164,14 +217,14 @@ the timer tries again. The CA lock is never held while a person is asked.
 | Case | Reason | Code |
 |---|---|---|
 | A key or a value that is not valid, or a plan with nothing to change | `invalid` | DRB-CORE-103 |
-| The port of a plan is held by another program | `port_in_use` | DRB-NET-201 |
+| The port of a plan is held by another program, when it is made or, for `port_share`, when it is applied | `port_in_use` | DRB-NET-201 |
 | The plan is not there, or expired | `not_found` | DRB-NET-204 |
 | A file the plan read has changed | `plan_stale` | DRB-NET-202 |
 | A change is already waiting (another plan, another writer), or the value clashes with a route or a setting | `conflict` | DRB-CORE-202 |
 | Confirm of a change that is not complete | `conflict` | DRB-CORE-202 |
 | Confirm after the deadline, or after the rollback | `confirm_expired` | DRB-NET-203 |
-| OpenVPN not active, the files not in a form the plan knows, or the timer cannot be armed | `unavailable` | DRB-CORE-203 |
-| A rollback that did not finish | partial, exit 3 | |
+| OpenVPN not active, the files not in a form the plan knows, no certificate for `port_share=yes`, or the timer cannot be armed | `unavailable` | DRB-CORE-203 |
+| A rollback that did not finish, or a confirm that left what the next boot reads in neither state | partial, exit 3 | |
 
 `darban settings` exits 0 when done, 1 when it failed and nothing was changed, 2 for a mistake in the command, and 3 when
-a rollback did not finish. With `--json` the reason is in the result document (`internal/clijson`).
+a rollback, or a confirm, did not finish. With `--json` the reason is in the result document (`internal/clijson`).

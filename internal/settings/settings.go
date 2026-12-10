@@ -171,26 +171,27 @@ const (
 // the menu wrote is never refused here, and a value refused here is refused by the menu too.
 var Keys = []*Key{
 	// Settings.
-	{Name: "server_address", Where: InAddress, Kind: KindText, Pattern: hostRE, Group: v1.GroupConfirm, Restart: true, Scope: ScopeNode},
+	{Name: "server_address", Where: InAddress, Kind: KindText, Pattern: hostRE, Group: v1.GroupConfirm, Scope: ScopeNode},
 	{Name: "download_ssh_host", File: "DOWNLOAD_SSH_HOST", Kind: KindText, Pattern: hostRE, Empty: true, Group: v1.GroupAtOnce, Scope: ScopeNode},
 	{Name: "download_ssh_port", File: "DOWNLOAD_SSH_PORT", Kind: KindNumber, Min: 1, Max: 65535, Default: "22", Group: v1.GroupAtOnce, Scope: ScopeNode},
 	{Name: "download_ssh_user", File: "DOWNLOAD_SSH_USER", Kind: KindText, Pattern: `^[a-z_][a-z0-9_-]{0,31}$`, Default: "root", Group: v1.GroupAtOnce, Scope: ScopeNode},
 	{Name: "client_days", File: "CLIENT_CERT_DAYS", Kind: KindNumber, Min: 1, Max: 3650, Empty: true, Group: v1.GroupAtOnce, Scope: ScopeGlobal},
 	{Name: "link_hours", File: "LINK_HOURS", Kind: KindNumber, Min: 1, Max: 72, Empty: true, Default: "24", Group: v1.GroupAtOnce, Scope: ScopeGlobal},
-	{Name: "link_port", File: "LINK_PORT", Kind: KindNumber, Min: 1, Max: 65535, Empty: true, Group: v1.GroupConfirm, Restart: true, Scope: ScopeNode},
+	{Name: "link_port", File: "LINK_PORT", Kind: KindNumber, Min: 1, Max: 65535, Empty: true, Group: v1.GroupConfirm, Scope: ScopeNode},
 	{Name: "update_check", File: "UPDATE_CHECK", Kind: KindChoice, Choices: []string{"yes", "no"}, Default: "yes", Group: v1.GroupAtOnce, Scope: ScopeNode},
 	{Name: "share_id_in_profile", File: "SHARE_ID_IN_PROFILE", Kind: KindChoice, Choices: []string{"yes", "no"}, Default: "no", Group: v1.GroupAtOnce, Scope: ScopeGlobal, Hidden: true},
 	// Advanced: server.conf and the NAT rules, through plan, apply and confirm.
 	{Name: "protocol", Where: InServer, Kind: KindChoice, Choices: []string{"udp", "tcp", "both"}, Group: v1.GroupConfirm, Restart: true, Scope: ScopeNode},
 	{Name: "udp_port", Where: InServer, Kind: KindNumber, Min: 1024, Max: 65535, Empty: true, Group: v1.GroupConfirm, Restart: true, Scope: ScopeNode},
 	{Name: "tcp_port", Where: InServer, Kind: KindNumber, Min: 443, Max: 65535, Empty: true, Group: v1.GroupConfirm, Restart: true, Scope: ScopeNode},
+	{Name: "port_share", Where: InServer, Kind: KindChoice, Choices: []string{"yes", "no"}, Default: "no", Group: v1.GroupConfirm, Restart: true, Scope: ScopeNode},
 	{Name: "routing", Where: InServer, Kind: KindChoice, Choices: []string{"full", "split"}, Group: v1.GroupConfirm, Restart: true, Scope: ScopeNode},
 	{Name: "client_dns", Where: InServer, Kind: KindList, Pattern: ipv4RE, MinItems: 1, MaxItems: 2, Empty: true, Group: v1.GroupConfirm, Restart: true, Scope: ScopeNode},
 	{Name: "vpn_network", Where: InServer, Kind: KindText, Pattern: ipv4RE, Group: v1.GroupConfirm, Restart: true, Scope: ScopeNode},
 	{Name: "data_ciphers", Where: InServer, Kind: KindText, Pattern: `^(AES-256-GCM|AES-128-GCM|CHACHA20-POLY1305)(:(AES-256-GCM|AES-128-GCM|CHACHA20-POLY1305))*$`, Empty: true, Group: v1.GroupConfirm, Restart: true, Scope: ScopeNode},
 	{Name: "keepalive", Where: InServer, Kind: KindText, Pattern: `^[ 	]*[0-9]{1,3}[ 	]+[0-9]{1,4}[ 	]*$`, Empty: true, Group: v1.GroupConfirm, Restart: true, Scope: ScopeNode},
 	{Name: "verb", Where: InServer, Kind: KindNumber, Min: 0, Max: 6, Empty: true, Group: v1.GroupConfirm, Restart: true, Scope: ScopeNode},
-	{Name: "tcp_mss", File: "TCP_MSS", Kind: KindNumber, Min: 536, Max: 1460, Empty: true, Default: "1330", Group: v1.GroupConfirm, Restart: true, Scope: ScopeNode},
+	{Name: "tcp_mss", File: "TCP_MSS", Kind: KindNumber, Min: 536, Max: 1460, Empty: true, Default: "1330", Group: v1.GroupConfirm, Scope: ScopeNode},
 	// Blocked destinations.
 	{Name: "countries", File: "BLOCK_COUNTRIES", Kind: KindList, Pattern: `^[a-z]{2}$`, MaxItems: 10, Empty: true, Group: v1.GroupAtOnce, Scope: ScopeGlobal},
 	{Name: "country_direct", File: "COUNTRY_DIRECT", Kind: KindChoice, Choices: []string{"no", "yes", "no-android"}, Default: "no", Group: v1.GroupAtOnce, Scope: ScopeGlobal},

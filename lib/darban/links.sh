@@ -192,52 +192,83 @@ link_public_port() {
     # The port in the address of a link: the OpenVPN TCP port with port-share, else the link port.
     if port_share_on; then listener_port tcp; else printf '%s\n' "$LINK_PORT"; fi
 }
-port_share_dir_ready() {
-    # The folder OpenVPN writes a file in for each connection it hands over. OpenVPN's user owns it, and the link
-    # service, root without CAP_DAC_OVERRIDE, reads it through the group: setgid gives each file the group root.
-    # tmpfiles makes it again at each boot, before OpenVPN starts.
+port_share_rule_write() {
+    # port_share_rule_write <file>: the tmpfiles rule of the folder OpenVPN writes a file in for each connection it hands
+    # over. OpenVPN's user owns it, and the link service, root without CAP_DAC_OVERRIDE, reads it through the group:
+    # setgid gives each file the group root. tmpfiles makes it again at each boot, before OpenVPN starts.
     local user
     user=$(darban_conf_single user 2>/dev/null) || user=root
     [[ $user =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || return 1
     # The folder of the links too: the link service starts at boot then, and its unit needs it.
     printf '# Darban OVPN: the files of OpenVPN port-share, for the link service.\nd %s 2750 %s root -\nd %s 0700 root root -\n' \
-        "$PORT_SHARE_DIR" "$user" "$LINK_DIR" >"$PORT_SHARE_TMPFILES" || return 1
-    chmod 644 "$PORT_SHARE_TMPFILES" || return 1
-    systemd-tmpfiles --create "$PORT_SHARE_TMPFILES" >/dev/null 2>&1 || return 1
+        "$PORT_SHARE_DIR" "$user" "$LINK_DIR" >"$1" || return 1
+    chmod 644 "$1"
+}
+port_share_dir_make() {
+    # port_share_dir_make <rule file>: the folder itself, now.
+    systemd-tmpfiles --create "$1" >/dev/null 2>&1 || return 1
     [[ -d $PORT_SHARE_DIR && ! -L $PORT_SHARE_DIR ]]
 }
-port_share_service_on() {
-    # port_share_service_on <host>: the link service listens on its local port, stays up, starts at boot, and
-    # starts again when it fails.
-    install -d -m 700 "$LINK_DIR" || return 1
+port_share_dir_ready() { port_share_rule_write "$PORT_SHARE_TMPFILES" && port_share_dir_make "$PORT_SHARE_TMPFILES"; }
+port_share_boot_on() {
+    # What the next boot reads while the port is shared: the rule of the folder, and the link service enabled and started
+    # again when it fails. It starts nothing now.
+    port_share_rule_write "$PORT_SHARE_TMPFILES" || return 1
     install -d -m 755 "${LINK_UNIT_DROPIN%/*}" || return 1
     printf '# Darban OVPN: while port-share is on, the link page stays up.\n[Service]\nRestart=on-failure\nRestartSec=2\n' >"$LINK_UNIT_DROPIN" || return 1
     chmod 644 "$LINK_UNIT_DROPIN" || return 1
     systemctl daemon-reload || return 1
-    systemctl enable darban-links.service >/dev/null 2>&1 || return 1
-    start_link_service "$1"
+    systemctl enable darban-links.service >/dev/null 2>&1
 }
-port_share_service_off() {
-    # Back to the service of a link: only while a link is open, on the link port, ending by itself. Under the lock.
-    local meta open=0
+port_share_boot_off() {
+    # The same taken away: the link service starts only for a link again. It stops nothing now.
     rm -f -- "$LINK_UNIT_DROPIN" "$PORT_SHARE_TMPFILES"
     rmdir -- "${LINK_UNIT_DROPIN%/*}" 2>/dev/null || true
     systemctl disable darban-links.service >/dev/null 2>&1 || true
     systemctl daemon-reload || true
-    for meta in "$LINK_DIR"/*.meta; do if [[ -e $meta ]]; then open=1; break; fi; done
-    if (( open )) && choose_link_port && start_link_service "$(domain)"; then
-        info "Open links work on TCP $LINK_PORT again, the port of their own; addresses given before named the OpenVPN port, so share those again."
-    else
+}
+port_share_service_now() {
+    # port_share_service_now <host>: the link service runs now, on its local port.
+    install -d -m 700 "$LINK_DIR" && start_link_service "$1"
+}
+port_share_service_on() {
+    # port_share_service_on <host>: the link service listens on its local port, stays up, starts at boot, and
+    # starts again when it fails.
+    port_share_boot_on && port_share_service_now "$1"
+}
+links_open_count() {
+    # How many links are there now.
+    local meta n=0
+    for meta in "$LINK_DIR"/*.meta; do if [[ -e $meta ]]; then n=$((n + 1)); fi; done
+    printf '%s\n' "$n"
+}
+link_service_own_port() {
+    # The link service as it is without port-share: on the link port while a link is open, else stopped. 1: a link is
+    # open, and the service did not start, so it is stopped.
+    if (( $(links_open_count) > 0 )); then
+        if choose_link_port && start_link_service "$(domain)"; then return 0; fi
         systemctl stop darban-links.service >/dev/null 2>&1 || true
-        if (( open )); then warn "The link service could not start on the link port, so open links do not open. Share them again (menu 5)."; fi
+        return 1
+    fi
+    systemctl stop darban-links.service >/dev/null 2>&1 || true
+}
+port_share_service_off() {
+    # Back to the service of a link: only while a link is open, on the link port, ending by itself. Under the lock.
+    port_share_boot_off
+    if ! link_service_own_port; then
+        warn "The link service could not start on the link port, so open links do not open. Share them again (menu 5)."
+    elif (( $(links_open_count) > 0 )); then
+        info "Open links work on TCP $LINK_PORT again, the port of their own; addresses given before named the OpenVPN port, so share those again."
     fi
     rm -rf -- "$PORT_SHARE_DIR"
 }
 port_share_leftovers() {
     # What turning port-share on set up is still there, while server.conf shares no port: after a restore, which does
     # not bring the line back, or after the line was removed by hand. The link service would otherwise start at boot
-    # on a local port nothing reaches any more, and stay there. A line someone else wrote counts as a line.
+    # on a local port nothing reaches any more, and stay there. A line someone else wrote counts as a line. While a change
+    # of port-share waits for its confirmation, what the next boot reads is the old state on purpose (change.sh).
     local rc=0
+    if [[ -d $CHANGE_DIR/pending/services ]]; then return 1; fi
     conf_port_share >/dev/null 2>&1 || rc=$?
     (( rc == 1 )) || return 1
     [[ -e $LINK_UNIT_DROPIN || -e $PORT_SHARE_TMPFILES ]]

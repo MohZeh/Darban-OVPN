@@ -110,7 +110,7 @@ func TestSettingsPlanIsDarbansPlan(t *testing.T) {
 	}
 	id := "b7d9f1a3c5e24b6d8f0a2c4e6b8d0f13"
 	srv.answer = `{"version":1,"kind":"result","command":"settings plan","status":"ok","exit":0,"reason":null,"records":[` +
-		`{"kind":"plan","fields":{"id":"` + id + `","expires":"1796083800","sessions_cut":null,"resend_profiles":"true"}},` +
+		`{"kind":"plan","fields":{"id":"` + id + `","expires":"1796083800","sessions_cut":null,"resend_profiles":"true","links_open":"2","links_move":"false"}},` +
 		`{"kind":"change","fields":{"where":"server.conf","field":"udp_port","old":"1543","new":"1544"}},` +
 		`{"kind":"change","fields":{"where":"openvpn","field":"restart","old":"no","new":"yes"}}]}`
 	var plan v1.SettingsPlan
@@ -122,6 +122,31 @@ func TestSettingsPlanIsDarbansPlan(t *testing.T) {
 	if plan.Plan != id || plan.Expires != 1796083800 || plan.SessionsCut != nil || !plan.ResendProfiles || len(plan.Changes) != 2 ||
 		plan.Changes[0] != (v1.SettingsChange{Where: "server.conf", Field: "udp_port", Old: "1543", New: "1544"}) {
 		t.Errorf("the plan: %+v", plan)
+	}
+	if plan.LinksOpen == nil || *plan.LinksOpen != 2 || plan.LinksMove {
+		t.Errorf("the links of the plan: %+v", plan)
+	}
+	// Sharing the TCP port moves the links, and the change that waits says so too.
+	srv.answer = `{"version":1,"kind":"result","command":"settings plan","status":"ok","exit":0,"reason":null,"records":[` +
+		`{"kind":"plan","fields":{"id":"` + id + `","expires":"1796083800","sessions_cut":"3","resend_profiles":"false","links_open":"1","links_move":"true"}},` +
+		`{"kind":"change","fields":{"where":"server.conf","field":"port_share","old":"yes","new":"no"}}]}`
+	plan = v1.SettingsPlan{}
+	result(t, srv.panel(srv.owner, "settings.plan", `{"changes":[{"key":"port_share","value":"no"}]}`), &plan)
+	if want := []string{"settings", "plan", "--json", "--", "port_share=no"}; !slices.Equal(srv.asked[len(srv.asked)-1], want) {
+		t.Errorf("darban was asked %v, want %v", srv.asked[len(srv.asked)-1], want)
+	}
+	if !plan.LinksMove || plan.ResendProfiles || plan.SessionsCut == nil || *plan.SessionsCut != 3 {
+		t.Errorf("the plan of port_share: %+v", plan)
+	}
+	if resp := srv.panel(srv.owner, "settings.plan", `{"changes":[{"key":"port_share","value":"maybe"}]}`); resp.Error != "invalid" {
+		t.Errorf("port_share=maybe: %+v", resp)
+	}
+	srv.answer = `{"version":1,"kind":"result","command":"settings pending","status":"ok","exit":0,"reason":null,"records":[` +
+		`{"kind":"waiting","fields":{"plan":"` + id + `","deadline":"1796083320","left":"87","links_move":"true"}}]}`
+	var pending v1.SettingsPending
+	result(t, srv.panel(srv.owner, "settings.pending", `{}`), &pending)
+	if pending.Pending == nil || !pending.Pending.LinksMove || pending.Pending.Left != 87 {
+		t.Errorf("the change that waits: %+v", pending.Pending)
 	}
 	// A file the plan read has changed: plan_stale, as darban says it.
 	srv.answer = `{"version":1,"kind":"result","command":"settings apply","status":"failed","exit":1,"reason":"plan_stale","records":[]}`

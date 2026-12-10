@@ -10483,6 +10483,398 @@ test_g16_a_change_that_begins_to_wait_while_a_writer_waits_for_the_lock() {
     lacks 'and loads no rule' 'nft ' "$(cat "$STUB_LOG")"
 }
 
+# ---------- a change of port-share: the link service goes with server.conf, and comes back with it ----------
+share_server() {
+    # share_server: OpenVPN on TCP 4443, an open link on a port of its own, whose address is in SHARE_URL, and a systemctl
+    # that really runs the link program and remembers whether its unit is enabled. FAIL_LINKS: it never starts. The file
+    # openvpn-fails-once: the next restart of OpenVPN fails, and only that one.
+    template_server
+    with_listeners 'port 4443' 'proto tcp4-server'
+    start_links_stub
+    cat > "$E/bin/systemctl" <<STUB
+#!/usr/bin/env bash
+E=$E pidfile=$LINKS_PIDFILE conf=$SERVER_CONF
+STUB
+    cat >> "$E/bin/systemctl" <<'STUB'
+# systemd gives a service no file of the one who starts it: a link program that kept the pipe of --json (5) or of the
+# records (3) would hold whoever reads that pipe to its end.
+exec 3>&- 5>&- 9>&-
+if [[ " $* " == *" restart openvpn-server@"* && -e $E/openvpn-fails-once ]]; then echo "systemctl $*" >> "$STUB_LOG"; rm -f "$E/openvpn-fails-once"; exit 1; fi
+if [[ ${*: -1} != darban-links.service ]]; then exec bash "$E/bin/systemctl.real" "$@"; fi
+up() { [[ -s $pidfile ]] && kill -0 "$(cat "$pidfile")" 2>/dev/null; }
+down() {
+    local old try
+    up || return 0
+    old=$(cat "$pidfile")
+    kill "$old" 2>/dev/null
+    for (( try = 0; try < 50; try++ )); do kill -0 "$old" 2>/dev/null || return 0; sleep 0.1; done
+}
+case " $* " in
+    *" is-active "*) up; exit ;;
+    *" is-enabled "*) [[ -e $E/links-enabled ]]; exit ;;
+    *" show "*) cat "$pidfile" 2>/dev/null; exit 0 ;;
+esac
+echo "systemctl $*" >> "$STUB_LOG"
+case " $* " in
+    *" --no-block "*) ;;
+    *" enable "*) : > "$E/links-enabled" ;;
+    *" disable "*) rm -f "$E/links-enabled" ;;
+    *" stop "*) down ;;
+    *" reload "*) kill -HUP "$(cat "$pidfile")" ;;
+    *" restart "*)
+        down
+        if [[ -n ${FAIL_LINKS:-} ]]; then exit 1; fi
+        host=$(sed -n 's/^LINK_HOST=//p' "$E/cfg/links.env") port=$(sed -n 's/^LINK_PORT=//p' "$E/cfg/links.env")
+        read -r -a extra < <(sed -n 's/^LINK_EXTRA=//p' "$E/cfg/links.env")
+        "$E/lib/darban-core" linkd --dir "$E/links" --cert "$E/cfg/link-cert.pem" --key "$E/cfg/link-key.pem" --host "$host" --port "$port" --server-conf "$conf" --event-script "$E/libexec/darban-ovpn-event" --interval 0.2 --idle-exit 1 "${extra[@]}" >>"$E/links.log" 2>&1 </dev/null &
+        echo $! > "$pidfile" ;;
+esac
+exit 0
+STUB
+    chmod +x "$E/bin/systemctl"
+    SHARE_URL=$(new_link)
+}
+share_boot() {
+    # What the next boot reads: the unit enabled or not, its drop-in, and the tmpfiles rule.
+    local file
+    if [[ -e $E/links-enabled ]]; then echo enabled; else echo disabled; fi
+    for file in "$E/units/darban-links.service.d/darban-port-share.conf" "$E/tmpfiles/darban-port-share.conf"; do
+        if [[ -e $file ]]; then sha256sum <"$file"; else echo none; fi
+    done
+}
+share_state() {
+    # All a change of port-share touches: the files, what the next boot reads, links.env, the folder, and whether the link
+    # service answers on the port links.env names.
+    local port
+    g16_files
+    share_boot
+    sha256sum <"$E/cfg/links.env"
+    if [[ -d $E/run/darban-port-share ]]; then echo folder; else echo 'no folder'; fi
+    port=$(sed -n 's/^LINK_PORT=//p' "$E/cfg/links.env")
+    if systemctl is-active darban-links.service && in_manager tcp_port_open "$port"; then echo answers; else echo silent; fi
+}
+share_now() {
+    # share_now <yes|no>: port_share that way, confirmed.
+    local id
+    id=$(g16_plan "port_share=$1")
+    mgr settings apply "$id" >/dev/null && mgr settings confirm "$id" >/dev/null
+}
+flat() { tr -d ' \n'; }
+conf_shares() { grep -Eq "^port-share 127\.0\.0\.1 [0-9]+ $E/run/darban-port-share$" "$SERVER_CONF"; }
+
+test_g16_port_share_is_applied_confirmed_and_rolled_back() {
+    local out rc id before boot
+    share_server
+    has 'a link is open, on a port of its own' ":$LINK_TEST_PORT/l/" "$SHARE_URL"
+    before=$(share_state) boot=$(share_boot)
+    # On. The plan says what it does to clients and to links.
+    out=$(mgr settings plan port_share=yes)
+    has 'the plan has its line' 'server.conf: port_share, no to yes' "$out"
+    has 'it says the links move' 'the address of links changes: the links open now (1)' "$out"
+    has 'and that OpenVPN restarts' 'OpenVPN restarts:' "$out"
+    lacks 'profiles are not sent again' 'profiles must be shared again' "$out"
+    out=$(mgr settings plan port_share=yes --json | flat)
+    has 'the JSON has the field' '"field":"port_share","new":"yes","old":"no","where":"server.conf"' "$out"
+    has 'the links open now' '"links_open":"1"' "$out"
+    has 'and that they move' '"links_move":"true"' "$out"
+    [[ $before == "$(share_state)" ]]; rc_is 'a plan changes nothing' 0 "$?"
+    id=$(g16_plan port_share=yes)
+    out=$(mgr settings apply "$id"); rc=$?
+    rc_is 'it is applied' 0 "$rc"
+    conf_shares; rc_is 'server.conf shares the port' 0 "$?"
+    in_manager tcp_port_open "$(in_manager conf_port_share)"; rc_is 'the link page answers on its local port' 0 "$?"
+    ok_if 'the folder OpenVPN writes in is there' test -d "$E/run/darban-port-share"
+    [[ $boot == "$(share_boot)" ]]; rc_is 'what the next boot reads is still the old state' 0 "$?"
+    has 'pending says the links move' '"links_move":"true"' "$(mgr settings pending --json | flat)"
+    out=$(mgr settings rollback "$id"); rc=$?
+    rc_is 'not confirmed, it is rolled back' 0 "$rc"
+    [[ $before == "$(share_state)" ]]; rc_is 'server.conf and the link service are as before' 0 "$?"
+    has 'and the link made before opens again' 'Download profile' "$(web "$SHARE_URL")"
+    # Confirmed.
+    id=$(g16_plan port_share=yes)
+    mgr settings apply "$id" >/dev/null
+    mgr settings confirm "$id" >/dev/null; rc_is 'it is confirmed' 0 "$?"
+    has 'the link service starts at boot now' enabled "$(share_boot)"
+    lacks 'with its drop-in and its rule' none "$(share_boot)"
+    conf_shares; rc_is 'and the port stays shared' 0 "$?"
+    # Off, not confirmed: the port serves both again.
+    before=$(share_state) boot=$(share_boot)
+    id=$(g16_plan port_share=no)
+    mgr settings apply "$id" >/dev/null; rc_is 'turning it off is applied' 0 "$?"
+    conf_shares; rc_is 'server.conf shares no port' 1 "$?"
+    has 'the link opens on a port of its own' 'Download profile' "$(web "$SHARE_URL")"
+    [[ $boot == "$(share_boot)" ]]; rc_is 'the next boot still reads the old state' 0 "$?"
+    ok_if 'and the folder stays until it is confirmed' test -d "$E/run/darban-port-share"
+    has 'nothing counts as left over while it waits' 'rc=1' "$(in_manager eval 'port_share_leftovers; echo "rc=$?"')"
+    mgr settings rollback "$id" >/dev/null; rc_is 'it is rolled back' 0 "$?"
+    [[ $before == "$(share_state)" ]]; rc_is 'the port is shared and the link page is behind it, as before' 0 "$?"
+    # Off, confirmed.
+    share_now no; rc_is 'turning it off is confirmed' 0 "$?"
+    port_share_leftovers_gone; rc_is 'the drop-in, the rule and the folder are gone' 0 "$?"
+    has 'and the link service does not start at boot' disabled "$(share_boot)"
+    has 'the link still opens' 'Download profile' "$(web "$SHARE_URL")"
+    stop_links_stub
+}
+test_g16_an_apply_of_port_share_killed_anywhere_is_rolled_back_whole() {
+    local out rc id before want where
+    share_server
+    for want in yes no; do
+        before=$(share_state)
+        for where in pending after_server.conf before_openvpn after_openvpn after_links; do
+            id=$(g16_plan "port_share=$want")
+            DARBAN_TEST_FAIL=change_die_$where mgr settings apply "$id" >/dev/null; rc_not0 "$want, $where: the apply dies" "$?"
+            ok_if "$want, $where: the change waits" test -s "$E/varlib/settings/pending/services/state"
+            out=$(mgr settings confirm "$id" --json | flat)
+            has "$want, $where: a confirm is refused" '"reason":"conflict"' "$out"
+            [[ $(g16_outcomes_of "$id") == rolled_back ]]; rc_is "$want, $where: it is rolled back" 0 "$?"
+            [[ $before == "$(share_state)" ]]; rc_is "$want, $where: all is as before" 0 "$?"
+        done
+        # A rollback that dies too is run again by the timer, from its first step.
+        for where in after_server.conf before_openvpn after_openvpn after_links; do
+            id=$(g16_plan "port_share=$want")
+            mgr settings apply "$id" >/dev/null
+            DARBAN_TEST_FAIL=change_die_$where mgr settings rollback "$id" >/dev/null; rc_not0 "$want, $where: the rollback dies" "$?"
+            [[ -z $(g16_outcomes_of "$id") ]]; rc_is "$want, $where: with no outcome" 0 "$?"
+            mgr settings rollback "$id" >/dev/null; rc_is "$want, $where: the next one finishes" 0 "$?"
+            [[ $before == "$(share_state)" ]]; rc_is "$want, $where: and all is as before" 0 "$?"
+        done
+        share_now "$want"; rc_is "port_share=$want is confirmed" 0 "$?"
+    done
+    stop_links_stub
+}
+test_g16_port_share_that_does_not_work_is_rolled_back_whole() {
+    local out rc id before want
+    share_server
+    for want in yes no; do
+        before=$(share_state)
+        id=$(g16_plan "port_share=$want")
+        out=$(DARBAN_TEST_FAIL=change_links_new mgr settings apply "$id"); rc=$?
+        rc_is "$want: a link page that does not answer fails the apply" 1 "$rc"
+        has "$want: it names the step" 'The change did not work: the link page answering on' "$out"
+        has "$want: and nothing was changed" 'Nothing was changed: the previous settings are back' "$out"
+        [[ $before == "$(share_state)" ]]; rc_is "$want: OpenVPN and the link page are as before" 0 "$?"
+        : > "$E/openvpn-fails-once"
+        id=$(g16_plan "port_share=$want")
+        out=$(mgr settings apply "$id"); rc=$?
+        rc_is "$want: OpenVPN that does not come back fails the apply" 1 "$rc"
+        [[ $before == "$(share_state)" ]]; rc_is "$want: and all is as before" 0 "$?"
+        # A link page that does not come back holds the rollback up: nothing says the settings are back.
+        id=$(g16_plan "port_share=$want")
+        mgr settings apply "$id" >/dev/null
+        out=$(FAIL_LINKS=1 mgr settings rollback "$id" --json | flat)
+        has "$want: a rollback without the link page is partial" '"status":"partial"' "$out"
+        ok_if "$want: the change still waits" test -d "$E/varlib/settings/pending"
+        mgr settings rollback "$id" >/dev/null; rc_is "$want: the next one finishes" 0 "$?"
+        [[ $before == "$(share_state)" ]]; rc_is "$want: with all as before" 0 "$?"
+        share_now "$want"; rc_is "port_share=$want is confirmed" 0 "$?"
+    done
+    stop_links_stub
+}
+test_g16_a_boot_with_a_waiting_port_share_starts_the_old_state() {
+    # A boot chooses what it starts before the unit that rolls back runs: what it reads is the old state, so the link
+    # service starts, or does not, as before the change.
+    local out id want before boot env
+    share_server
+    for want in yes no; do
+        before=$(g16_files) boot=$(share_boot) env=$(sha256sum <"$E/cfg/links.env")
+        id=$(g16_plan "port_share=$want")
+        mgr settings apply "$id" >/dev/null
+        # The reboot: nothing runs, and tmpfiles has made the folder of the rule that is there.
+        systemctl stop darban-links.service; systemctl stop openvpn-server@server.service
+        rm -rf "$E/run/darban-port-share"
+        [[ ! -e $E/tmpfiles/darban-port-share.conf ]] || mkdir -p "$E/run/darban-port-share"
+        : > "$STUB_LOG"
+        out=$(mgr settings rollback --boot); rc_is "$want: the boot unit rolls it back" 0 "$?"
+        [[ $before == "$(g16_files)" && $env == "$(sha256sum <"$E/cfg/links.env")" ]]; rc_is "$want: the files are the old ones, links.env too" 0 "$?"
+        [[ $boot == "$(share_boot)" ]]; rc_is "$want: and so is what a boot reads" 0 "$?"
+        if [[ $want == no ]]; then ok_if "$want: with the folder OpenVPN needs" test -d "$E/run/darban-port-share"
+        else ok_if "$want: without the folder" test ! -e "$E/run/darban-port-share"; fi
+        ! grep -Eq '^systemctl (--no-block )?(start|restart|enable|disable|reload) ' "$STUB_LOG"; rc_is "$want: the unit starts and enables nothing" 0 "$?"
+        systemctl start openvpn-server@server.service
+        systemctl restart darban-links.service
+        share_now "$want"; rc_is "port_share=$want is confirmed" 0 "$?"
+    done
+    grep -q '^Before=darban-links.service$' "$REPO/systemd/darban-settings-boot.service"; rc_is 'the unit is ordered before the link service' 0 "$?"
+    stop_links_stub
+}
+test_g16_a_confirm_of_port_share_that_dies_is_rolled_back_whole() {
+    # Between what the next boot reads and the outcome: the change is not confirmed, so all of it goes back.
+    local out rc id want before boot how
+    share_server
+    for want in yes no; do
+        before=$(share_state) boot=$(share_boot)
+        id=$(g16_plan "port_share=$want")
+        mgr settings apply "$id" >/dev/null
+        DARBAN_TEST_FAIL=change_die_kept mgr settings confirm "$id" >/dev/null; rc_not0 "$want: the confirm dies" "$?"
+        [[ $boot != "$(share_boot)" ]]; rc_is "$want: after it changed what a boot reads" 0 "$?"
+        [[ -z $(g16_outcomes_of "$id") ]]; rc_is "$want: and before the outcome" 0 "$?"
+        mgr settings rollback "$id" >/dev/null; rc_is "$want: the timer rolls it back" 0 "$?"
+        [[ $(g16_outcomes_of "$id") == rolled_back ]]; rc_is "$want: as its outcome says" 0 "$?"
+        [[ $before == "$(share_state)" ]]; rc_is "$want: all is as before, the boot state too" 0 "$?"
+        # The same, and then a reboot: this boot read the new state, so the service is queued to be as it was.
+        id=$(g16_plan "port_share=$want")
+        mgr settings apply "$id" >/dev/null
+        DARBAN_TEST_FAIL=change_die_kept mgr settings confirm "$id" >/dev/null
+        systemctl stop darban-links.service; systemctl stop openvpn-server@server.service
+        rm -rf "$E/run/darban-port-share"
+        : > "$STUB_LOG"
+        mgr settings rollback --boot >/dev/null; rc_is "$want: the boot unit rolls it back" 0 "$?"
+        [[ $(g16_outcomes_of "$id") == rolled_back && $boot == "$(share_boot)" ]]; rc_is "$want: and what a boot reads" 0 "$?"
+        if [[ $want == yes ]]; then how=stop; else how=start; ok_if "$want: the folder is made for OpenVPN" test -d "$E/run/darban-port-share"; fi
+        grep -q "^systemctl --no-block $how darban-links.service" "$STUB_LOG"; rc_is "$want: the link service is queued to $how" 0 "$?"
+        ! grep -Eq '^systemctl (start|restart|stop) ' "$STUB_LOG"; rc_is "$want: and never waited for" 0 "$?"
+        systemctl start openvpn-server@server.service
+        systemctl restart darban-links.service
+        # What starts it at boot cannot be changed: not confirmed, and it still waits.
+        id=$(g16_plan "port_share=$want")
+        mgr settings apply "$id" >/dev/null
+        out=$(DARBAN_TEST_FAIL=change_keep mgr settings confirm "$id"); rc=$?
+        rc_is "$want: a confirm that cannot keep it fails" 1 "$rc"
+        has "$want: and says it still waits" 'so the change is not confirmed: it still waits' "$out"
+        [[ -z $(g16_outcomes_of "$id") && $boot == "$(share_boot)" ]]; rc_is "$want: nothing is confirmed, and a boot reads the old state" 0 "$?"
+        mgr settings confirm "$id" >/dev/null; rc_is "$want: the next confirm keeps it" 0 "$?"
+    done
+    # A change that moves no service keeps its confirm as it was.
+    id=$(g16_plan verb=4)
+    mgr settings apply "$id" >/dev/null
+    ok_if 'verb: no service is in the record' test ! -e "$E/varlib/settings/pending/services"
+    : > "$STUB_LOG"
+    mgr settings confirm "$id" >/dev/null; rc_is 'verb: it is confirmed' 0 "$?"
+    lacks 'verb: with no step for a service' 'darban-links.service' "$(cat "$STUB_LOG")"
+    lacks 'verb: and no reload of systemd' 'daemon-reload' "$(cat "$STUB_LOG")"
+    stop_links_stub
+}
+test_g16_what_a_plan_with_port_share_takes_and_refuses() {
+    local out rc id before port
+    share_server
+    openvpn_says 2.7.9
+    out=$(mgr settings plan port_share=maybe --json | flat); has 'port_share is yes or no' '"reason":"invalid"' "$out"
+    out=$(mgr settings plan port_share=no); has 'off when it is off changes nothing' 'there is nothing to change' "$out"
+    # Its order in the request does not matter: off comes first, on comes last.
+    with_listeners 'port 1194' 'proto udp4'
+    out=$(mgr settings plan port_share=yes --json | flat); has 'without TCP there is no port to share' '"reason":"invalid"' "$out"
+    out=$(mgr settings plan port_share=yes protocol=both)
+    has 'with TCP in the same plan there is' 'server.conf: port_share, no to yes' "$out"
+    with_listeners 'port 4443' 'proto tcp4-server'
+    mv "$E/cfg/link-cert.pem" "$E/cert.kept"
+    out=$(mgr settings plan port_share=yes --json | flat); has 'without a certificate it is unavailable' '"reason":"unavailable"' "$out"
+    mv "$E/cert.kept" "$E/cfg/link-cert.pem"
+    printf 'port-share 127.0.0.1 8443\n' >>"$SERVER_CONF"
+    out=$(mgr settings plan port_share=yes --json | flat); has 'a line of someone else is left alone' '"reason":"unavailable"' "$out"
+    sed -i '/^port-share /d' "$SERVER_CONF"
+    # A change of one of these alone: its effects, and no restart for what server.conf does not hold.
+    out=$(mgr settings plan link_port=8444 --json | flat)
+    has 'link_port: nobody is disconnected' '"sessions_cut":"0"' "$out"; has 'link_port: the links move' '"links_move":"true"' "$out"
+    out=$(mgr settings plan server_address=127.0.0.2 --json | flat)
+    has 'server_address: nobody is disconnected' '"sessions_cut":"0"' "$out"; has 'server_address: the links move' '"links_move":"true"' "$out"
+    has 'server_address: profiles are sent again' '"resend_profiles":"true"' "$out"
+    out=$(mgr settings plan verb=4 --json | flat); has 'verb: the links stay' '"links_move":"false"' "$out"
+    out=$(mgr settings plan tcp_port=4444 --json | flat); has 'tcp_port, not shared: the links stay' '"links_move":"false"' "$out"
+    has 'link_port says nobody is disconnected' 'OpenVPN does not restart, so nobody is disconnected' "$(mgr settings plan link_port=8444)"
+    id=$(g16_plan link_port=8444)
+    : > "$STUB_LOG"
+    mgr settings apply "$id" >/dev/null; rc_is 'link_port is applied' 0 "$?"
+    mgr settings rollback "$id" >/dev/null; rc_is 'and rolled back' 0 "$?"
+    lacks 'with no restart of OpenVPN' 'restart openvpn-server@' "$(cat "$STUB_LOG")"
+    # While it is shared.
+    share_now yes; rc_is 'the port is shared' 0 "$?"
+    out=$(mgr settings plan tcp_port=4444 --json | flat); has 'tcp_port, shared: the links move' '"links_move":"true"' "$out"
+    out=$(mgr settings plan protocol=udp); has 'protocol says what to add' 'with port_share=no in the same plan' "$out"
+    out=$(mgr settings plan link_port=8444); has 'link_port says it too' 'with port_share=no in the same plan' "$out"
+    out=$(mgr settings plan protocol=udp port_share=no); rc=$?
+    rc_is 'both together are a plan, in any order' 0 "$rc"
+    has 'with the protocol' 'server.conf: protocol, tcp to udp' "$out"
+    before=$(share_state)
+    id=$(g16_plan link_port=8444 port_share=no tcp_port=4444)
+    mgr settings apply "$id" >/dev/null; rc_is 'three keys are one change' 0 "$?"
+    in_manager tcp_port_open 8444; rc_is 'the links are on the new port' 0 "$?"
+    mgr settings rollback "$id" >/dev/null
+    [[ $before == "$(share_state)" ]]; rc_is 'and go back as one' 0 "$?"
+    # The port the links would go to is taken: before the plan, or between the plan and the apply.
+    out=$(FAKE_BUSY_TCP=$LINK_TEST_PORT mgr settings plan port_share=no --json | flat); has 'a link port in use is port_in_use' '"reason":"port_in_use"' "$out"
+    out=$(mgr settings plan port_share=no "tcp_port=$LINK_TEST_PORT" --json); rc=$?
+    rc_not0 'the OpenVPN port cannot be the link port' "$rc"
+    id=$(g16_plan port_share=no)
+    : > "$STUB_LOG"
+    out=$(FAKE_BUSY_TCP=$LINK_TEST_PORT mgr settings apply "$id" --json | flat)
+    has 'one taken since the plan too' '"reason":"port_in_use"' "$out"
+    lacks 'and nothing is done' 'systemd-run' "$(cat "$STUB_LOG")"
+    [[ $before == "$(share_state)" ]]; rc_is 'nor changed' 0 "$?"
+    # Links that never had a port of their own get one in the plan, which shows it.
+    sed -i '/^LINK_PORT=/d' "$E/cfg/config"
+    before=$(share_state)
+    out=$(mgr settings plan port_share=no); has 'the plan picks a link port' 'settings: LINK_PORT, none to ' "$out"
+    id=$(g16_plan port_share=no)
+    mgr settings apply "$id" >/dev/null; rc_is 'it is applied' 0 "$?"
+    port=$(sed -n 's/^LINK_PORT=//p' "$E/cfg/config")
+    in_manager tcp_port_open "$port"; rc_is 'the links are there' 0 "$?"
+    mgr settings rollback "$id" >/dev/null; rc_is 'it is rolled back' 0 "$?"
+    [[ $before == "$(share_state)" ]]; rc_is 'and the link port is none again' 0 "$?"
+    stop_links_stub
+}
+test_g16_a_link_made_while_the_links_move_says_so() {
+    local out id
+    share_server
+    id=$(g16_plan verb=4)
+    mgr settings apply "$id" >/dev/null
+    out=$(menu '5\nalice\n1\n1\n0\n')
+    has 'verb waits: a link is made' '/l/' "$out"
+    lacks 'and nothing is said of the change' 'moves the address of links' "$out"
+    mgr settings rollback "$id" >/dev/null
+    id=$(g16_plan port_share=yes)
+    mgr settings apply "$id" >/dev/null
+    out=$(menu '5\nalice\n1\n1\n0\n')
+    has 'port_share waits: a link is made, on the shared port' 'https://127.0.0.1:4443/l/' "$out"
+    has 'and it says what a rollback does to it' 'If it is rolled back, this link stops opening' "$out"
+    mgr settings confirm "$id" >/dev/null; rc_is 'the change is confirmed' 0 "$?"
+    out=$(menu '5\nalice\n1\n1\n0\n')
+    lacks 'then a link has nothing to warn of' 'moves the address of links' "$out"
+    stop_links_stub
+}
+test_g16_a_record_of_the_version_before_is_rolled_back() {
+    # A change applied by the version before this one has no services and no links_move in its record.
+    local id before
+    share_server
+    before=$(share_state)
+    id=$(g16_plan verb=4 link_port=8444)
+    mgr settings apply "$id" >/dev/null
+    sed -i '/^links_move/d' "$E/varlib/settings/pending/record"
+    ok_if 'the record has no services' test ! -e "$E/varlib/settings/pending/services"
+    has 'pending reads it' '"links_move":"false"' "$(mgr settings pending --json | flat)"
+    mgr settings rollback "$id" >/dev/null; rc_is 'it is rolled back' 0 "$?"
+    [[ $before == "$(share_state)" ]]; rc_is 'and all is as before' 0 "$?"
+    stop_links_stub
+}
+test_g16_the_tool_is_not_uninstalled_while_a_change_waits() {
+    # Its timer and its boot unit run the tool: without it, the change would stay for good, unconfirmed.
+    local out rc id
+    mkdir -p "$E/fake-lib" "$E/fake-sbin" "$E/fake-units"
+    : > "$E/fake-sbin/darban"
+    sed -e "s#^LIB=.*#LIB=$E/fake-lib#" -e "s#^SBIN=.*#SBIN=$E/fake-sbin#" -e "s#^UNITS=.*#UNITS=$E/fake-units#" \
+        -e "s#^PENDING_CHANGE=.*#PENDING_CHANGE=$E/varlib/settings/pending#" \
+        -e 's/^\[\[ \$EUID == 0 \]\] .*/:/' "$REPO/setup/uninstall.sh" > "$E/lib/uninstall.sh"
+    id=$(g16_plan verb=4)
+    mgr settings apply "$id" >/dev/null
+    out=$(bash "$E/manager.sh" uninstall 2>&1 <<<'uninstall')
+    has 'the tool refuses' 'before uninstalling the tool' "$out"
+    lacks 'before it asks' 'Uninstall Darban OVPN?' "$out"
+    ok_if 'and stays' test -e "$E/fake-sbin/darban"
+    out=$(bash "$E/lib/uninstall.sh" --yes 2>&1 </dev/null); rc=$?
+    rc_is 'the script alone refuses too' 1 "$rc"
+    has 'it says why' 'A change of settings waits for its confirmation' "$out"
+    ok_if 'and removes nothing' test -e "$E/fake-sbin/darban"
+    # One that begins to wait while the screen asks: the action looks again under the lock.
+    mgr settings rollback "$id" >/dev/null
+    id=$(g16_plan verb=4)
+    out=$(FLOCK_HOOK="FLOCK_HOOK= bash $E/manager.sh settings apply $id" bash "$E/manager.sh" uninstall 2>&1 <<<'uninstall')
+    has 'a change applied while it asked is seen' 'before uninstalling the tool' "$out"
+    ok_if 'and the tool stays' test -e "$E/fake-sbin/darban"
+    mgr settings confirm "$id" >/dev/null
+    out=$(bash "$E/manager.sh" uninstall 2>&1 <<<'uninstall')
+    has 'once nothing waits it is removed' 'was removed' "$out"
+    grep -q 'uninstall.sh" --yes --everything' "$REPO/setup/remove-server.sh"; rc_is 'removing everything does not wait' 0 "$?"
+}
+
 # ---------- G17: every setting through the machine interface ----------
 test_g17_group_two_through_the_interface_gives_the_menus_file() {
     # A setting of group 2 changed by darban settings set, as settings.set runs it, gives the file the same change in

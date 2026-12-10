@@ -64,3 +64,12 @@ why, and that the panel agreed. Additions are written here too. After `v1.1.0` t
   also covers a request whose response is not kept any more, and `unavailable` a server with too many requests whose end
   is not known. No code, name or type changed, and no status is added. The panel's agreement is asked in the pull
   request.
+- `port_share` (follow-up to #123 and #124) is a setting: `settings.get` shows it, `yes` or `no`, and `settings.plan`
+  takes it, in group 3. `SettingsPlan` gains two optional fields, `links_open`, the links open now, and `links_move`, true
+  when the change gives links another address, so that those open now may stop opening. `Pending` gains `links_move`: a
+  link made while that change waits may stop opening if it is rolled back. A field that is absent is not known, or false.
+- `Setting`'s `restart` is now false for `link_port`, `server_address` and `tcp_mss`, and the `sessions_cut` of a plan of
+  these alone is 0: OpenVPN does not restart for them any more. `port_in_use` and `unavailable` can now also answer
+  `settings.apply`, when a port was taken or the certificate ended after the plan was made, and `settings.confirm` is
+  `partial` when what starts the link page at boot is left in neither state. No code, name or type changed. The panel's
+  agreement is asked in the pull request.

@@ -150,6 +150,8 @@ mapfile -t client_names < <(awk -F '\t' 'NF>=6 && $6 ~ /\/CN=/ {cn=$6; sub(/^.*\
 echo 'Stopping OpenVPN and NAT...'
 # The timer for the next kept file first: it would start a check of files that are about to go.
 systemctl stop darban-expire.timer >/dev/null 2>&1 || true
+# And the timer of a change of settings that waits: it would put files back into what is being removed.
+systemctl stop 'darban-settings-rollback-*.timer' >/dev/null 2>&1 || true
 systemctl disable --now "$UNIT" >/dev/null 2>&1 || true
 systemctl disable --now darban-nat.service >/dev/null 2>&1 || true
 modprobe -r ovpn >/dev/null 2>&1 || true
@@ -287,7 +289,7 @@ if (( ${#FAILED[@]} > 0 )); then
 fi
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-bash "$here/uninstall.sh" --yes >/dev/null || { echo 'Could not remove the tool itself; run uninstall.sh --yes.' >&2; exit 1; }
+bash "$here/uninstall.sh" --yes --everything >/dev/null || { echo 'Could not remove the tool itself; run uninstall.sh --yes.' >&2; exit 1; }
 rm -rf -- "$CONFIG_DIR" "$TOOL_BACKUPS"
 rm -f -- "$SETUP_LOG"
 

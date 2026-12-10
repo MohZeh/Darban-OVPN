@@ -128,13 +128,14 @@ var examples = map[string]ex{
 
 	"settings.plan": {v1.SettingsPlanParams{Changes: []v1.SettingValue{{Key: "port", Value: "443"}}},
 		v1.SettingsPlan{Plan: "b7d9f1a3c5e24b6d8f0a2c4e6b8d0f13", Expires: now + 600, Changes: []v1.SettingsChange{change,
-			{Where: "config", Field: "LINK_PORT", Old: "8443", New: "8444"}}, SessionsCut: ptr(9), ResendProfiles: true}},
+			{Where: "config", Field: "LINK_PORT", Old: "8443", New: "8444"}}, SessionsCut: ptr(9), ResendProfiles: true,
+			LinksOpen: ptr(2), LinksMove: true}},
 	"settings.apply":   {v1.SettingsPlanRef{Plan: "b7d9f1a3c5e24b6d8f0a2c4e6b8d0f13"}, v1.Applied{Plan: "b7d9f1a3c5e24b6d8f0a2c4e6b8d0f13", Deadline: now + 120}},
 	"settings.confirm": {v1.SettingsPlanRef{Plan: "b7d9f1a3c5e24b6d8f0a2c4e6b8d0f13"}, v1.Done{}},
 	"settings.pending": {v1.NoParams{}, v1.SettingsPending{Pending: &v1.Pending{Plan: "b7d9f1a3c5e24b6d8f0a2c4e6b8d0f13",
-		Deadline: now + 120, Left: 87, Changes: []v1.SettingsChange{change}}}},
+		Deadline: now + 120, Left: 87, Changes: []v1.SettingsChange{change}, LinksMove: true}}},
 	"settings.get": {v1.NoParams{}, v1.Settings{Settings: []v1.Setting{
-		{SettingValue: v1.SettingValue{Key: "server_address", Value: "203.0.113.10"}, Group: v1.GroupConfirm, Restart: true,
+		{SettingValue: v1.SettingValue{Key: "server_address", Value: "203.0.113.10"}, Group: v1.GroupConfirm,
 			Kind: "text", Pattern: "^[A-Za-z0-9.-]{1,253}$", Scope: "node",
 			Hint: "a DNS name is better than an IP address: the server can move without breaking profiles already shared"},
 		setting,
