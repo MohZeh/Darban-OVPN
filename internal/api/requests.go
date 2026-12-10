@@ -39,13 +39,18 @@ const (
 	PendingLife = 10 * time.Minute
 )
 
-const (
-	requestsVersion = 1
+const requestsVersion = 1
+
+// The two caps of requests.json: how many IDs it holds, and how many bytes. Both are kept when it is written (cap), so
+// a file this code wrote is always one it reads again. They are variables for the tests only.
+var (
 	maxRequests     = 20_000
 	maxRequestsFile = 32 << 20
 )
 
-// The states of a kept request.
+// The states of a kept request: pending, not ended, or ended without it being known whether it acted (then ended has
+// its time); done, with its response; and withheld, ended, with a response that is not kept: one shown only once, or
+// one the cap on the bytes took out.
 const (
 	statePending  = "pending"
 	stateDone     = "done"
@@ -214,7 +219,7 @@ func (s *Service) changeRequests(fn func(f *requestsFile, key []byte, now int64)
 		return err
 	}
 	f := &requestsFile{Version: requestsVersion, Requests: []kept{}}
-	data, exists, err := ledger.ReadFile(s.requestsPath(), maxRequestsFile)
+	data, exists, err := ledger.ReadFile(s.requestsPath(), int64(maxRequestsFile))
 	if err != nil {
 		return err
 	}
@@ -234,24 +239,65 @@ func (s *Service) changeRequests(fn func(f *requestsFile, key []byte, now int64)
 	if err := fn(f, key, now); err != nil {
 		return err
 	}
-	if len(f.Requests) > maxRequests {
-		sort.SliceStable(f.Requests, func(i, j int) bool { return f.Requests[i].Started > f.Requests[j].Started })
-		f.Requests = f.Requests[:maxRequests]
-	}
-	if err := f.Validate(); err != nil {
-		return fmt.Errorf("the request IDs would not be valid: %w", err)
-	}
-	out, err := json.Marshal(f)
+	out, err := f.capped()
 	if err != nil {
 		return err
 	}
-	return ledger.Write(s.requestsPath(), append(out, '\n'))
+	return ledger.Write(s.requestsPath(), out)
+}
+
+// capped is the file as it is written, within both caps. Past maxRequests the oldest IDs that ended go. One that is
+// pending never does, since whether it acted is not known, and a retry would run it again: when only pending ones are
+// left to drop, it is unavailable, and nothing is written. Past maxRequestsFile the responses of the oldest go, and
+// their IDs stay, as withheld: a retry of one is refused, and does not run again.
+func (f *requestsFile) capped() ([]byte, error) {
+	sort.SliceStable(f.Requests, func(i, j int) bool { return f.Requests[i].Started < f.Requests[j].Started })
+	if over := len(f.Requests) - maxRequests; over > 0 {
+		kept := f.Requests[:0]
+		for _, k := range f.Requests {
+			if over > 0 && k.State != statePending {
+				over--
+				continue
+			}
+			kept = append(kept, k)
+		}
+		f.Requests = kept
+		if over > 0 {
+			return nil, fmt.Errorf("%w: %d requests have not ended, or stopped without an answer, and no more are taken "+
+				"until the oldest is %d hours old; nothing was done", ErrUnavailable, maxRequests, RequestLife/time.Hour)
+		}
+	}
+	if err := f.Validate(); err != nil {
+		return nil, fmt.Errorf("the request IDs would not be valid: %w", err)
+	}
+	for {
+		out, err := json.Marshal(f)
+		if err != nil {
+			return nil, err
+		}
+		over := len(out) + 1 - maxRequestsFile
+		if over <= 0 {
+			return append(out, '\n'), nil
+		}
+		freed := 0
+		for i := range f.Requests {
+			if k := &f.Requests[i]; k.State == stateDone && freed < over {
+				// "done" becomes "withheld", four bytes longer.
+				freed += len(k.Response) - 4
+				k.State, k.Response = stateWithheld, nil
+			}
+		}
+		if freed == 0 {
+			return nil, fmt.Errorf("the request IDs would take %d bytes, more than %d", len(out)+1, maxRequestsFile)
+		}
+	}
 }
 
 // begin takes the request's ID, when it has one. A first request is kept as pending, and runs. A retry of a request
 // that ended gets its response, and does not run; of one still pending, request_pending, with when to ask again
-// while it may still be running, and without once it ran longer than PendingLife. The same ID with another request,
-// or with a verb whose result is shown only once, is request_id_used.
+// while it may still be running, and without once it ran longer than PendingLife, or ended without it being known
+// whether it acted. The same ID with another request, or with one whose response is not kept, is request_id_used. An
+// error means the request is not run.
 func (s *Service) begin(c *Call, req *v1.Request) (*begun, *v1.Response, error) {
 	if req.RequestID == "" {
 		return nil, nil, nil
@@ -274,8 +320,9 @@ func (s *Service) begin(c *Call, req *v1.Request) (*begun, *v1.Response, error) 
 			case k.Digest != digest:
 				return fmt.Errorf("%w: by another request", ErrRequestIDUsed)
 			case k.State == stateWithheld:
-				return fmt.Errorf("%w: its result was shown once, and is not shown again", ErrRequestIDUsed)
-			case k.State == statePending && now-k.Started < int64(PendingLife/time.Second):
+				return fmt.Errorf("%w: the first request ended, and its result is shown once, or is not kept any more; "+
+					"look at the state, then send a new request_id", ErrRequestIDUsed)
+			case k.State == statePending && k.Ended == 0 && now-k.Started < int64(PendingLife/time.Second):
 				return &limited{err: fmt.Errorf("%w: ask again in a moment", ErrRequestPending),
 					until: k.Started + int64(PendingLife/time.Second)}
 			case k.State == statePending:
@@ -293,11 +340,16 @@ func (s *Service) begin(c *Call, req *v1.Request) (*begun, *v1.Response, error) 
 		b = &begun{key: id, withhold: shownOnce[c.Verb.Name]}
 		return nil
 	})
-	return b, stored, err
+	if err != nil {
+		return nil, nil, err
+	}
+	return b, stored, nil
 }
 
 // finish keeps the response of a request that ran. A request that failed changed nothing (N30-13), so its ID is
-// given back, and a retry runs it again; one whose result is shown once keeps only that it was answered.
+// given back, and a retry runs it again. One whose effect is not known stays pending, with the time it ended: it is
+// never run again, and never dropped to make room. One whose result is shown once keeps only that it was answered.
+// When finish itself fails, the file is as begin wrote it, and the request stays pending.
 func (s *Service) finish(b *begun, resp v1.Response) error {
 	raw, err := json.Marshal(resp)
 	if err != nil {
@@ -312,6 +364,8 @@ func (s *Service) finish(b *begun, resp v1.Response) error {
 			switch {
 			case resp.Status == v1.StatusFailed:
 				f.Requests = append(f.Requests[:i], f.Requests[i+1:]...)
+			case effectUnknown(resp.Partial):
+				k.Ended = now
 			case b.withhold:
 				k.State, k.Ended, k.Response = stateWithheld, now, nil
 			default:

@@ -7517,7 +7517,7 @@ test_commands_without_the_menu() {
     # G7: darban user and darban profile do what menu 2 does, as the same actions, with no question. The exit status is
     # 0 when it is done, 1 when it failed, 2 for a mistake in the command, 3 when it is done in part (N30-13). A name
     # that two users have is never taken for one of them, and a name with a line break never reaches a file.
-    local out rc id user lena omid tablet tab2 tab3 plan count files
+    local out rc id user lena omid tablet tab2 tab3 tab4 plan count files
     template_server
     out=$(mgr user create Kian); rc=$?
     rc_is 'user create makes a user' 0 "$rc"
@@ -7656,6 +7656,54 @@ PY
     [[ $(json_at '[r["fields"]["what"] for r in d["records"] if r["kind"] == "partial"][0]' <<<"$out") == crl ]]; rc_is 'with the record partial crl' 0 "$?"
     rc_is 'the CA did revoke it' R "$(state_row "$tab3")"
     out=$(mgr repair-crl); rc_is 'the repair finishes it' 0 "$?"
+
+    # B5-03: what cannot be undone is decided under the CA lock, not by what the command read before it waited. The
+    # stand-in flock runs the hook when the command takes the lock: another session gets there first.
+    mgr profile add Kian fourth >/dev/null
+    tab4=$(cn_of 'Kian fourth')
+    cat > "$E/race-revoked.sh" <<'SH'
+awk -F '\t' -v OFS='\t' -v cn="/CN=$RACE_CN" '$6 == cn && $1 == "V" {$1 = "R"; $3 = "260101000000Z"} {print}' "$E/pki/index.txt" >"$E/index.new"
+cat "$E/index.new" >"$E/pki/index.txt"
+SH
+    cat > "$E/race-suspended.sh" <<'SH'
+python3 - "$E/varlib/users/$RACE_USER.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+u = json.load(open(p))
+u["status"] = "suspended"
+json.dump(u, open(p, "w"))
+PY
+SH
+    cp "$PKI/index.txt" "$E/index.race"
+    cp "$CRL" "$E/crl.race"
+    out=$(RACE_CN=$tab4 FLOCK_HOOK="bash $E/race-revoked.sh" cli_stdout profile revoke "$tab4" --yes --json); rc=$?
+    rc_is 'a profile revoked by another session meanwhile is not revoked again' 1 "$rc"
+    [[ $(json_at 'd["status"]' <<<"$out") == failed ]]; rc_is 'the JSON says failed' 0 "$?"
+    lacks 'with no record of a revocation' '"kind":"revoked"' "$out"
+    ok_if 'and no new CRL is published' cmp -s "$CRL" "$E/crl.race"
+    cp "$E/index.race" "$PKI/index.txt"
+    cp "$E/varlib/users/$user.json" "$E/user.race"
+    count=$(wc -l <"$PKI/index.txt")
+    out=$(RACE_USER=$user FLOCK_HOOK="bash $E/race-suspended.sh" cli_stdout profile add "$user" --json); rc=$?
+    rc_is 'a user suspended meanwhile gets no new profile' 1 "$rc"
+    [[ $(json_at 'd["reason"]' <<<"$out") == invalid ]]; rc_is 'the JSON says why' 0 "$?"
+    [[ $(wc -l <"$PKI/index.txt") == "$count" ]]; rc_is 'and no certificate is issued' 0 "$?"
+    cp "$E/user.race" "$E/varlib/users/$user.json"
+
+    # B5-12: this server has no management interface, so the session of a revoked client may stay open. The command says
+    # so in a record and is done all the same; the machine interface makes it partial (internal/api).
+    out=$(cli_stdout profile revoke "$tab4" --yes --json); rc=$?
+    rc_is 'a revoke whose session may stay open is done' 0 "$rc"
+    [[ $(json_at 'd["status"]' <<<"$out") == ok ]]; rc_is 'the JSON says ok' 0 "$?"
+    has 'with the record open_session' '"kind":"open_session"' "$out"
+
+    # B5-02: a server that cannot be managed is said in the document too, so that nobody takes it for a command that
+    # stopped half way.
+    mv "$E/server/tls-crypt.key" "$E/tls.keep"
+    out=$(cli_stdout profile add Kian --json); rc=$?
+    rc_is 'on a server with a problem nothing runs' 1 "$rc"
+    [[ $(json_at 'd["status"] + " " + d["reason"]' <<<"$out") == 'failed unavailable' ]]; rc_is 'and the JSON says so' 0 "$?"
+    mv "$E/tls.keep" "$E/server/tls-crypt.key"
 
     # The JSON of the lists.
     out=$(cli_stdout list --json); rc=$?

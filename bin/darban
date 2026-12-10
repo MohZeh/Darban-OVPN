@@ -219,6 +219,13 @@ main() {
     fi
     # Diagnostics, updates and removal must work on a broken server; these two cannot.
     if [[ -n $SERVER_PROBLEM ]] && [[ $cmd == list || $cmd == repair-crl || $cmd == connected || $cmd == welcome || $cmd == enable-events || $cmd == user || $cmd == profile || $cmd == expiring ]]; then
+        # With --json, the standard output is the one document, which says that nothing was done: a program that got none
+        # would have to take the command for one that stopped half way.
+        if [[ $cmd == user || $cmd == profile ]] && (( CLI_JSON )); then
+            fail "$SERVER_PROBLEM"
+            cli_report "$ACT_UNAVAILABLE" '' 5>&1
+            exit 1
+        fi
         fail "$SERVER_PROBLEM"
         info 'Details: sudo darban status'
         exit 1

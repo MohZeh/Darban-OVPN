@@ -156,8 +156,15 @@ type Outcome struct {
 }
 
 // Handler answers one verb, after the admission. An error is a refusal or a fault; it means nothing was changed
-// (N30-13): a handler that changed something and then failed returns an Outcome with Partial instead.
+// (N30-13), and the request_id is given back: a handler that changed something and then failed, or that cannot know
+// whether something was changed, returns an Outcome with Partial instead (unread, unknownEffect).
 type Handler func(s *Service, c *Call) (Outcome, error)
+
+// readOnly are the verbs that change nothing: a fault of one after its handler ran is failed. Any other verb is taken
+// as one that acted, so a verb missing here is only told with more care.
+var readOnly = map[string]bool{"hello": true, "whoami": true, "audit.list": true, "audit.get": true, "jobs.list": true,
+	"jobs.get": true, "status": true, "events.since": true, "sessions.list": true, "shares.list": true,
+	"settings.get": true, "settings.pending": true, "dns.lists": true}
 
 var (
 	requestIDForm = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`)
@@ -205,7 +212,8 @@ func (s *Service) Serve(way Way, body []byte) (resp v1.Response) {
 	resp.RequestID = id
 	if begun != nil {
 		if err := s.finish(begun, resp); err != nil {
-			// The verb acted; only its record for a retry is missing, which the next retry finds as interrupted.
+			// The verb acted; only its record for a retry is missing. The request stays pending, as begin wrote it, so
+			// the next retry finds it as interrupted, and never runs it again.
 			resp.Detail = "the result could not be kept for a retry of this request_id: " + err.Error()
 		}
 	}
@@ -347,7 +355,9 @@ func (s *Service) who(c *Call, req *v1.Request) error {
 }
 
 // run is the handler, and the rule of its result: ok only when everything was done, partial when something was
-// not, failed when nothing was changed.
+// not, failed when nothing was changed. A fault in the answer of a verb that acted is no "nothing was changed": it is
+// partial, with an empty result of the verb's type. A handler that panics ends the process, and its request stays
+// pending.
 func (s *Service) run(c *Call, entry *v1.AuditEntry) v1.Response {
 	h := s.Handlers[c.Verb.Name]
 	if h == nil {
@@ -356,19 +366,43 @@ func (s *Service) run(c *Call, entry *v1.AuditEntry) v1.Response {
 	}
 	out, err := h(s, c)
 	entry.Target = out.Target
-	if err != nil {
+	if err != nil && len(out.Partial) == 0 {
 		return failure(err, c.Verb.Area, "")
 	}
-	if out.Result == nil || reflect.TypeOf(out.Result) != reflect.TypeOf(c.Verb.Result()) {
-		return failure(fmt.Errorf("%w: %s answered %T, not %T", ErrInternal, c.Verb.Name, out.Result, c.Verb.Result()),
-			c.Verb.Area, "")
+	var raw json.RawMessage
+	if err == nil {
+		raw, err = encoded(c.Verb, out.Result)
 	}
-	raw, err := json.Marshal(out.Result)
 	if err != nil {
-		return failure(fmt.Errorf("%w: %v", ErrInternal, err), c.Verb.Area, "")
+		if readOnly[c.Verb.Name] {
+			return failure(err, c.Verb.Area, "")
+		}
+		target := out.Target
+		if target == "" {
+			target = "-"
+		}
+		out.Partial = unread(out.Partial, target, "it was done, but its result could not be given: look at the state")
+		if raw, err = encoded(c.Verb, c.Verb.Result()); err != nil {
+			raw = json.RawMessage(`{}`)
+		}
 	}
 	if len(out.Partial) > 0 {
 		return v1.Response{Status: v1.StatusPartial, Result: raw, Partial: out.Partial}
 	}
 	return v1.Response{Status: v1.StatusOK, Result: raw}
+}
+
+// encoded is a result as JSON, when it is one of the verb's type.
+func encoded(verb v1.Verb, result any) (json.RawMessage, error) {
+	if result == nil || reflect.TypeOf(result) != reflect.TypeOf(verb.Result()) {
+		return nil, fmt.Errorf("%w: %s answered %T, not %T", ErrInternal, verb.Name, result, verb.Result())
+	}
+	raw, err := json.Marshal(result)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInternal, err)
+	}
+	if string(raw) == "null" {
+		return nil, fmt.Errorf("%w: %s answered nothing", ErrInternal, verb.Name)
+	}
+	return raw, nil
 }

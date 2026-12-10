@@ -145,11 +145,13 @@ func settingsSet(s *Service, c *Call) (Outcome, error) {
 	if err != nil {
 		return Outcome{Target: strings.Join(keys, " ")}, err
 	}
+	out := &v1.Settings{Settings: []v1.Setting{}}
 	all, err := settings.Get(h.Settings)
 	if err != nil {
-		return Outcome{Partial: partial, Target: strings.Join(keys, " ")}, fmt.Errorf("%w: %v", ErrInternal, err)
+		// They are changed all the same.
+		return Outcome{Result: out, Target: strings.Join(keys, " "), Partial: unread(partial, "-",
+			"it was done, but the settings could not be read afterwards: read them with settings.get")}, nil
 	}
-	out := &v1.Settings{Settings: []v1.Setting{}}
 	for _, st := range all.Settings {
 		if slices.Contains(keys, st.Key) {
 			out.Settings = append(out.Settings, st)
@@ -194,7 +196,8 @@ func number(text string) (int64, error) {
 }
 
 // settingsPlan is the verb settings.plan: darban settings plan, the new values only; the old ones are the core's
-// to read, under the lock.
+// to read, under the lock. A plan changes nothing of the server, and ends by itself, so one whose answer is not whole
+// is failed, and a retry makes another.
 func settingsPlan(s *Service, c *Call) (Outcome, error) {
 	h, err := s.host()
 	if err != nil {
@@ -205,7 +208,7 @@ func settingsPlan(s *Service, c *Call) (Outcome, error) {
 		return Outcome{}, err
 	}
 	target := strings.Join(keys, " ")
-	_, records, err := h.darban("settings", "plan", nil, pairs...)
+	records, err := h.ask("settings", "plan", pairs...)
 	if err != nil {
 		return Outcome{Target: target}, err
 	}
@@ -256,17 +259,15 @@ func settingsApply(s *Service, c *Call) (Outcome, error) {
 	}
 	for _, r := range records {
 		if r.Kind == "applied" {
-			deadline, err := number(field(r, "deadline"))
-			if err != nil {
-				return Outcome{Target: plan}, err
+			if deadline, err := number(field(r, "deadline")); err == nil {
+				return Outcome{Result: &v1.Applied{Plan: plan, Deadline: deadline}, Partial: partial, Target: plan}, nil
 			}
-			return Outcome{Result: &v1.Applied{Plan: plan, Deadline: deadline}, Partial: partial, Target: plan}, nil
 		}
 	}
-	if len(partial) > 0 {
-		return Outcome{Result: &v1.Applied{Plan: plan}, Partial: partial, Target: plan}, nil
+	if len(partial) == 0 {
+		partial = unread(nil, plan, "it was done, but the deadline of its confirmation is not known: see settings.pending")
 	}
-	return Outcome{Target: plan}, fmt.Errorf("%w: darban settings apply did not say it applied", ErrInternal)
+	return Outcome{Result: &v1.Applied{Plan: plan}, Partial: partial, Target: plan}, nil
 }
 
 // settingsConfirm is the verb settings.confirm: a person keeps the change. Only a person sends it: nothing here
@@ -293,7 +294,7 @@ func settingsPending(s *Service, c *Call) (Outcome, error) {
 	if err != nil {
 		return Outcome{}, err
 	}
-	_, records, err := h.darban("settings", "pending", nil)
+	records, err := h.ask("settings", "pending")
 	if err != nil {
 		return Outcome{}, err
 	}
@@ -330,17 +331,19 @@ func dnsLists(s *Service, c *Call) (Outcome, error) {
 }
 
 // startJob starts a job of darban job start, outside the connection's service (systemd-run, G15), and answers its ID.
+// A job that may have started without an answer is partial, never failed.
 func (h *Host) startJob(kind string) (Outcome, error) {
-	_, records, err := h.darban("job", "start", nil, kind)
+	partial, records, err := h.darban("job", "start", nil, kind)
 	if err != nil {
 		return Outcome{Target: kind}, err
 	}
 	for _, r := range records {
-		if r.Kind == "job" {
-			return Outcome{Result: &v1.JobRef{Job: field(r, "id")}, Target: field(r, "id")}, nil
+		if r.Kind == "job" && field(r, "id") != "" {
+			return Outcome{Result: &v1.JobRef{Job: field(r, "id")}, Partial: partial, Target: field(r, "id")}, nil
 		}
 	}
-	return Outcome{Target: kind}, fmt.Errorf("%w: darban job start gave no job", ErrInternal)
+	return Outcome{Result: &v1.JobRef{}, Target: kind,
+		Partial: unread(partial, kind, "the job was started, but its ID is not known: see jobs.list")}, nil
 }
 
 // dnsRefresh is the verb dns.refresh: a job that makes each name list that is on again (act_update_name_lists). It

@@ -93,7 +93,7 @@ type Status string
 const (
 	// StatusOK: everything was done; Result holds the verb's result.
 	StatusOK Status = "ok"
-	// StatusPartial: something was done and something was not, and Partial says which; never success.
+	// StatusPartial: something was done, or may have been, and Partial says what was not or is not known; never success.
 	StatusPartial Status = "partial"
 	// StatusFailed: nothing was changed, and Error and Code say why.
 	StatusFailed Status = "failed"
@@ -138,7 +138,9 @@ type Response struct {
 }
 
 // Partial is one part of a request that was not done: what it is, its ID, and why, as the record "partial" of
-// internal/records.
+// internal/records. Three values of What are the frame's own (docs/design/machine-api.md): "outcome", whether the request
+// acted is not known, so look at the state before asking again; "result", it was done and Result holds only what is
+// known; "session", a session is not as the verb leaves it.
 type Partial struct {
 	What   string `json:"what"`
 	ID     string `json:"id"`

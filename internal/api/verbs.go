@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -60,7 +61,8 @@ type Host struct {
 	Links  string
 	Events *eventlog.Log
 	// Darban runs a command of darban, given with --json, and returns its standard output, whatever its exit status:
-	// the document says how it ended. An error is a command that could not be run, or wrote no document.
+	// the document says how it ended. An error that is errNotRun is a command that changed nothing; any other is one
+	// that started and wrote no document, so what it did is not known.
 	Darban func(args ...string) ([]byte, error)
 	// QR is the QR code of a text, as SVG.
 	QR func(text string) (string, error)
@@ -80,15 +82,7 @@ func LocalHost(usersDir, eventsDir, links, serverConf, darban string, id *identi
 			Endpoints: DefaultEndpoints},
 		Geo: DefaultGeo,
 		Darban: func(args ...string) ([]byte, error) {
-			cmd := exec.Command(darban, args...)
-			var out bytes.Buffer
-			cmd.Stdout = &out
-			err := cmd.Run()
-			var exit *exec.ExitError
-			if errors.As(err, &exit) && out.Len() > 0 {
-				err = nil
-			}
-			return out.Bytes(), err
+			return runCommand(darban, args...)
 		},
 		QR: func(text string) (string, error) {
 			// The text goes on stdin, never on a command line another process could read.
@@ -100,6 +94,30 @@ func LocalHost(usersDir, eventsDir, links, serverConf, darban string, id *identi
 	}
 }
 
+// errNotRun is a command that changed nothing: it could not be started, or it refused its command line before it read
+// anything (exit status 2, lib/darban/cli.sh).
+var errNotRun = errors.New("the command was not run")
+
+// runCommand is Host.Darban for a command at path.
+func runCommand(path string, args ...string) ([]byte, error) {
+	cmd := exec.Command(path, args...)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	err := cmd.Run()
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+	case cmd.Process == nil:
+		return nil, fmt.Errorf("%w: %v", errNotRun, err)
+	case !errors.As(err, &exit):
+	case out.Len() > 0:
+		err = nil
+	case exit.ExitCode() == clijson.ExitUsage:
+		return nil, fmt.Errorf("%w: it refused its command line", errNotRun)
+	}
+	return out.Bytes(), err
+}
+
 func (s *Service) host() (*Host, error) {
 	if s.Host == nil {
 		return nil, fmt.Errorf("%w: the server of the verbs is not set", ErrInternal)
@@ -108,19 +126,33 @@ func (s *Service) host() (*Host, error) {
 }
 
 // darban runs one command of darban, a group and a verb, with --json and opts, then words after "--", so no value of
-// a request is ever read as an option. It returns what was left undone and the records of the action.
+// a request is ever read as an option. It returns what was left undone and the records of the action. An error means
+// nothing was changed. A command that started, and was killed or wrote no result document, may have acted: it is no
+// error, and its one partial says that its effect is not known (unknownEffect).
 func (h *Host) darban(group, verb string, opts []string, words ...string) ([]v1.Partial, []clijson.Record, error) {
 	args := append(append([]string{group, verb, "--json"}, opts...), "--")
 	out, err := h.Darban(append(args, words...)...)
-	if err != nil {
+	if errors.Is(err, errNotRun) {
 		return nil, nil, fmt.Errorf("%w: darban %s %s: %v", ErrInternal, group, verb, err)
+	}
+	if err != nil {
+		return unknownEffect(fmt.Sprintf("darban %s %s stopped without an answer (%v)", group, verb, err)), nil, nil
 	}
 	var doc clijson.ResultDoc
 	if err := strictjson.Decode(bytes.TrimSpace(out), &doc); err != nil || doc.Kind != "result" {
-		return nil, nil, fmt.Errorf("%w: darban %s %s wrote no result document", ErrInternal, group, verb)
+		return unknownEffect(fmt.Sprintf("darban %s %s wrote no result document", group, verb)), nil, nil
 	}
 	partial, err := FromResult(doc)
 	return partial, doc.Records, err
+}
+
+// ask is darban for a command that changes nothing of the server: without an answer it failed.
+func (h *Host) ask(group, verb string, words ...string) ([]clijson.Record, error) {
+	partial, records, err := h.darban(group, verb, nil, words...)
+	if err == nil && len(partial) > 0 {
+		err = fmt.Errorf("%w: darban %s %s gave no whole answer", ErrInternal, group, verb)
+	}
+	return records, err
 }
 
 // owner is who holds a profile now, from the users' store: the user, and the person who owns that user.
@@ -180,13 +212,17 @@ func apiUser(u users.UserView) (*v1.User, error) {
 	return &out, nil
 }
 
-// userNow is the user id as the store holds them now, after a command changed them.
-func (h *Host) userNow(id string) (*v1.User, error) {
-	u, err := h.Users.Read(id)
-	if err != nil {
-		return nil, err
+// userAfter is the result of a verb that changed the user id, with what it left undone: the user as the store holds
+// them now. When they cannot be read, or are no longer the caller's (H5), the change stays done: the result is the ID
+// alone, and a partial says so.
+func (h *Host) userAfter(c *Call, id string, partial []v1.Partial) (*v1.User, []v1.Partial) {
+	if u, err := h.user(c, id); err == nil {
+		if now, err := apiUser(u.View()); err == nil {
+			return now, partial
+		}
 	}
-	return apiUser(u.View())
+	return &v1.User{ID: id, Profiles: []v1.Profile{}},
+		unread(partial, id, "it was done, but the user could not be read afterwards: the result holds only their ID")
 }
 
 // status is the verb status: darban status --json, with the free addresses of the VPN network.
@@ -242,8 +278,12 @@ func sessionsEnd(s *Service, c *Call) (Outcome, error) {
 	}
 	id := c.Params.(*v1.SessionsEndParams).Session
 	if _, err := h.Node.End(h.owner, c.reach, id); err != nil {
-		if errors.Is(err, node.ErrNoConn) {
+		switch {
+		case errors.Is(err, node.ErrNoConn):
 			return Outcome{Target: id}, fmt.Errorf("%w: no session %s", identity.ErrNotFound, id)
+		case errors.Is(err, node.ErrNoAnswer):
+			return Outcome{Result: &v1.Removed{ID: id}, Target: id,
+				Partial: unknownEffect("OpenVPN was asked to end the session and did not answer")}, nil
 		}
 		return Outcome{Target: id}, err
 	}
@@ -354,10 +394,11 @@ func sharesCreate(s *Service, c *Call) (Outcome, error) {
 		return Outcome{Target: p.Profile}, err
 	}
 	share, ok := madeShare(records)
-	if !ok {
-		return Outcome{Target: p.Profile}, fmt.Errorf("%w: darban profile link said no link", ErrInternal)
-	}
 	share.User, share.Profile, share.Transport = u.ID, prof.ID, p.Transport
+	if !ok {
+		return Outcome{Result: &share, Target: p.Profile, Partial: unread(partial, prof.ID,
+			"the link was made, but its address is not known: find it with shares.list, and end it")}, nil
+	}
 	share.Created = s.now().Unix()
 	if qr, err := h.QR(share.URL); err == nil && strings.Contains(qr, "<svg") {
 		share.QRSVG = qr
@@ -422,7 +463,8 @@ func eventsSince(s *Service, c *Call) (Outcome, error) {
 
 // profilesRevoke is the verb profiles.revoke: the whole revocation of darban profile revoke, as the menu does it, in
 // the CA and then a CRL that lists it, never only the change of the profile's state in the users' store. A CA that
-// revoked it and a CRL that was not published is partial (B4-05), never failed.
+// revoked it and a CRL that was not published is partial (B4-05), never failed. So is a revocation whose connection
+// stayed open: revoking, ending the session and removing the links are three facts, and ok is all of them.
 func profilesRevoke(s *Service, c *Call) (Outcome, error) {
 	h, err := s.host()
 	if err != nil {
@@ -433,14 +475,15 @@ func profilesRevoke(s *Service, c *Call) (Outcome, error) {
 	if err != nil {
 		return Outcome{Target: ref.Profile}, err
 	}
-	partial, _, err := h.darban("profile", "revoke", []string{"--yes", "--user", u.ID}, prof.ID)
+	partial, records, err := h.darban("profile", "revoke", []string{"--yes", "--user", u.ID}, prof.ID)
 	if err != nil {
 		return Outcome{Target: ref.Profile}, err
 	}
-	now, err := h.userNow(u.ID)
-	if err != nil {
-		return Outcome{Target: ref.Profile}, err
+	if slices.ContainsFunc(records, func(r clijson.Record) bool { return r.Kind == "open_session" }) {
+		partial = append(partial, v1.Partial{What: partSession, ID: prof.ID, Detail: "it is revoked, and cannot connect " +
+			"again, but a connection it has open could not be ended, and may last until OpenVPN restarts"})
 	}
+	now, partial := h.userAfter(c, u.ID, partial)
 	return Outcome{Result: now, Partial: partial, Target: ref.Profile}, nil
 }
 
@@ -467,9 +510,6 @@ func profilesAdd(s *Service, c *Call) (Outcome, error) {
 	if err != nil {
 		return Outcome{Target: p.User}, err
 	}
-	now, err := h.userNow(u.ID)
-	if err != nil {
-		return Outcome{Target: p.User}, err
-	}
+	now, partial := h.userAfter(c, u.ID, partial)
 	return Outcome{Result: now, Partial: partial, Target: p.User}, nil
 }

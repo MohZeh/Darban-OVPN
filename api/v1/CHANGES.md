@@ -50,3 +50,17 @@ why, and that the panel agreed. Additions are written here too. After `v1.1.0` t
   `dns.refresh` refreshes every list that is on and refuses a request that names lists (`invalid`). No code is added
   or reused. The keys of the examples changed to match the schema. These are additions, except `sessions_cut`, whose
   type widens; the panel's agreement is asked in the pull request.
+
+## 2026-12-10
+
+- The outcome of a request after it acted (follow-up to #112 and #148). Nothing that changed the server, or may have, is
+  `failed` any more: it is `partial`, with one of three new values of `what`. `outcome`: whether the request was done is
+  not known, because the command it ran stopped without an answer; look at the state before asking again. `result`: it
+  was done, and its result could not be read, so `result` holds only what is known (a `User` with its `id` alone, an
+  empty `Settings`, a `Share` without `url`, a `JobRef` without `job`, an `Applied` with `deadline` 0). `session`: the
+  profile is revoked and a connection of it may still be open (`profiles.revoke`), or the password is set and no session
+  was opened (`auth.setup`, with an empty `token`). These answers were `internal`, or, for an open connection, `ok`.
+- The `request_id` of a request that ended with `outcome` answers `request_pending` without `until`. `request_id_used`
+  also covers a request whose response is not kept any more, and `unavailable` a server with too many requests whose end
+  is not known. No code, name or type changed, and no status is added. The panel's agreement is asked in the pull
+  request.

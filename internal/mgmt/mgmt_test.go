@@ -131,6 +131,13 @@ func TestSilentInterfaceEndsAtTheDeadline(t *testing.T) {
 	if !errors.Is(err, ErrTimeout) {
 		t.Fatalf("got %v", err)
 	}
+	// The command went out, so OpenVPN may have done it; without an interface to send it to, nothing was done.
+	if !Sent(err) {
+		t.Errorf("%v does not say that the command was sent", err)
+	}
+	if _, err := Exchange(nil, "status 3", time.Second); !errors.Is(err, ErrNoInterface) || Sent(err) {
+		t.Errorf("without an interface: %v", err)
+	}
 	if took := time.Since(began); took > 1500*time.Millisecond {
 		t.Fatalf("it went on past the deadline: %v", took)
 	}

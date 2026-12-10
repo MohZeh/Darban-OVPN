@@ -134,14 +134,29 @@ same ID acts once.
   the digest. The response of a verb whose result is shown only once (`auth.login`, `auth.setup`,
   `account.totp_enroll`, `shares.create`, `profiles.download`, `backup.download`) is not kept: a retry of one is
   `request_id_used`.
-- **States.** A first request is kept as `pending`, then runs. When it ends `ok` or `partial`, its response is kept,
-  and a retry with the same digest gets it without running. When it ends `failed`, nothing was changed (the result
-  rule), so the ID is given back and a retry runs. The same ID with another digest is `request_id_used`.
+- **States.** A first request is kept as `pending`, then runs. What is kept when it ends follows from its response:
+
+  | How it ended | What is kept | A retry |
+  | --- | --- | --- |
+  | `failed` | nothing: nothing was changed (the result rule), so the ID is given back | runs |
+  | `ok`, or `partial` | the response | gets it, and does not run |
+  | `ok` or `partial` of a verb whose result is shown once | that it ended | `request_id_used` |
+  | `partial` with the part `outcome`: whether it acted is not known | `pending`, with the time it ended | `request_pending` without `until`, at once |
+  | it did not: its process was stopped, or its response could not be kept | `pending` | `request_pending`, as below |
+
+  The same ID with another digest is `request_id_used`.
 - **Running.** A retry while the first is `pending` is `request_pending`, with `until`. A request runs for seconds:
   anything longer is a job. So one still `pending` after `PendingLife` (10 minutes) stopped without an answer. Whether
   it acted is not known, so it is never run again under that ID: a retry is `request_pending` without `until`, and
   the caller looks at the state and sends a new ID.
-- **Life.** An ID is kept 24 hours after its request began (`RequestLife`), and at most 20,000 of them.
+- **Life.** An ID is kept 24 hours after its request began (`RequestLife`), whatever its state.
+- **Two caps**, both kept when the file is written, so a file the core wrote is always one it reads again:
+  - **20,000 IDs.** When they are full, the oldest that ended go first. A `pending` one is never dropped to make room:
+    whether it acted is not known, and a retry would run it again. With only pending ones left, a new request with a
+    `request_id` is `unavailable`, before anything runs, until the oldest is 24 hours old.
+  - **32 MiB.** When the responses take more, those of the oldest requests are taken out, and their IDs stay as ended: a
+    retry of one is `request_id_used`, and does not run. A response larger than the whole file is given to the caller
+    and kept the same way.
 - **Lock.** `requests.json.lock`, held for one read and one write, never while a verb runs: a request running is the
   state `pending`, not a held lock. See the order of the locks below.
 
@@ -176,21 +191,45 @@ the interface sets or lifts a ban. `audit.get` shows one entry by its ID.
 ## The result rule (N30-13)
 
 1. **Success means exit 0.** A response is `ok` only when everything was done, and only `ok` exits 0. `failed` means
-   nothing was changed; `partial` exits 3.
+   nothing was changed; `partial` exits 3. So after an effect nothing is `failed`, whatever goes wrong then.
 2. **A half-done result has its own record kind.** A command of darban that did something and not everything exits 3
    and writes, for each thing left undone, a record of the kind `partial` (`what`, `id`, `detail`) of
    `internal/records`, which reads records all or nothing. The response is `partial`, never `ok`, with each in
    `partial`.
-3. **Every `act_` without a screen checks all its preconditions again under the lock.**
+3. **Every `act_` without a screen checks all its preconditions again under the lock.** An effect that cannot be undone
+   (a certificate issued or revoked, a session ended) is checked again at its commit: the state that allows it is read
+   after the last wait, under the lock the effect happens in, and never taken from the admission. `profiles.revoke` and
+   `profiles.add` read the certificate, the user and their state under the CA lock; `sessions.end`, which has no lock
+   over OpenVPN, reads the connections and who holds the profile just before it ends one. The caller's reach is the
+   admission's, and no verb changes who owns a user today: one that does must take the CA lock, and the commands above
+   must then be given the owner to check under it.
 4. **No "current state" is taken from the caller.** No field of a request carries the state of the server as the
    caller sees it; the core reads it under its lock every time.
 
 The frame enforces the first two: a handler's error is `failed`; a handler that did something and then failed returns
-what it left undone, and the response is `partial`; a result that is not of the verb's type is `internal`, never `ok`;
-every response passes `v1.Response.Validate` before it is written. `FromResult` turns a command's result document
-(`internal/clijson`) into the same three: exit 0 is `ok`; exit 3 with `partial` records is `partial`, and exit 3
-without one is a fault; any other exit is `failed`, with the code of its reason. The last two are each verb's, and
-G8c's handlers follow them.
+what it left undone, and the response is `partial`; a result that is not of the verb's type, or cannot be written, is
+`internal` for a verb that only reads, and `partial` for any other; every response passes `v1.Response.Validate` before
+it is written. `FromResult` turns a command's result document (`internal/clijson`) into the same three: exit 0 is `ok`;
+exit 3 with `partial` records is `partial`; exit 1 is `failed`, with the code of its reason. The last two are each
+verb's, and G8c's handlers follow them.
+
+### An effect that is not known, or not shown
+
+The contract has no status of its own for these. They are `partial`, with a part (`what`) of the frame:
+
+| `what` | When | `result` |
+| --- | --- | --- |
+| `outcome` | Whether the verb acted, or how far, is not known: its command was started, and was killed, wrote no result document, or one that contradicts itself (exit 3 without a `partial` record too); or OpenVPN was asked to end a session and did not answer. | what the state shows now, or only the ID the caller sent |
+| `result` | The verb acted, and its result could not be read or built: the user, the settings, the link's address, the job's ID, or the deadline of a plan. | only what is known, such as the user's ID |
+| `session` | A profile is revoked, and a connection it has open could not be ended (`profiles.revoke`); or a password is set, and no session was opened (`auth.setup`). | the verb's |
+
+A caller never sends the same thing again after `outcome`: it looks at the state first. A command that changed nothing
+is kept apart, and is `failed`: one that could not be started, or that refused its command line (exit 2). A command that
+found a server it cannot manage says so in its document (`unavailable`). `settings.plan` changes nothing of the server,
+so one without a whole answer is `failed`, and so is every verb that only reads.
+
+A link that could not be made is `failed`, though its profile file was written again on the server first: no link and no
+certificate came of it, and a retry writes the same file again.
 
 ## Jobs and restarts
 
@@ -230,7 +269,9 @@ verbs the table already has. Until then a verb without a handler here is `not_av
 - **H9.** A session shows the client's real address. No decision depends on it.
 - **The result rule.** `profiles.revoke` runs the whole revocation of the SSH menu (`darban profile revoke`): the CA,
   the CRL, the session and the links. When the CRL is not published after the CA revoked the certificate, the result
-  is `partial` with the part `crl`, never `failed` (B4-05). `profiles.add` is strict: a user who is not active gets
+  is `partial` with the part `crl`, never `failed` (B4-05). When a connection of the profile could not be ended, it is
+  `partial` with the part `session`: the command writes the record `open_session` and exits 0, as the menu and the
+  command line always did, and only the interface makes it a part left undone. `profiles.add` is strict: a user who is not active gets
   no profile. A verb whose target was read by the caller earlier checks it again under the lock: `sessions.end` reads
   the connections again before it ends one, and a session that is gone, or no longer the caller's, is `not_found`.
 - **Jobs.** No verb of G8c starts a job. A later verb that does starts it outside the service of the connection, as

@@ -330,10 +330,12 @@ func TestTheResultRule(t *testing.T) {
 	}{
 		{clijson.ResultDoc{Command: "x", Status: "ok", Exit: 0}, 0, nil},
 		{clijson.ResultDoc{Command: "x", Status: "partial", Exit: 3, Records: []clijson.Record{partialRecord}}, 1, nil},
-		{clijson.ResultDoc{Command: "x", Status: "partial", Exit: 3}, 0, ErrInternal},
-		{clijson.ResultDoc{Command: "x", Status: "ok", Exit: 3}, 0, ErrInternal},
-		{clijson.ResultDoc{Command: "x", Status: "ok", Exit: 1}, 0, ErrInternal},
-		{clijson.ResultDoc{Command: "x", Status: "failed", Exit: 0}, 0, ErrInternal},
+		// Documents that contradict themselves: the effect is not known, so it is partial, never "nothing was changed".
+		{clijson.ResultDoc{Command: "x", Status: "partial", Exit: 3}, 1, nil},
+		{clijson.ResultDoc{Command: "x", Status: "partial", Exit: 3, Records: []clijson.Record{{Kind: "partial"}}}, 1, nil},
+		{clijson.ResultDoc{Command: "x", Status: "ok", Exit: 3}, 1, nil},
+		{clijson.ResultDoc{Command: "x", Status: "ok", Exit: 1}, 1, nil},
+		{clijson.ResultDoc{Command: "x", Status: "failed", Exit: 0}, 1, nil},
 		{clijson.ResultDoc{Command: "x", Status: "failed", Exit: 1, Reason: reason("not_found")}, 0, ErrNotFound},
 		{clijson.ResultDoc{Command: "x", Status: "failed", Exit: 1, Reason: reason("busy")}, 0, jobs.ErrBusy},
 		{clijson.ResultDoc{Command: "x", Status: "failed", Exit: 1, Reason: reason("error")}, 0, ErrInternal},
@@ -342,6 +344,10 @@ func TestTheResultRule(t *testing.T) {
 		partial, err := FromResult(c.doc)
 		if len(partial) != c.partial || !errors.Is(err, c.err) || (c.err == nil) != (err == nil) {
 			t.Errorf("%+v: %v, %v", c.doc, partial, err)
+		}
+		contradicts := (c.doc.Status == "ok") != (c.doc.Exit == 0) || c.doc.Status == "partial" && c.doc.Records == nil
+		if contradicts && !effectUnknown(partial) {
+			t.Errorf("%+v: %v, want an effect that is not known", c.doc, partial)
 		}
 	}
 }

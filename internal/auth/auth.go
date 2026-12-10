@@ -278,7 +278,8 @@ type Setup struct {
 // Setup is the verb auth.setup: the code is taken once, the person's password set, and a session begins. The person
 // may turn TOTP on next, from that session. A wrong or used code counts against the address. The new password is
 // hashed only once the request is admitted (the address is not banned) and the code is found (B4-10): a stranger
-// cannot make the core hash.
+// cannot make the core hash. An error with a Person means that their password is set and the code used, and only the
+// session did not open; any other error changed nothing of them.
 func (s *Service) Setup(in Setup) (out Granted, err error) {
 	defer func() { s.note("auth.setup", in.Channel, in.Address, out.Person, out.Session, err) }()
 	addr, err := where(in.Channel, in.Address)
@@ -286,6 +287,7 @@ func (s *Service) Setup(in Setup) (out Granted, err error) {
 		return out, err
 	}
 	var person, seen string
+	set := false
 	err = s.attempts(in.Channel).guard(addr, "", func() error {
 		id, err := s.Identity.BySetup(in.Code)
 		if errors.Is(err, identity.ErrNotFound) {
@@ -309,13 +311,19 @@ func (s *Service) Setup(in Setup) (out Granted, err error) {
 		if errors.Is(err, identity.ErrForbidden) {
 			return ErrSetup
 		}
-		person = id
+		person, set = id, err == nil
 		return err
 	})
+	if err != nil && set {
+		return Granted{Person: person}, err
+	}
 	if err != nil {
 		return out, err
 	}
-	return s.sessions().open(person, in.Channel, addr, seen, s.credentials)
+	if out, err = s.sessions().open(person, in.Channel, addr, seen, s.credentials); err != nil {
+		return Granted{Person: person}, err
+	}
+	return out, nil
 }
 
 // Use is a request made with a session: its token, and where it came from.

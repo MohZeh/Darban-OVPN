@@ -102,7 +102,8 @@ func done(command, line string) bool {
 }
 
 // Exchange sends one command and returns the lines of its reply, the line that ends it included. The whole
-// exchange, the wait for the lock included, ends at timeout. A reply that does not end by then is ErrTimeout.
+// exchange, the wait for the lock included, ends at timeout. A reply that does not end by then is ErrTimeout. Sent says
+// of an error whether the command had gone out.
 func Exchange(e *Endpoint, command string, timeout time.Duration) ([]string, error) {
 	if e == nil {
 		return nil, ErrNoInterface
@@ -136,7 +137,7 @@ func Exchange(e *Endpoint, command string, timeout time.Duration) ([]string, err
 	conn.SetDeadline(deadline)
 	// The command goes out at once: the banner, which OpenVPN sends on its own, is read with the rest as a message.
 	if _, err := conn.Write([]byte(command + "\n")); err != nil {
-		return nil, timeoutOr(err)
+		return nil, sentError{timeoutOr(err)}
 	}
 	var reply []string
 	size := 0
@@ -144,11 +145,11 @@ func Exchange(e *Endpoint, command string, timeout time.Duration) ([]string, err
 	for {
 		line, err := reader.ReadString('\n')
 		if err != nil && line == "" {
-			return nil, timeoutOr(err)
+			return nil, sentError{timeoutOr(err)}
 		}
 		line = strings.TrimRight(line, "\r\n")
 		if size += len(line) + 1; size > maxReply {
-			return nil, errors.New("the management interface sent too long a reply")
+			return nil, sentError{errors.New("the management interface sent too long a reply")}
 		}
 		if strings.HasPrefix(line, ">") {
 			continue
@@ -158,12 +159,24 @@ func Exchange(e *Endpoint, command string, timeout time.Duration) ([]string, err
 			break
 		}
 		if err != nil {
-			return nil, timeoutOr(err)
+			return nil, sentError{timeoutOr(err)}
 		}
 	}
 	// Quit only after the reply: OpenVPN drops the answer to a command that arrives together with it.
 	conn.Write([]byte("quit\n"))
 	return reply, nil
+}
+
+// sentError is an error after the command was written: OpenVPN may have done it. Its text is that of the error.
+type sentError struct{ error }
+
+func (e sentError) Unwrap() error { return e.error }
+
+// Sent reports whether err came after the command of Exchange was written, so that OpenVPN may have done it. Any other
+// error came before, and nothing was done.
+func Sent(err error) bool {
+	var s sentError
+	return errors.As(err, &s)
 }
 
 func timeoutOr(err error) error {
