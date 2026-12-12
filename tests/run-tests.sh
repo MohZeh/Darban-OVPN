@@ -11321,15 +11321,15 @@ test_g16_link_cert_with_another_key_in_one_plan() {
 }
 # ---------- cert.get: the job that gets this tool's Let's Encrypt certificate, apart from using it ----------
 cg_server() {
-    # cg_server [address]: share_server with a public address (vpn.example.com by default), snap and apt that record what
+    # cg_server: share_server with a public address, vpn.example.com, snap and apt that record what
     # they are asked, and a certbot that "issues" the certificate in $E/le-new as Let's Encrypt would (FAKE_CERTBOT_FROM:
     # another folder), runs this tool's hook as certbot does, and says in the log whether it got the CA lock's file
     # descriptor from whoever ran it. FAKE_CERTBOT: rate (the weekly limit), unreachable, or slow (it never ends).
     share_server
-    echo "${1:-vpn.example.com}" > "$E/cfg/domain"
+    echo vpn.example.com > "$E/cfg/domain"
     : > "$E/cfg/.server-setup-started"
     fake_snap
-    make_test_ca "${1:-vpn.example.com}" "$E/le-new" fullchain.pem privkey.pem 90
+    make_test_ca vpn.example.com "$E/le-new" fullchain.pem privkey.pem 90
     printf '#!/usr/bin/env bash\nle=%q E=%q\n' "$E/le" "$E" > "$E/certbot.stub"
     cat >> "$E/certbot.stub" <<'STUB'
 if [[ $1 == --version ]]; then echo "certbot 5.9.0"; exit 0; fi
