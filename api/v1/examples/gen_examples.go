@@ -152,6 +152,7 @@ var examples = map[string]ex{
 		{ID: "names_block", Kind: "own", Refreshed: 0, Size: 4}}}},
 	"dns.refresh": {v1.DNSRefreshParams{Lists: []string{"abroad"}}, job},
 	"geo.refresh": {v1.NoParams{}, job},
+	"cert.get":    {v1.NoParams{}, job},
 
 	"backup.now":  {v1.NoParams{}, job},
 	"backup.list": {v1.NoParams{}, v1.Backups{Backups: []v1.Backup{{ID: "a1b2c3d4", Created: now, Size: 48213, SHA256: sha}}}},

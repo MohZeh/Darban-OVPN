@@ -5238,6 +5238,8 @@ fake_snap() {
     # A snapd that remembers what it installed. FAKE_SNAP_RC fails every install; FAKE_SNAP_ONCE fails the first
     # one only; FAKE_SNAP_LATE fails the command but the snap arrives anyway; FAKE_SNAP_DOING shows a change in
     # progress, which a watch finishes. FAKE_SNAPD_DOWN is a snapd that does not answer.
+    # An install with --no-wait gives change 8 at once, which "snap watch 8" finishes; FAKE_SNAP_SLOW: it never does,
+    # and only "snap abort 8" ends it, undone, with no certbot.
     mkdir -p "$E/snapd"
     printf '#!/usr/bin/env bash\ndir=%q\n' "$E/snapd" > "$E/bin/snap"
     cat >> "$E/bin/snap" <<'STUB'
@@ -5247,12 +5249,24 @@ case $1 in
     list) [[ -e $dir/$2 ]] ;;
     install)
         name=${!#}
+        if [[ " $* " == *" --no-wait "* ]]; then echo Doing > "$dir/.change-8"; echo 8; exit 0; fi
         if [[ -n ${FAKE_SNAP_LATE:-} ]]; then touch "$dir/$name"; exit 1; fi
         if [[ -n ${FAKE_SNAP_ONCE:-} && ! -e $dir/.failed-once ]]; then touch "$dir/.failed-once"; exit 1; fi
         if [[ ${FAKE_SNAP_RC:-0} != 0 ]]; then exit "$FAKE_SNAP_RC"; fi
         touch "$dir/$name" ;;
-    changes) if [[ -n ${FAKE_SNAP_DOING:-} ]]; then printf 'ID  Status  Spawn  Ready  Summary\n7   Doing   today  -      Install "certbot" snap\n'; fi ;;
-    watch) if [[ -n ${FAKE_SNAP_DOING:-} ]]; then touch "$dir/certbot"; fi ;;
+    changes)
+        if [[ -n ${FAKE_SNAP_DOING:-} ]]; then printf 'ID  Status  Spawn  Ready  Summary\n7   Doing   today  -      Install "certbot" snap\n'; fi
+        if [[ -e $dir/.change-8 ]]; then printf 'ID  Status  Spawn  Ready  Summary\n8   %s   today  -      Install "certbot" snap\n' "$(cat "$dir/.change-8")"; fi ;;
+    watch)
+        if [[ $2 == 8 ]]; then
+            case $(cat "$dir/.change-8") in
+                Doing) if [[ -n ${FAKE_SNAP_SLOW:-} ]]; then sleep 37; exit 1; fi; touch "$dir/certbot"; echo Done > "$dir/.change-8" ;;
+                Abort) echo Undone > "$dir/.change-8" ;;
+            esac
+            exit 0
+        fi
+        if [[ -n ${FAKE_SNAP_DOING:-} ]]; then touch "$dir/certbot"; fi ;;
+    abort) if [[ $2 == 8 && $(cat "$dir/.change-8") == Doing ]]; then echo Abort > "$dir/.change-8"; fi ;;
     remove) rm -f "$dir/$2" ;;
     *) exit 0 ;;
 esac
@@ -11303,6 +11317,257 @@ test_g16_link_cert_with_another_key_in_one_plan() {
     [[ $before == "$(cert_all)" ]]; rc_is 'the port and the certificate are as before' 0 "$?"
     cert_kept port_share=yes link_cert=own; rc_is 'and both can be kept' 0 "$?"
     [[ $(served_now) == "$(pem_fp "$E/own-site/fullchain.pem")" ]]; rc_is 'and stay' 0 "$?"
+    stop_links_stub
+}
+# ---------- cert.get: the job that gets this tool's Let's Encrypt certificate, apart from using it ----------
+cg_server() {
+    # cg_server [address]: share_server with a public address (vpn.example.com by default), snap and apt that record what
+    # they are asked, and a certbot that "issues" the certificate in $E/le-new as Let's Encrypt would (FAKE_CERTBOT_FROM:
+    # another folder), runs this tool's hook as certbot does, and says in the log whether it got the CA lock's file
+    # descriptor from whoever ran it. FAKE_CERTBOT: rate (the weekly limit), unreachable, or slow (it never ends).
+    share_server
+    echo "${1:-vpn.example.com}" > "$E/cfg/domain"
+    : > "$E/cfg/.server-setup-started"
+    fake_snap
+    make_test_ca "${1:-vpn.example.com}" "$E/le-new" fullchain.pem privkey.pem 90
+    printf '#!/usr/bin/env bash\nle=%q E=%q\n' "$E/le" "$E" > "$E/certbot.stub"
+    cat >> "$E/certbot.stub" <<'STUB'
+if [[ $1 == --version ]]; then echo "certbot 5.9.0"; exit 0; fi
+echo "certbot $*" >> "$STUB_LOG"
+if [[ -e /proc/$$/fd/9 ]]; then echo 'certbot: the CA lock was held' >> "$STUB_LOG"; fi
+case ${FAKE_CERTBOT:-} in
+    rate) echo 'An unexpected error occurred: too many certificates (5) already issued for this exact set of identifiers in the last 168h0m0s, retry after 2026-11-12 04:12:00 UTC'; exit 1 ;;
+    unreachable) echo 'Timeout during connect (likely firewall problem)'; exit 1 ;;
+    slow) sleep 41; exit 0 ;;
+esac
+mkdir -p "$le/live/darban-ovpn-links" "$le/renewal"
+cp "${FAKE_CERTBOT_FROM:-$E/le-new}"/*.pem "$le/live/darban-ovpn-links/"
+[[ -s $le/renewal/darban-ovpn-links.conf ]] || echo 'authenticator = standalone' > "$le/renewal/darban-ovpn-links.conf"
+echo 'certbot: hook' >> "$STUB_LOG"
+bash "$E/manager.sh" reload-links </dev/null >/dev/null 2>&1
+exit 0
+STUB
+    chmod +x "$E/certbot.stub"
+    cp "$E/certbot.stub" "$E/bin/certbot"
+    cat > "$E/bin/apt-get" <<'STUB'
+#!/usr/bin/env bash
+echo "apt-get $*" >> "$STUB_LOG"
+wait=$(sed -n 's/.*DPkg::Lock::Timeout=\([0-9]*\).*/\1/p' <<<"$*")
+case " $* " in
+    *" update "*) exit 0 ;;
+    *" --download-only "*) if [[ -n ${FAKE_APT_SLOW:-} ]]; then sleep 43; fi; exit 0 ;;
+    *" install "*)
+        if [[ -n ${FAKE_APT_LOCKED:-} ]]; then sleep "${wait:-0}"; echo 'E: Could not get lock /var/lib/dpkg/lock-frontend'; exit 100; fi
+        if [[ -n ${FAKE_APT_FAIL:-} ]]; then exit 100; fi
+        echo 'dpkg: started' >> "$STUB_LOG"; sleep "${FAKE_DPKG_TIME:-0}"; echo 'dpkg: ended' >> "$STUB_LOG"
+        cp "${STUB_LOG%/*}/certbot.stub" "${STUB_LOG%/*}/bin/certbot" ;;
+esac
+exit 0
+STUB
+    chmod +x "$E/bin/apt-get"
+    printf '#!/usr/bin/env bash\nif [[ $1 == policy ]]; then echo "  Candidate: 2.9.0-1"; fi\n' > "$E/bin/apt-cache"
+    chmod +x "$E/bin/apt-cache"
+}
+cg_run() {
+    # cg_run [NAME=value]...: a cert.get job started, then run here to its end with those variables; CG_JSON is what
+    # job get --json says of it, CG_ID its ID, and CG_TOOK the seconds its process ran. Its temporary files go to
+    # $E/cg-tmp, which a job leaves empty.
+    local start
+    mkdir -p "$E/cg-tmp"
+    CG_ID=$(job_id_of "$(mgr job start cert.get)")
+    start=$SECONDS
+    env TMPDIR="$E/cg-tmp" "$@" bash "$E/manager.sh" job run "$CG_ID" cert.get >"$E/cg.out" 2>&1 </dev/null
+    CG_TOOK=$(( SECONDS - start ))
+    CG_JSON=$(mgr job get "$CG_ID" --json)
+}
+cg_left_running() { pgrep -f "sleep $1" >/dev/null; }
+test_cert_get_gets_it_and_the_links_keep_theirs() {
+    local before pid new renewed id
+    cg_server
+    new=$(pem_fp "$E/le-new/fullchain.pem")
+    before=$(cert_all) pid=$(cat "$LINKS_PIDFILE")
+    : > "$STUB_LOG"
+    cg_run
+    has 'the job is done' '"state":"done"' "$CG_JSON"
+    has 'in three steps' '"step":3,"steps":3' "$CG_JSON"
+    has 'it is new' '"outcome":"new"' "$CG_JSON"
+    has 'one of the 5 a week, as this server counts' '"counted":"yes"' "$CG_JSON"
+    has 'for the address it read' '"address":"vpn.example.com"' "$CG_JSON"
+    has 'with the day it ends' '"valid_until":"' "$CG_JSON"
+    has 'and its result' 'certificate vpn.example.com new' "$CG_JSON"
+    has 'it says how to use it' 'choose this one with link_cert=letsencrypt' "$CG_JSON"
+    lacks 'no path in what it says' "$E" "$CG_JSON"
+    grep -q 'certbot certonly --standalone' "$STUB_LOG"; rc_is 'certbot was asked' 0 "$?"
+    lacks 'without the CA lock' 'certbot: the CA lock was held' "$(cat "$STUB_LOG")"
+    grep -q ' vpn.example.com new$' "$E/varlib/link-certificates.log"; rc_is 'it is recorded in the weekly count' 0 "$?"
+    has 'certbot ran its hook' 'certbot: hook' "$(cat "$STUB_LOG")"
+    [[ $before == "$(cert_all)" ]]; rc_is 'the links keep theirs: no pair is made or switched' 0 "$?"
+    [[ $(cat "$LINKS_PIDFILE") == "$pid" ]]; rc_is 'the same link service' 0 "$?"
+    if grep -Eq 'systemctl (reload|restart|start) darban-links' "$STUB_LOG"; then result 0 'which was neither reloaded nor started'; else result 1 'which was neither reloaded nor started'; fi
+    [[ $(cert_choice letsencrypt) == '{"available":"yes","reason":null,"source":"letsencrypt"}' ]]; rc_is 'link_cert=letsencrypt can be chosen' 0 "$?"
+    id=$(g16_plan link_cert=letsencrypt)
+    mgr settings apply "$id" >/dev/null; rc_is 'it is applied' 0 "$?"
+    [[ $(served_now) == "$new" ]]; rc_is 'and the links answer with it' 0 "$?"
+    mgr settings rollback "$id" >/dev/null; rc_is 'it is rolled back' 0 "$?"
+    [[ $before == "$(cert_all)" ]]; rc_is 'and all is as before' 0 "$?"
+    cert_kept link_cert=letsencrypt; rc_is 'it is confirmed' 0 "$?"
+    [[ $(served_now) == "$new" ]]; rc_is 'and stays' 0 "$?"
+
+    # Two starts in a row: the second finds it here and not due, and asks nothing.
+    : > "$STUB_LOG"
+    cg_run
+    has 'a second start is done' '"state":"done"' "$CG_JSON"
+    has 'with the one that is here' '"outcome":"present"' "$CG_JSON"
+    has 'none of the 5 used' '"counted":"no"' "$CG_JSON"
+    lacks 'nothing was asked of Let'"'"'s Encrypt' 'certbot ' "$(cat "$STUB_LOG")"
+    [[ $(grep -c ' vpn.example.com ' "$E/varlib/link-certificates.log") == 1 ]]; rc_is 'and only one is counted' 0 "$?"
+
+    # One that is due is renewed, and reaches the links that use it through the hook, by a reload.
+    make_test_ca vpn.example.com "$E/le/live/darban-ovpn-links" fullchain.pem privkey.pem 1
+    make_test_ca vpn.example.com "$E/le-renewed" fullchain.pem privkey.pem 90
+    renewed=$(pem_fp "$E/le-renewed/fullchain.pem") pid=$(cat "$LINKS_PIDFILE")
+    : > "$STUB_LOG"
+    cg_run FAKE_CERTBOT_FROM="$E/le-renewed"
+    has 'one that is due is renewed' '"outcome":"renewed"' "$CG_JSON"
+    has 'a renewal is not counted' '"counted":"no"' "$CG_JSON"
+    grep -q 'certbot renew --non-interactive --cert-name darban-ovpn-links' "$STUB_LOG"; rc_is 'certbot renewed it' 0 "$?"
+    [[ $(served_now) == "$renewed" ]]; rc_is 'the links that use it answer with the renewed one' 0 "$?"
+    [[ $(cat "$LINKS_PIDFILE") == "$pid" ]]; rc_is 'without a restart' 0 "$?"
+
+    # While the links use another one, a renewal moves nothing.
+    cert_kept link_cert=self; rc_is 'the links take a self-signed one' 0 "$?"
+    before=$(cert_all) pid=$(cat "$LINKS_PIDFILE")
+    make_test_ca vpn.example.com "$E/le/live/darban-ovpn-links" fullchain.pem privkey.pem 1
+    : > "$STUB_LOG"
+    cg_run
+    has 'it is renewed' '"outcome":"renewed"' "$CG_JSON"
+    [[ $before == "$(cert_all)" && $(cat "$LINKS_PIDFILE") == "$pid" ]]; rc_is 'and the links keep theirs' 0 "$?"
+    if grep -Eq 'systemctl (reload|restart) darban-links' "$STUB_LOG"; then result 0 'their service is left alone'; else result 1 'their service is left alone'; fi
+    stop_links_stub
+}
+test_cert_get_while_a_change_of_settings_waits() {
+    local id before
+    cg_server
+    id=$(g16_plan verb=4)
+    mgr settings apply "$id" >/dev/null; rc_is 'a change waits' 0 "$?"
+    before=$(cert_all)
+    : > "$STUB_LOG"
+    cg_run
+    has 'the job is not held up' '"state":"done"' "$CG_JSON"
+    has 'and gets it' '"outcome":"new"' "$CG_JSON"
+    lacks 'without the CA lock' 'certbot: the CA lock was held' "$(cat "$STUB_LOG")"
+    ok_if 'the change still waits' test -s "$E/varlib/settings/pending/record"
+    [[ $before == "$(cert_all)" ]]; rc_is 'and nothing it touched changed' 0 "$?"
+    mgr settings rollback "$id" >/dev/null; rc_is 'it is rolled back' 0 "$?"
+    ok_if 'and the hook left no mark behind' test ! -e "$E/cfg/link-cert/refresh-due"
+    stop_links_stub
+}
+test_cert_get_ends_truthfully_when_it_fails() {
+    local out retry
+    cg_server
+    : > "$STUB_LOG"
+    cg_run FAKE_BUSY_TCP=80
+    has 'TCP 80 taken: failed' '"state":"failed"' "$CG_JSON"
+    has 'as a conflict' '"code":"conflict"' "$CG_JSON"
+    has 'told apart' '"reason":"port_80_taken"' "$CG_JSON"
+    lacks 'nothing was asked' 'certbot ' "$(cat "$STUB_LOG")"
+    cg_run FAKE_CERTBOT=rate
+    retry=$(date -u -d '2026-11-12 04:12:00 UTC' +%s)
+    has 'the weekly limit: failed' '"state":"failed"' "$CG_JSON"
+    has 'unavailable' '"code":"unavailable"' "$CG_JSON"
+    has 'told apart' '"reason":"rate_limited"' "$CG_JSON"
+    has 'with the time Let'"'"'s Encrypt gave' "\"retry_after\":\"$retry\"" "$CG_JSON"
+    has 'and says so' 'used up; the next one can be issued after 2026-11-12 04:12:00 UTC' "$CG_JSON"
+    cg_run FAKE_CERTBOT=unreachable
+    has 'not reached: told apart' '"reason":"unreachable"' "$CG_JSON"
+    has 'with what to check' 'TCP port 80 is open' "$CG_JSON"
+    lacks 'without the output of certbot' 'likely firewall problem' "$CG_JSON"
+    lacks 'nor a file of it' 'letsencrypt.log' "$CG_JSON"
+    rm -f "$E/bin/certbot"
+    cg_run FAKE_APT_FAIL=1
+    has 'no client: told apart' '"reason":"client_install"' "$CG_JSON"
+    cp "$E/certbot.stub" "$E/bin/certbot"
+    echo 10.0.0.5 > "$E/cfg/domain"
+    cg_run
+    has 'a private address: told apart' '"reason":"no_address"' "$CG_JSON"
+    echo vpn.example.com > "$E/cfg/domain"
+    cg_run FAKE_CERTBOT=slow DARBAN_TEST_CERT_GET_LIMIT=2
+    has 'the time ran out: told apart' '"reason":"time_out"' "$CG_JSON"
+    (( CG_TOOK <= 9 )); rc_is "it ended in time (${CG_TOOK} s)" 0 "$?"
+    ! cg_left_running 41; rc_is 'and certbot does not keep running' 0 "$?"
+    ok_if 'no failure got a certificate' test ! -s "$E/le/live/darban-ovpn-links/fullchain.pem"
+    ok_if 'nor a line in the weekly count' test ! -s "$E/varlib/link-certificates.log"
+    [[ -z $(ls -A "$E/cg-tmp") ]]; rc_is 'and no temporary file is left' 0 "$?"
+    # The menu: a refusal is a failure there too, and nothing is recorded as set.
+    out=$(FAKE_CERTBOT=rate in_manager eval 'capture_records r act_link_cert_set vpn.example.com letsencrypt; echo "rc=$? records=[$r]"')
+    has 'the menu says why' 'they are used up' "$out"
+    has 'and that the current one stays' 'The current certificate stays' "$out"
+    has 'it fails, and records nothing' 'rc=1 records=[]' "$out"
+    stop_links_stub
+}
+test_cert_get_keeps_its_limit_and_never_stops_dpkg() {
+    cg_server
+    rm -f "$E/bin/certbot"
+    : > "$STUB_LOG"
+    cg_run FAKE_APT_SLOW=1 DARBAN_TEST_CERT_GET_LIMIT=3 DARBAN_TEST_CERT_INSTALL_NEED=1
+    has 'a download that never ends: failed' '"state":"failed"' "$CG_JSON"
+    has 'when the time ran out' '"reason":"time_out"' "$CG_JSON"
+    (( CG_TOOK <= 10 )); rc_is "in time (${CG_TOOK} s)" 0 "$?"
+    lacks 'dpkg never started' 'dpkg: started' "$(cat "$STUB_LOG")"
+    ! cg_left_running 43; rc_is 'the download does not keep running' 0 "$?"
+    : > "$STUB_LOG"
+    cg_run DARBAN_TEST_CERT_GET_LIMIT=100
+    has 'too little time left to install: failed' '"reason":"time_out"' "$CG_JSON"
+    grep -q -- '--download-only install certbot' "$STUB_LOG"; rc_is 'the packages were downloaded' 0 "$?"
+    lacks 'but dpkg was not started' 'dpkg: started' "$(cat "$STUB_LOG")"
+    : > "$STUB_LOG"
+    cg_run FAKE_APT_LOCKED=1 DARBAN_TEST_CERT_GET_LIMIT=4 DARBAN_TEST_CERT_INSTALL_NEED=1
+    has 'another apt holds its lock: failed' '"reason":"time_out"' "$CG_JSON"
+    [[ $(sed -n 's/.*DPkg::Lock::Timeout=\([0-9]*\) .*--no-download install.*/\1/p' "$STUB_LOG") -le 3 ]]; rc_is 'apt waits for its lock only within the limit' 0 "$?"
+    (( CG_TOOK <= 8 )); rc_is "in time (${CG_TOOK} s)" 0 "$?"
+    : > "$STUB_LOG"
+    cg_run FAKE_DPKG_TIME=4 DARBAN_TEST_CERT_GET_LIMIT=4 DARBAN_TEST_CERT_INSTALL_NEED=2
+    has 'dpkg that runs past the limit is not stopped' 'dpkg: ended' "$(cat "$STUB_LOG")"
+    has 'and the job says the time ran out' '"reason":"time_out"' "$CG_JSON"
+    grep -q 'package certbot' "$E/cfg/.server-setup-started"; rc_is 'the certbot it installed is recorded for removal' 0 "$?"
+    # The snap: one that is late is aborted in snapd, and never counted as this tool's.
+    rm -f "$E/bin/certbot"
+    echo 203.0.113.9 > "$E/cfg/domain"
+    : > "$STUB_LOG"
+    cg_run FAKE_SNAP_SLOW=1 DARBAN_SNAP_UNDO=1 DARBAN_TEST_CERT_GET_LIMIT=4
+    has 'a snap install that is late: failed' '"reason":"time_out"' "$CG_JSON"
+    grep -q '^snap install --no-wait --classic certbot' "$STUB_LOG"; rc_is 'it was asked without waiting' 0 "$?"
+    grep -q '^snap abort 8' "$STUB_LOG"; rc_is 'and aborted in snapd' 0 "$?"
+    if grep -qx 'snap certbot' "$E/cfg/.server-setup-started"; then result 0 'it is not recorded as this tool'"'"'s'; else result 1 'it is not recorded as this tool'"'"'s'; fi
+    ok_if 'and nothing of it is there' test ! -e "$E/snapd/certbot"
+    (( CG_TOOK <= 10 )); rc_is "in time (${CG_TOOK} s)" 0 "$?"
+    ! cg_left_running 37; rc_is 'nothing of it keeps running' 0 "$?"
+    stop_links_stub
+}
+test_cert_get_killed_in_a_step_and_started_again() {
+    local step pid try
+    cg_server
+    for step in 1 2; do
+        rm -f "$E/bin/certbot"
+        if [[ $step == 2 ]]; then cp "$E/certbot.stub" "$E/bin/certbot"; fi
+        CG_ID=$(job_id_of "$(mgr job start cert.get)")
+        # A process group of its own, which the test can kill whole, as the job's process and what it runs.
+        setsid env FAKE_APT_SLOW=1 FAKE_CERTBOT=slow bash "$E/manager.sh" job run "$CG_ID" cert.get >/dev/null 2>&1 </dev/null &
+        pid=$!
+        for (( try = 0; try < 100; try++ )); do [[ $(mgr job get "$CG_ID" --json) == *"\"step\":$step,\"steps\":3"* ]] && break; sleep 0.1; done
+        has "step $step shows as the job runs" "\"step\":$step,\"steps\":3" "$(mgr job get "$CG_ID" --json)"
+        sleep 0.5
+        kill -9 -- "-$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+        # systemd stops what is left in the unit of a job whose process died: timeout runs in a group of its own.
+        pkill -f 'sleep 4[13]' || true
+        for (( try = 0; try < 50; try++ )); do [[ $(mgr job get "$CG_ID" --json) == *'"state":"interrupted"'* ]] && break; sleep 0.1; done
+        has "killed in step $step: interrupted" '"state":"interrupted"' "$(mgr job get "$CG_ID" --json)"
+        cp "$E/certbot.stub" "$E/bin/certbot"
+        cg_run
+        has "the next start after step $step works" '"state":"done"' "$CG_JSON"
+        rm -rf "$E/le/live" "$E/le/renewal"
+        : > "$E/varlib/link-certificates.log"
+    done
     stop_links_stub
 }
 test_g16_the_tool_is_not_uninstalled_while_a_change_waits() {

@@ -65,6 +65,13 @@ LINK_OWN_FILE=$LINK_PAIRS/own
 LINK_REFRESH_DUE=$LINK_PAIRS/refresh-due
 # What link_cert_choice found: the pair a source has for the links now, or why it has none.
 LCC_KIND='' LCC_CERT='' LCC_KEY='' LCC_REASON=''
+# The job cert.get (act_cert_get): all of it within 300 seconds. An install by apt starts only with CERT_INSTALL_NEED seconds
+# left: 60 for dpkg to unpack and set up certbot from the packages already downloaded, since dpkg is never stopped, and 60
+# for the request after it. The tests set less of both.
+CERT_GET_LIMIT=${DARBAN_TEST_CERT_GET_LIMIT:-300}
+CERT_INSTALL_NEED=${DARBAN_TEST_CERT_INSTALL_NEED:-120}
+# What le_cert_get found, and its deadline in SECONDS (0: none, as from the menu).
+LCG_OUTCOME='' LCG_CLIENT='' LCG_FILE='' LCG_COUNTED=no LCG_WHY='' LCG_RETRY='' LCG_DEADLINE=0
 # A test certificate from Let's Encrypt's staging server, which no browser trusts: a name of its own, so it never
 # replaces, renews or counts as the links' certificate.
 STAGING_CERT_NAME=darban-ovpn-links-staging

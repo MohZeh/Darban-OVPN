@@ -81,6 +81,9 @@ type Job struct {
 	Result  string   `json:"result,omitempty"`
 	Error   string   `json:"error,omitempty"`
 	Code    string   `json:"code,omitempty"`
+	// Facts are what the job found, by name, for a caller to tell outcomes apart that its result and its code share:
+	// cert.get says which certificate it got and why it failed (docs/design/jobs.md). Absent from a job without any.
+	Facts map[string]string `json:"facts,omitempty"`
 }
 
 // API is the job as the machine interface says it (api/v1, jobs.get).
@@ -90,7 +93,7 @@ func (j Job) API() v1.Job {
 		out = []string{}
 	}
 	return v1.Job{ID: j.ID, Kind: j.Kind, State: j.State, Step: j.Step, Steps: j.Steps, Percent: j.Percent, Output: out,
-		Started: j.Started, Ended: j.Ended, Result: j.Result, Error: j.Error, Code: j.Code}
+		Started: j.Started, Ended: j.Ended, Result: j.Result, Error: j.Error, Code: j.Code, Facts: j.Facts}
 }
 
 // Live is whether the job has not ended: it is queued or running.
@@ -102,7 +105,11 @@ var (
 	actorPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]{0,31}$`)
 	genPattern   = regexp.MustCompile(`^[A-Za-z0-9:._-]{0,64}$`)
 	codePattern  = regexp.MustCompile(`^[a-z][a-z_]{0,31}$`)
+	factPattern  = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 )
+
+// MaxFacts is the most facts a job keeps; a fact's value is cleaned like a line of output (Clean).
+const MaxFacts = 16
 
 // ValidID is whether s can be the ID of a job.
 func ValidID(s string) bool { return idPattern.MatchString(s) }
@@ -404,6 +411,29 @@ func (s *Store) Finish(id, result string) (Job, error) {
 	return s.update(id, func(j *Job) error {
 		hundred := 100
 		j.State, j.Step, j.Percent, j.Ended, j.Result = Done, j.Steps, &hundred, s.Now(), Clean(result)
+		return nil
+	})
+}
+
+// Fact says what the job found under a name, cleaned (Clean). A name that is there already takes the new value; an
+// empty value removes it.
+func (s *Store) Fact(id, name, value string) (Job, error) {
+	if !factPattern.MatchString(name) {
+		return Job{}, errors.New("invalid")
+	}
+	return s.update(id, func(j *Job) error {
+		value = Clean(value)
+		if value == "" {
+			delete(j.Facts, name)
+			return nil
+		}
+		if _, there := j.Facts[name]; !there && len(j.Facts) >= MaxFacts {
+			return errors.New("invalid")
+		}
+		if j.Facts == nil {
+			j.Facts = map[string]string{}
+		}
+		j.Facts[name] = value
 		return nil
 	})
 }

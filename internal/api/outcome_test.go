@@ -322,6 +322,7 @@ func TestEveryVerbThatActsKnowsADeadCommand(t *testing.T) {
 		{"shares.end", fmt.Sprintf(`{"share":%q}`, key)},
 		{"settings.set", `{"changes":[{"key":"link_hours","value":"6"}]}`},
 		{"settings.apply", plan}, {"settings.confirm", plan}, {"dns.refresh", `{}`}, {"geo.refresh", `{}`},
+		{"cert.get", `{}`},
 	}
 	for i, c := range verbs {
 		resp := srv.withID(srv.owner, c.verb, c.verb, c.params)

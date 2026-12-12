@@ -48,7 +48,7 @@ services is below.
 | `self` | a self-signed pair the apply makes | there is a server address |
 
 A plan asks nothing of the network, so `letsencrypt` without a good certificate here is `unavailable`, and says to get it
-first. The checks are the menu's (`link_cert_choice`, `cert_state`). `darban settings certs` runs the same checks for all
+first: from the menu, or with the job `cert.get`, which gets it and changes nothing the links use (`docs/design/jobs.md`). The checks are the menu's (`link_cert_choice`, `cert_state`). `darban settings certs` runs the same checks for all
 four and gives a word for each that cannot be chosen: `not_set`, `missing`, `unreadable`, `ended`, `key_mismatch`,
 `wrong_address`, `not_trusted`, `none_here` or `no_address`; `settings.get` hands these on. Choosing the source in use
 again is a change when it was renewed there, and nothing to change otherwise.
@@ -238,7 +238,8 @@ before that too.
 | Server address (`act_set_domain`) | the address file | refused |
 | The settings of the menu that restart OpenVPN (`new_conf_file`, `conf_apply`), port sharing | `server.conf` | refused |
 | A restore of the CA (`act_restore_apply`) | all of them | refused |
-| The certificate of the link page, from the menu or as `cert.get` (`act_link_cert_set`) | the pair in use | refused, before anything is asked of the network |
+| The certificate of the link page, from the menu (`act_link_cert_set`) | the pair in use | refused, before anything is asked of the network |
+| Getting this tool's Let's Encrypt certificate, the job `cert.get` (`act_cert_get`) | nothing of a change: certbot's or acme.sh's own folder | not held up, and holds up nothing; a renewal it brings is put off by the hook (below) |
 | A new link (`ensure_link_cert`) | the pair in use, when it is renewed or cannot be used | the link is made with the pair in use, also when the certificate is not for the address that waits; only one that is missing or ended refuses it |
 | A renewal: certbot's hook, acme.sh's reload command (`darban reload-links`) | the pair in use | put off, exit 0 (below) |
 | Update the lists, as a job or from the menu | NAT, the settings file | refused |

@@ -197,19 +197,22 @@ const (
 
 // Job is one long-running job (G15): a refresh, a backup, a restore, an update. State is queued, running, done, failed
 // or interrupted. Output is its last lines, never a token or a link's address. Percent is null when not known; Error and Code are a failed job's.
+// Facts are what the job found, by name, for the outcomes its result and code do not tell apart; absent when none
+// (cert.get: address, outcome, valid_until, counted, reason, retry_after; docs/design/jobs.md).
 type Job struct {
-	ID      string   `json:"id"`
-	Kind    string   `json:"kind"`
-	State   string   `json:"state"`
-	Step    int      `json:"step"`
-	Steps   int      `json:"steps"`
-	Percent *int     `json:"percent"`
-	Output  []string `json:"output"`
-	Started int64    `json:"started"`
-	Ended   int64    `json:"ended,omitempty"`
-	Result  string   `json:"result,omitempty"`
-	Error   string   `json:"error,omitempty"`
-	Code    string   `json:"code,omitempty"`
+	ID      string            `json:"id"`
+	Kind    string            `json:"kind"`
+	State   string            `json:"state"`
+	Step    int               `json:"step"`
+	Steps   int               `json:"steps"`
+	Percent *int              `json:"percent"`
+	Output  []string          `json:"output"`
+	Started int64             `json:"started"`
+	Ended   int64             `json:"ended,omitempty"`
+	Result  string            `json:"result,omitempty"`
+	Error   string            `json:"error,omitempty"`
+	Code    string            `json:"code,omitempty"`
+	Facts   map[string]string `json:"facts,omitempty"`
 }
 
 // JobsListParams are jobs.list's: a state, or "" for all.

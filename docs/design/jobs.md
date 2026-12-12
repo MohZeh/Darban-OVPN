@@ -13,7 +13,7 @@ interface are wired to it in G8b and G8c.
 | `geo.refresh` | `act_update_lists`: the list of each blocked country | one for each country |
 | `dns.refresh` | `act_update_name_lists`: each name list that is on | one for each list |
 | `backup.now` | `act_backup_now` | 1 |
-| `cert.get` | `act_link_cert_set <address> letsencrypt` | 1 |
+| `cert.get` | `act_cert_get`: gets this tool's Let's Encrypt certificate, or renews it when it is due, and keeps it ready; the links keep theirs | 3: the client is made ready, Let's Encrypt is asked, it is ready |
 | `update.run [version]` | `act_update_install`, for the latest release when no version is given | 1 |
 | `restore.run FILE --ca-fingerprint SHA256 [--accept-unverified]` | `scr_restore_from`, as `darban restore` runs it | 4: the backup is checked, the new folders are staged, the swaps and the commit, the cleanup |
 | `restore.resume`, `restore.rollback` | `act_restore_resume`, `act_restore_rollback` | 1 |
@@ -23,6 +23,56 @@ The restore job is the restore of `darban restore`, with its checks, its journal
 the only difference is that nobody is asked, so `scr_restore_from` takes `--confirmed` and `--accept-unverified`, which
 it refuses unless it runs as a job. The one who starts the job has said yes, and a restore that cannot know what was
 revoked after the backup is refused unless they said so too.
+
+## cert.get: getting the certificate apart from using it
+
+Up to v1.1 `cert.get` ran `act_link_cert_set <address> letsencrypt`: it got the certificate and put it in use at once,
+and a refusal by Let's Encrypt ended it `done`. It now only gets it, so that a change of `link_cert` spends its 120
+seconds on checking, not on the network: `le_cert_get` runs certbot or acme.sh and ends with the files in their own
+folder (certbot's live folder, or acme.sh's folder for the links). It makes, switches and serves no pair of the links,
+starts or reloads no service, and takes no CA lock. `link_cert=letsencrypt`, planned, applied and confirmed, then puts it
+in use. The menu calls both, one after the other (`get_trusted_cert_now` is `le_cert_get` then `le_cert_use`), with the
+same screens and texts as before; its refusal is now a failure there too, and records no setting.
+
+- **The address** is read once, at the start. The certificate is for that address, which the end says (`address`), and
+  a plan checks it against the address of its own moment (`link_cert_choice`), so an address changed meanwhile can only
+  make it not chosen, never wrong.
+- **One that is here** (certbot's or acme.sh's, for this address, valid for as long as a link lasts, with more than a
+  third of its life left, as certbot and acme.sh count it) ends the job at once: `present`, nothing asked, none of the 5
+  used. So two starts in a row never use two; the job lock allows one at a time.
+- **A renewal** reaches the links when they use this tool's certificate, through certbot's hook or acme.sh's reload
+  command (`darban reload-links`), also when the job asked for it. When they use another one, nothing moves:
+  `reload_links_locked` reloads no service for a pair that did not change unless the links use this tool's certificate.
+  While a change of settings waits the hook puts it off with its mark, as for any renewal.
+- **The deadline** is one, `CERT_GET_LIMIT` (300 seconds) for the whole job. What goes over the network runs under
+  `timeout` with what is left of it (`cert_limited`); `timeout` stops its whole process group, so certbot's or acme.sh's
+  listener goes with it and TCP 80 is free again. This tool opens no firewall rule for the request (its input chain
+  accepts), so none is left to close. dpkg is never stopped, since that leaves apt broken: the packages are downloaded
+  first, under the deadline, and the install (`--no-download`) starts only while `CERT_INSTALL_NEED` (120 seconds) is
+  left, 60 for dpkg and 60 for the request; apt's wait for its lock (`DPkg::Lock::Timeout`) is what is left minus those
+  120 seconds, never more than 120. The job may outlast the deadline only by a dpkg that was given its 60 seconds and
+  took longer, and by the five seconds `timeout` gives before it kills. The snap is asked for without waiting
+  (`snap install --no-wait`) and watched until 30 seconds before the end; a change not done by then is aborted in
+  snapd, which undoes it, and is waited for in those 30 seconds. Only a change of this job that ended `Done` is
+  recorded as this tool's certbot; one undone, or still going, is not.
+- **Effects.** An installed client is no effect of the job: it is preparation that a retry finds and does not repeat,
+  and Remove everything knows it (`record_added`). A failed job that installed one is `failed`. A certificate that
+  Let's Encrypt issued is the effect: the job then ends `done`, except when acme.sh got it and could not put it in its
+  folder, which ends as `Done in part` (`ACT_PARTIAL`), the way of every kind, and the next start puts it there without
+  a new request. A request stopped by the deadline counts nothing, as this server counts only what it has.
+- **Facts.** A job may say what it found by name, `facts` of `jobs.get` (`darban-core job fact`), for outcomes its result
+  and code do not tell apart; a job without any has none. `cert.get` gives `address`; when done, `outcome` (`new`,
+  `renewed` or `present`), `valid_until` (an epoch) and `counted` (`yes` when it is one of the 5 a week, as this server
+  counts); when failed, `reason`: `port_80_taken` (code `conflict`), `unreachable` (Let's Encrypt could not reach the
+  server: its firewall or its address), `rate_limited` (with `retry_after`, an epoch, when Let's Encrypt gave one),
+  `client_install`, `time_out`, `no_address` (no public address), `not_kept`; each of these is `unavailable`. A panel
+  shows any other word as a failure without a reason. No text of a step or of the end names a path or a key, and what
+  certbot or acme.sh said is never passed on as it is.
+- **A job stopped half way** (its process killed, or a restart) is `interrupted`, as any job, and the next start works:
+  certbot's and apt's locks go with their processes, a temporary file of the request is in the job's own temporary
+  folder, and a snap change that went on is watched again, not asked for anew.
+- **From the command line**, `darban job start cert.get` no longer changes the links' certificate: use the menu
+  (Settings › 5), or `darban settings plan link_cert=letsencrypt` after it. Nothing in this tool started it otherwise.
 
 ## The contract
 
@@ -98,7 +148,7 @@ The only thing a job holds for its whole life is its run lock, which nobody wait
 `darban job get ID [--json]` and `darban job list [--state S] [--json]` read it; `--json` is the document of
 `jobs.get` and `jobs.list` of api/v1: the kind, the state (`queued`, `running`, `done`, `failed` or `interrupted`), the
 step N of M and the percent when it is known (a job of several steps knows the part that is behind it), the last lines of
-output, the result, and the error with its code. A line of output is cleaned before it is kept: without colours, without
+output, the result, the error with its code, and the facts the job gave (above, `cert.get`). A line of output is cleaned before it is kept: without colours, without
 the address of a link or of anything else that has a scheme, and without a word of 40 characters or more, which a link's
 token is, or a value that follows `token=`, `password=` and the like. A failed job's code is one of api/v1's names:
 `invalid`, `conflict`, `not_found`, `unavailable` or `internal`.
