@@ -1464,7 +1464,11 @@ cert_job() {
     printf '%s\n' "$json" | tee "$LOG/cert-job-$1.json"
 }
 systemctl set-environment "REQUESTS_CA_BUNDLE=$REQUESTS_CA_BUNDLE"
-cert_job present >/dev/null
+# A certificate counts as here only when the system trusts its issuer, as it trusts Let's Encrypt's: Pebble makes a
+# root of its own each run, which its management port gives, so it is trusted for these two jobs only.
+curl -fsS --max-time 10 --cacert "$REQUESTS_CA_BUNDLE" https://localhost:15000/roots/0 -o /usr/local/share/ca-certificates/darban-pebble.crt
+update-ca-certificates >/dev/null 2>&1
+cert_job present
 grep -F '"state":"done"' "$LOG/cert-job-present.json" >/dev/null
 grep -F '"outcome":"present"' "$LOG/cert-job-present.json" >/dev/null
 grep -F '"counted":"no"' "$LOG/cert-job-present.json" >/dev/null
@@ -1473,7 +1477,7 @@ echo 'PASS: cert.get with a certificate that is here and not due ends at once, w
 # new one reaches them through the hook, by a reload.
 certbot delete --non-interactive --cert-name darban-ovpn-links >"$LOG/le-delete.log" 2>&1
 before=$(link_fp) before_pid=$(systemctl show -p MainPID --value darban-links.service)
-cert_job new >/dev/null
+cert_job new
 grep -F '"state":"done"' "$LOG/cert-job-new.json" >/dev/null
 grep -F '"outcome":"new"' "$LOG/cert-job-new.json" >/dev/null
 grep -F '"counted":"yes"' "$LOG/cert-job-new.json" >/dev/null
@@ -1489,6 +1493,8 @@ done
 [[ $(systemctl show -p MainPID --value darban-links.service) == "$before_pid" ]] || { echo 'FAIL: the link service was restarted by cert.get.'; exit 1; }
 if ss -H -ltn 'sport = :80' | grep -q .; then echo 'FAIL: something still listens on TCP 80 after cert.get.'; exit 1; fi
 systemctl unset-environment REQUESTS_CA_BUNDLE
+rm -f /usr/local/share/ca-certificates/darban-pebble.crt
+update-ca-certificates --fresh >/dev/null 2>&1
 echo "PASS: cert.get gets a new certificate from Pebble through systemd-run, and the links that use this tool's take it by a reload."
 cp "$LOG/domain.before" /etc/darban/domain
 # A hook of another certificate, which nothing of this tool may touch.
