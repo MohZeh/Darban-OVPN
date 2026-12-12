@@ -11400,6 +11400,7 @@ test_cert_get_gets_it_and_the_links_keep_theirs() {
     grep -q 'certbot certonly --standalone' "$STUB_LOG"; rc_is 'certbot was asked' 0 "$?"
     lacks 'without the CA lock' 'certbot: the CA lock was held' "$(cat "$STUB_LOG")"
     grep -q ' vpn.example.com new$' "$E/varlib/link-certificates.log"; rc_is 'it is recorded in the weekly count' 0 "$?"
+    grep -qx 'certbot_cert darban-ovpn-links' "$E/cfg/.server-setup-started"; rc_is 'and for Remove everything, though the links never took it' 0 "$?"
     has 'certbot ran its hook' 'certbot: hook' "$(cat "$STUB_LOG")"
     [[ $before == "$(cert_all)" ]]; rc_is 'the links keep theirs: no pair is made or switched' 0 "$?"
     [[ $(cat "$LINKS_PIDFILE") == "$pid" ]]; rc_is 'the same link service' 0 "$?"

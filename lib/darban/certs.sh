@@ -296,6 +296,9 @@ le_cert_by_certbot() {
         LCG_WHY=not_kept
         return 1
     fi
+    # Recorded once it is there, as the staging test's is, so Remove everything deletes it with its renewal file also
+    # when the links never took it. acme.sh's is in its folder, which the record of acme_install covers.
+    record_added "certbot_cert $CERT_NAME"
     le_cert_outcome "$host" "$renewing" "$before" "$after"
 }
 le_cert_by_acme() {

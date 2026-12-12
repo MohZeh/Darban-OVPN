@@ -235,8 +235,9 @@ func TestARefreshIsAJob(t *testing.T) {
 	if resp := srv.panel(srv.owner, "cert.get", `{}`); resp.Error != "busy" {
 		t.Errorf("cert.get while another job runs: %+v", resp)
 	}
-	// cert.get takes no parameter, and starts the job of that kind.
-	if resp := srv.panel(srv.owner, "cert.get", `{"address":"vpn.example.com"}`); resp.Error != "invalid" {
+	// cert.get takes no parameter: the frame refuses an unknown key, as for every verb (bad_request); it starts the job
+	// of that kind.
+	if resp := srv.panel(srv.owner, "cert.get", `{"address":"vpn.example.com"}`); resp.Error != "bad_request" {
 		t.Errorf("cert.get with a parameter: %+v", resp)
 	}
 	srv.answer = `{"version":1,"kind":"result","command":"job start","status":"ok","exit":0,"reason":null,"records":[` +
