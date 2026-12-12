@@ -66,23 +66,50 @@ install_certbot() {
     # install_certbot <minimum version>: Ubuntu's own package when it is new enough; otherwise the Certbot
     # project's snap. A server without snap gets Ubuntu's package only, and acme.sh when that is not enough
     # (cert_client). How long each part took goes to the journal (journalctl -t darban), so a slow one shows
-    # where the time went.
-    local need=$1 start rc=0
+    # where the time went. Under the deadline of le_cert_get (cert_limited), apt downloads the packages first, under
+    # the deadline, since stopping a download leaves apt as it was; dpkg, which unpacks and sets them up, is never
+    # stopped, since that leaves apt broken: it starts only while CERT_INSTALL_NEED seconds are left, and apt's wait for
+    # its lock ends that early too. The snap is installed without waiting and aborted in snapd when it is late
+    # (darban_snap_install_certbot). LCG_WHY is time_out when the time ran out.
+    local need=$1 start rc=0 err=''
     start=$SECONDS
-    apt-get -o DPkg::Lock::Timeout=120 -qq update >/dev/null || rc=$?
+    cert_limited apt-get -o DPkg::Lock::Timeout="$(cert_apt_wait 0)" -qq update >/dev/null || rc=$?
     audit "certbot install, apt update: $((SECONDS - start)) s, exit $rc"
     rc=0
     start=$SECONDS
     if [[ $need == 0 ]] || ! have_snap; then
         info "Installing certbot from Ubuntu${S_ELL}"
-        apt-get -o DPkg::Lock::Timeout=120 -y -q --no-install-recommends install certbot >/dev/null || rc=$?
+        if (( LCG_DEADLINE )); then
+            # What apt says is kept apart: a job shows its own words, and apt's tell only whether its lock was free.
+            err=$(mktemp) || return 1
+            darban_tmp_register "$err"
+            cert_limited apt-get -o DPkg::Lock::Timeout="$(cert_apt_wait 0)" -y -q --no-install-recommends --download-only install certbot >/dev/null 2>"$err" || rc=$?
+            if (( rc == 0 && $(cert_left) < CERT_INSTALL_NEED )); then
+                info "certbot was downloaded, but too little time is left to install it safely; the next try installs it."
+                rc=124
+            fi
+            if (( rc == 0 )); then
+                apt-get -o DPkg::Lock::Timeout="$(cert_apt_wait "$CERT_INSTALL_NEED")" -y -q --no-install-recommends --no-download install certbot >/dev/null 2>"$err" || rc=$?
+            fi
+            # The download, or the wait for another apt or dpkg to end, took the time the install needed.
+            if (( rc != 0 )) && { (( $(cert_left) <= CERT_INSTALL_NEED )) || grep -q 'Could not get lock' "$err"; }; then LCG_WHY=time_out; fi
+            rm -f -- "$err"
+        else
+            apt-get -o DPkg::Lock::Timeout=120 -y -q --no-install-recommends install certbot >/dev/null || rc=$?
+        fi
         audit "certbot from apt: $((SECONDS - start)) s, exit $rc"
         (( rc == 0 )) || return 1
         record_added 'package certbot'
     else
         info "Installing certbot from the Certbot project (snap)${S_ELL}"
         # Recorded for removal only when this install put it here; one that was there is only refreshed.
-        darban_snap_install_certbot "$CONFIG_DIR/.server-setup-started" || rc=$?
+        if (( LCG_DEADLINE )); then
+            DARBAN_SNAP_LATE=0
+            darban_snap_install_certbot "$CONFIG_DIR/.server-setup-started" "$(cert_left)" || rc=$?
+            if (( rc != 0 && DARBAN_SNAP_LATE )); then LCG_WHY=time_out; fi
+        else
+            darban_snap_install_certbot "$CONFIG_DIR/.server-setup-started" || rc=$?
+        fi
         audit "certbot from the snap store: $((SECONDS - start)) s, exit $rc"
         (( rc == 0 )) || return 1
     fi
@@ -119,11 +146,81 @@ trusted_cert_question() {
     (( CHOSEN == 1 ))
 }
 get_trusted_cert_now() {
-    # get_trusted_cert_now <host>: get_trusted_cert once the person chose it: nothing is asked.
-    local host=$1 need=0 certbot renewing=0 client
+    # get_trusted_cert_now <host>: get_trusted_cert once the person chose it: nothing is asked. It gets the certificate,
+    # then the links take it.
+    le_cert_get "$1" || return
+    le_cert_use "$1"
+}
+
+# ---------- getting this tool's Let's Encrypt certificate, apart from using it ----------
+# Getting it (le_cert_get) runs certbot or acme.sh and ends with the files in their own folder: certbot's live folder,
+# or acme.sh's folder for the links. It makes, switches and serves no pair of the links, starts or reloads no service,
+# and takes no CA lock, so a change of settings that waits never blocks it, nor it the change. Using it (le_cert_use)
+# puts it in use. The menu does both, one after the other; the job cert.get (act_cert_get) only gets it, and
+# link_cert=letsencrypt then takes it. A renewal reaches links that use it through certbot's hook or acme.sh's reload
+# command, darban reload-links, whoever asked for it.
+# The job has one deadline for everything, CERT_GET_LIMIT seconds (config.sh): what runs on the network runs under what is
+# left of it (cert_limited); dpkg and snapd, which must not be stopped half way, are handled in install_certbot.
+cert_left() {
+    # The seconds left before the deadline, or a large number when there is none.
+    if (( LCG_DEADLINE )); then printf '%s\n' "$(( LCG_DEADLINE - SECONDS ))"; else printf '999999\n'; fi
+}
+cert_time_up() { (( LCG_DEADLINE && SECONDS >= LCG_DEADLINE )); }
+cert_limited() {
+    # cert_limited <command> [argument]...: the command under what is left of the deadline, or as it is without one. timeout
+    # stops its whole process group, so a helper it started (certbot's or acme.sh's listener on TCP 80) goes with it, and
+    # TCP 80 is free again. 124 when no time is left, or it was stopped.
+    local left
+    if (( ! LCG_DEADLINE )); then "$@"; return; fi
+    left=$(( LCG_DEADLINE - SECONDS ))
+    (( left > 0 )) || return 124
+    timeout -k 5 "$left" "$@"
+}
+cert_apt_wait() {
+    # cert_apt_wait <seconds kept back>: how long apt may wait for its lock: 120 seconds, and under a deadline no longer
+    # than it leaves after those seconds.
+    local left
+    if (( ! LCG_DEADLINE )); then printf '120\n'; return; fi
+    left=$(( LCG_DEADLINE - SECONDS - $1 ))
+    if (( left > 120 )); then left=120; fi
+    if (( left < 0 )); then left=0; fi
+    printf '%s\n' "$left"
+}
+le_cert_present() {
+    # le_cert_present <host>: the Let's Encrypt certificate this tool got, certbot's or acme.sh's, serves host for as long as
+    # a link lasts and is not due for renewal: more than a third of its life is left, as certbot and acme.sh count it. Sets
+    # LCG_CLIENT and LCG_FILE.
+    local now
+    link_cert_choice "$1" letsencrypt || return 1
+    darban_cert_facts "$LCC_CERT" || return 1
+    now=$(date -u +%s)
+    [[ $DCF_NOT_BEFORE =~ ^[0-9]+$ && $DCF_NOT_AFTER =~ ^[0-9]+$ ]] || return 1
+    (( (DCF_NOT_AFTER - now) * 3 > DCF_NOT_AFTER - DCF_NOT_BEFORE )) || return 1
+    if [[ $LCC_KIND == acme.sh ]]; then LCG_CLIENT=acme.sh; else LCG_CLIENT=certbot; fi
+    LCG_FILE=$LCC_CERT
+}
+le_cert_get() {
+    # le_cert_get <host> [limit in seconds]: this tool's Let's Encrypt certificate for host, got, or renewed when it is due,
+    # in its own folder; nothing of the links changes. Then LCG_OUTCOME is new, renewed or present (one that is here and not
+    # due: nothing is asked of Let's Encrypt), LCG_COUNTED yes when it is one of the 5 a week as this server counts them
+    # (issue_budget), and LCG_CLIENT and LCG_FILE say which. On a failure LCG_WHY says why in one word: no_address,
+    # port_80_taken, client_install, unreachable (Let's Encrypt could not reach this server: its firewall, or the address),
+    # rate_limited (with LCG_RETRY, the time Let's Encrypt gave), time_out or not_kept; ACT_PARTIAL when it was issued but
+    # not kept. The job's steps: 1 the client is made ready, 2 Let's Encrypt is asked, 3 it is ready. A step that is not
+    # needed passes at once, so there are always three.
+    local host=$1 limit=${2:-0} need=0 certbot='' renewing=0 client rc=0
     local -a target
+    LCG_OUTCOME='' LCG_CLIENT='' LCG_FILE='' LCG_COUNTED=no LCG_WHY='' LCG_RETRY='' LCG_DEADLINE=0
+    if (( limit > 0 )); then LCG_DEADLINE=$(( SECONDS + limit )); fi
+    job_step 1 3
+    if [[ -z $host ]] || ! valid_endpoint "$host" || { host_is_ip "$host" && is_private_ip "$host"; }; then LCG_WHY=no_address; return 1; fi
+    if le_cert_present "$host"; then
+        LCG_OUTCOME=present
+        job_step 2 3
+        job_step 3 3
+        return 0
+    fi
     if host_is_ip "$host"; then
-        is_private_ip "$host" && return 1
         need=$CERTBOT_IP_MIN
         target=(--preferred-profile shortlived --ip-address "$host")
     else
@@ -136,12 +233,17 @@ get_trusted_cert_now() {
     elif [[ $need != 0 ]]; then
         info "For an IP address it lasts six days, and a new one is requested when a link needs it. It needs certbot $CERTBOT_IP_MIN or newer, from the Certbot project."
     fi
-    if tcp_port_taken 80; then warn "TCP port 80 is used by $(safe_text "$(tcp_port_program 80)"), so $client cannot answer on it."; return 1; fi
+    if tcp_port_taken 80; then warn "TCP port 80 is used by $(safe_text "$(tcp_port_program 80)"), so $client cannot answer on it."; LCG_WHY=port_80_taken; return 1; fi
     if [[ $client == certbot ]] && ! certbot=$(find_certbot "$need"); then
         if install_certbot "$need" && certbot=$(find_certbot "$need"); then
             :
+        elif [[ $LCG_WHY == time_out ]] || cert_time_up; then
+            warn 'The time ran out before certbot was installed.'
+            LCG_WHY=time_out
+            return 1
         elif have_snap; then
             warn 'Could not install certbot.'
+            LCG_WHY=client_install
             return 1
         else
             info "certbot could not be installed on this server, and it has no snap. acme.sh gets the certificate instead."
@@ -149,19 +251,27 @@ get_trusted_cert_now() {
             acme_cert_known "$ACME_DATA" "$host" && renewing=1
         fi
     fi
-    if [[ $client == acme.sh ]]; then
-        get_acme_cert "$host" "$renewing"
-        return
+    if [[ $client == acme.sh ]] && ! acme_install; then
+        if cert_time_up; then LCG_WHY=time_out; else LCG_WHY=client_install; fi
+        return 1
     fi
-    local live=$LE_DIR/live/$CERT_NAME/fullchain.pem before after out used next rc=0 kind=new
+    job_step 2 3
+    if [[ $client == acme.sh ]]; then le_cert_by_acme "$host" "$renewing" || rc=$?; else le_cert_by_certbot "$host" "$certbot" "$renewing" "${target[@]}" || rc=$?; fi
+    (( rc == 0 )) || return "$rc"
+    job_step 3 3
+}
+le_cert_by_certbot() {
+    # le_cert_by_certbot <host> <certbot> <renewing 0|1> <target>...: le_cert_get's request by certbot.
+    local host=$1 certbot=$2 renewing=$3 live=$LE_DIR/live/$CERT_NAME/fullchain.pem before after out used next rc=0
+    shift 3
     before=$(cert_fingerprint "$live")
-    out=$(mktemp) || return 1
+    out=$(mktemp) || { LCG_WHY=not_kept; return 1; }
+    darban_tmp_register "$out"
     if (( renewing )); then
         set_link_renew_hook present || true
         # Nothing is done when it is not due yet.
-        kind=renew
         info "Renewing the certificate for $host${S_ELL}"
-        "$certbot" renew --non-interactive --cert-name "$CERT_NAME" --no-random-sleep-on-renew >"$out" 2>&1 || rc=$?
+        cert_limited "$certbot" renew --non-interactive --cert-name "$CERT_NAME" --no-random-sleep-on-renew >"$out" 2>&1 || rc=$?
     else
         # This server's record is only an estimate: Let's Encrypt keeps the count, and refuses with its own time
         # when the week is used up. A refused request changes nothing here, so it is asked anyway.
@@ -170,39 +280,122 @@ get_trusted_cert_now() {
             warn "This server recorded $used new certificates for $host in the last 7 days. Let's Encrypt gives 5 a week for the same address, one more every 34 hours, so it may refuse until about $(date -u -d "@$next" '+%Y-%m-%d %H:%M UTC'). Asking anyway."
         fi
         info "Requesting a certificate for $host${S_ELL}"
-        "$certbot" certonly --standalone --non-interactive --agree-tos --register-unsafely-without-email --cert-name "$CERT_NAME" \
-            "${target[@]}" --deploy-hook "$SBIN_DIR/darban reload-links" >"$out" 2>&1 || rc=$?
+        cert_limited "$certbot" certonly --standalone --non-interactive --agree-tos --register-unsafely-without-email --cert-name "$CERT_NAME" \
+            "$@" --deploy-hook "$SBIN_DIR/darban reload-links" >"$out" 2>&1 || rc=$?
     fi
     if (( rc != 0 )); then
-        explain_certbot_failure "$out" certbot
+        le_cert_failed "$out" certbot
         rm -f -- "$out"
         return 1
     fi
     rm -f -- "$out"
+    LCG_CLIENT=certbot LCG_FILE=$live
     after=$(cert_fingerprint "$live")
-    if [[ -n $after && $after != "$before" ]]; then
-        log_link_cert_issue "$host" "$kind"
-        if [[ $kind == renew ]]; then
-            use_own_cert "Renewed: the certificate for $host is valid until $(cert_end_date "$live")."
+    if [[ -z $after ]]; then
+        warn "certbot ended well, but this tool's certificate is not in its folder."
+        LCG_WHY=not_kept
+        return 1
+    fi
+    # Recorded once it is there, as the staging test's is, so Remove everything deletes it with its renewal file also
+    # when the links never took it. acme.sh's is in its folder, which the record of acme_install covers.
+    record_added "certbot_cert $CERT_NAME"
+    le_cert_outcome "$host" "$renewing" "$before" "$after"
+}
+le_cert_by_acme() {
+    # le_cert_by_acme <host> <renewing 0|1>: le_cert_get's request by acme.sh, recorded in the weekly count like certbot's.
+    local host=$1 renewing=$2 before after out rc=0
+    before=$(cert_fingerprint "$ACME_LINKS_DIR/fullchain.pem")
+    out=$(mktemp) || { LCG_WHY=not_kept; return 1; }
+    darban_tmp_register "$out"
+    if (( renewing )); then
+        info "Renewing the certificate for $host with acme.sh${S_ELL}"
+    else
+        local used next
+        read -r used next <<<"$(issue_budget "$host")"
+        if (( next > 0 )); then
+            warn "This server recorded $used new certificates for $host in the last 7 days. Let's Encrypt gives 5 a week for the same address, one more every 34 hours, so it may refuse until about $(date -u -d "@$next" '+%Y-%m-%d %H:%M UTC'). Asking anyway."
+        fi
+        info "Requesting a certificate for $host with acme.sh${S_ELL}"
+    fi
+    acme_issue "$ACME_DATA" "$host" "$ACME_LINKS_DIR" letsencrypt "$out" "$(acme_reload_command)" || rc=$?
+    if (( rc == 3 )); then
+        # acme.sh keeps what it got: the next try puts it in its folder without a new request.
+        rm -f -- "$out"
+        warn "Let's Encrypt issued the certificate, but acme.sh could not put it in its folder. The next try takes it without a new request."
+        LCG_WHY=not_kept LCG_CLIENT=acme.sh
+        if (( ! renewing )); then LCG_COUNTED=yes; log_link_cert_issue "$host" new; fi
+        return "$ACT_PARTIAL"
+    fi
+    if (( rc != 0 )); then
+        le_cert_failed "$out" acme.sh "$ACME_DATA/acme.sh.log"
+        rm -f -- "$out"
+        return 1
+    fi
+    rm -f -- "$out"
+    acme_timer_install || warn "The renewal timer of acme.sh could not be set; a link renews the certificate when it needs it."
+    LCG_CLIENT=acme.sh LCG_FILE=$ACME_LINKS_DIR/fullchain.pem
+    after=$(cert_fingerprint "$LCG_FILE")
+    le_cert_outcome "$host" "$renewing" "$before" "$after"
+}
+le_cert_outcome() {
+    # le_cert_outcome <host> <renewing 0|1> <fingerprint before> <after>: new, renewed, or present when the client did
+    # nothing because it was not due: no new one, and none counted.
+    if [[ -n $4 && $4 != "$3" ]]; then
+        if (( $2 )); then
+            LCG_OUTCOME=renewed
+            log_link_cert_issue "$1" renew
         else
-            use_own_cert "New certificate from Let's Encrypt for $host, valid until $(cert_end_date "$live")."
+            LCG_OUTCOME=new LCG_COUNTED=yes
+            log_link_cert_issue "$1" new
         fi
     else
-        # certbot succeeds without doing anything while the certificate is not due: no new one, and none counted.
-        use_own_cert "Not due for renewal yet: the certificate for $host stays valid until $(cert_end_date "$live"). Nothing was issued."
+        LCG_OUTCOME=present
+    fi
+}
+le_cert_failed() {
+    # le_cert_failed <output> <certbot|acme.sh> [log]: why the request failed, said once, and LCG_WHY: time_out when the
+    # deadline stopped it, rate_limited when Let's Encrypt refused for the weekly limit, unreachable otherwise.
+    if cert_time_up; then
+        warn "The time ran out while $2 asked Let's Encrypt; it was stopped, and TCP port 80 is free again."
+        LCG_WHY=time_out
+        return 0
+    fi
+    explain_certbot_failure "$@"
+    if [[ -n $LCG_RETRY ]] || grep -qiE 'too many certificates|rateLimited' "$1"; then LCG_WHY=rate_limited; else LCG_WHY=unreachable; fi
+}
+le_cert_use() {
+    # le_cert_use <host>: the links take what le_cert_get got, and say so. A renewal later reaches them through certbot's
+    # hook or acme.sh's reload command.
+    local host=$1 end
+    end=$(cert_end_date "$LCG_FILE")
+    if [[ $LCG_CLIENT == acme.sh ]]; then
+        case $LCG_OUTCOME in
+            renewed) use_acme_cert "Renewed with acme.sh: the certificate for $host is valid until $end." ;;
+            new) use_acme_cert "New certificate from Let's Encrypt for $host, by acme.sh, valid until $end." ;;
+            *) use_acme_cert "Not due for renewal yet: the certificate for $host stays valid until $end. Nothing was issued." ;;
+        esac
+    else
+        case $LCG_OUTCOME in
+            renewed) use_own_cert "Renewed: the certificate for $host is valid until $end." ;;
+            new) use_own_cert "New certificate from Let's Encrypt for $host, valid until $end." ;;
+            *) use_own_cert "Not due for renewal yet: the certificate for $host stays valid until $end. Nothing was issued." ;;
+        esac
     fi
 }
 cert_fingerprint() { darban_cert_facts "$1" && printf '%s\n' "$DCF_FINGERPRINT"; }
 explain_certbot_failure() {
     # explain_certbot_failure <output> <certbot|acme.sh> [log]: the weekly limit is named with the time Let's Encrypt
-    # gave. The log is certbot's own by default.
+    # gave, which LCG_RETRY keeps. The log is certbot's own by default; a job does not name it, since what a job says
+    # names no file. What certbot or acme.sh said is never shown as it is.
     local retry client=${2:-certbot} log=${3:-/var/log/letsencrypt/letsencrypt.log}
+    LCG_RETRY=''
     if grep -qiE 'too many certificates|rateLimited' "$1"; then
         retry=$(grep -oiE 'retry after [0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9:]+( UTC)?' "$1" | head -n 1 | cut -c13-)
+        LCG_RETRY=$retry
         warn "Let's Encrypt gives at most 5 new certificates a week for the same address, and they are used up${retry:+. The next one can be issued after $retry}."
     else
         warn "$client could not get a certificate. Check that the address points here and TCP 80 is open in the provider firewall."
-        info "Details: $(cmd tail -n 20 "$log")"
+        if [[ -z ${DARBAN_JOB_ID:-} ]]; then info "Details: $(cmd tail -n 20 "$log")"; fi
     fi
 }
 
@@ -243,6 +436,12 @@ acme_run() {
     shift
     "$ACME_BIN" --home "$ACME_PROGRAM_DIR" --config-home "$data" --log "$data/acme.sh.log" --no-color "$@"
 }
+acme_run_limited() {
+    # acme_run_limited <data dir> <acme.sh arguments>...: acme_run under what is left of le_cert_get's deadline.
+    local data=$1
+    shift
+    cert_limited "$ACME_BIN" --home "$ACME_PROGRAM_DIR" --config-home "$data" --log "$data/acme.sh.log" --no-color "$@"
+}
 acme_install_undo() {
     # acme_install_undo <download folder> <1 when this install created $ACME_HOME>: a failed install leaves nothing,
     # not even an empty folder that Remove everything would not know of.
@@ -260,7 +459,7 @@ acme_install() {
     install -d -m 700 "$ACME_HOME" || { warn "Could not create $ACME_HOME for acme.sh."; return 1; }
     temp=$(mktemp -d "$ACME_HOME/.download.XXXXXXXX") || { acme_install_undo '' "$created"; return 1; }
     info "Downloading acme.sh $ACME_VERSION from GitHub${S_ELL}"
-    if ! curl -fsSL --proto '=https' --proto-redir '=https' --max-time 120 --retry 2 -o "$temp/acme.sh" "$ACME_URL" 2>/dev/null; then
+    if ! cert_limited curl -fsSL --proto '=https' --proto-redir '=https' --max-time 120 --retry 2 -o "$temp/acme.sh" "$ACME_URL" 2>/dev/null; then
         warn "Could not download acme.sh $ACME_VERSION from $ACME_URL."
         acme_install_undo "$temp" "$created"
         return 1
@@ -291,24 +490,25 @@ acme_issue() {
     # on TCP 80, or a renewal when acme.sh already has one there (ARI, so it can be exempt from the weekly limit). Then
     # fullchain.pem and privkey.pem go to install dir, where acme.sh writes them again at each renewal and runs the
     # reload command after. An IP address gets the six-day profile that Let's Encrypt requires for it.
-    # Returns 0 also when nothing was due.
+    # Returns 0 also when nothing was due; 3 when it was got, and could not be put in install dir. Only the request runs
+    # under le_cert_get's deadline: what acme.sh got is put in its folder whatever the time.
     local data=$1 host=$2 dir=$3 server=$4 out=$5 reload=${6:-} rc=0
     local -a common=(--server "${DARBAN_TEST_ACME_SERVER:-$server}") put=()
     if [[ -n ${DARBAN_TEST_ACME_CA:-} ]]; then common+=(--ca-bundle "$DARBAN_TEST_ACME_CA"); fi
     install -d -m 700 "$data" "$dir" || return 1
     if acme_cert_known "$data" "$host"; then
-        acme_run "$data" --renew -d "$host" --ecc "${common[@]}" >>"$out" 2>&1 || rc=$?
+        acme_run_limited "$data" --renew -d "$host" --ecc "${common[@]}" >>"$out" 2>&1 || rc=$?
     else
         local -a profile=()
         if host_is_ip "$host"; then profile=(--cert-profile shortlived --days -3); fi
-        acme_run "$data" --issue --standalone --httpport 80 -d "$host" --keylength ec-256 "${profile[@]}" "${common[@]}" >>"$out" 2>&1 || rc=$?
+        acme_run_limited "$data" --issue --standalone --httpport 80 -d "$host" --keylength ec-256 "${profile[@]}" "${common[@]}" >>"$out" 2>&1 || rc=$?
     fi
     # 2: acme.sh skipped it, because it is not due yet.
     (( rc == 0 || rc == 2 )) || return 1
     put=(--install-cert -d "$host" --ecc --fullchain-file "$dir/fullchain.pem" --key-file "$dir/privkey.pem")
     if [[ -n $reload ]]; then put+=(--reloadcmd "$reload"); fi
-    acme_run "$data" "${put[@]}" >>"$out" 2>&1 || return 1
-    [[ -s $dir/fullchain.pem && -s $dir/privkey.pem ]]
+    acme_run "$data" "${put[@]}" >>"$out" 2>&1 || return 3
+    [[ -s $dir/fullchain.pem && -s $dir/privkey.pem ]] || return 3
 }
 acme_timer_install() {
     # acme.sh renews from a timer of this tool, twice a day as it asks, and only what is due. Remove everything takes
@@ -324,43 +524,6 @@ acme_timer_install() {
     systemctl enable --now "$ACME_UNIT.timer" >/dev/null 2>&1
 }
 acme_reload_command() { printf 'test ! -x %s/darban || %s/darban reload-links\n' "$SBIN_DIR" "$SBIN_DIR"; }
-get_acme_cert() {
-    # get_acme_cert <host> <renewing 0|1>: the links' Let's Encrypt certificate from acme.sh, recorded in the weekly
-    # count like certbot's, and put in use like it.
-    local host=$1 renewing=$2 before after out kind=new
-    (( renewing )) && kind=renew
-    acme_install || return 1
-    before=$(cert_fingerprint "$ACME_LINKS_DIR/fullchain.pem")
-    out=$(mktemp) || return 1
-    if (( renewing )); then
-        info "Renewing the certificate for $host with acme.sh${S_ELL}"
-    else
-        local used next
-        read -r used next <<<"$(issue_budget "$host")"
-        if (( next > 0 )); then
-            warn "This server recorded $used new certificates for $host in the last 7 days. Let's Encrypt gives 5 a week for the same address, one more every 34 hours, so it may refuse until about $(date -u -d "@$next" '+%Y-%m-%d %H:%M UTC'). Asking anyway."
-        fi
-        info "Requesting a certificate for $host with acme.sh${S_ELL}"
-    fi
-    if ! acme_issue "$ACME_DATA" "$host" "$ACME_LINKS_DIR" letsencrypt "$out" "$(acme_reload_command)"; then
-        explain_certbot_failure "$out" acme.sh "$ACME_DATA/acme.sh.log"
-        rm -f -- "$out"
-        return 1
-    fi
-    rm -f -- "$out"
-    acme_timer_install || warn "The renewal timer of acme.sh could not be set; a link renews the certificate when it needs it."
-    after=$(cert_fingerprint "$ACME_LINKS_DIR/fullchain.pem")
-    if [[ -n $after && $after != "$before" ]]; then
-        log_link_cert_issue "$host" "$kind"
-        if [[ $kind == renew ]]; then
-            use_acme_cert "Renewed with acme.sh: the certificate for $host is valid until $(cert_end_date "$ACME_LINKS_DIR/fullchain.pem")."
-        else
-            use_acme_cert "New certificate from Let's Encrypt for $host, by acme.sh, valid until $(cert_end_date "$ACME_LINKS_DIR/fullchain.pem")."
-        fi
-    else
-        use_acme_cert "Not due for renewal yet: the certificate for $host stays valid until $(cert_end_date "$ACME_LINKS_DIR/fullchain.pem"). Nothing was issued."
-    fi
-}
 use_acme_cert() {
     # use_acme_cert <message>: the links take a copy of what acme.sh got; a renewal reaches them through its reload
     # command, darban reload-links.
@@ -924,8 +1087,8 @@ link_cert_why() {
     esac
     case $1:$2 in
         *:no_address) printf 'Set the server address first.\n' ;;
-        letsencrypt:none_here) printf "This tool has no Let's Encrypt certificate for this address yet. Get it first from the menu: Settings %s 5.\\n" "$S_CRUMB" ;;
-        letsencrypt:ended) printf "The Let's Encrypt certificate this tool got ends sooner than a link may last. Renew it first from the menu: Settings %s 5.\\n" "$S_CRUMB" ;;
+        letsencrypt:none_here) printf "This tool has no Let's Encrypt certificate for this address yet. Get it first from the menu: Settings %s 5, or with the job cert.get.\\n" "$S_CRUMB" ;;
+        letsencrypt:ended) printf "The Let's Encrypt certificate this tool got ends sooner than a link may last. Renew it first from the menu: Settings %s 5, or with the job cert.get.\\n" "$S_CRUMB" ;;
         tool:none_here) printf 'No other tool on this server has a certificate for this address.\n' ;;
         own:not_set) printf 'Your own certificate files were never given. Give them once over SSH, from the menu: Settings %s 5.\n' "$S_CRUMB" ;;
         *:missing) printf '%s cannot be used: its certificate file or its key file is not there any more.\n' "$what" ;;
@@ -1066,6 +1229,10 @@ reload_links_locked() {
     if systemctl is-active --quiet darban-links.service 2>/dev/null; then
         if [[ $(link_pair_current 2>/dev/null) != "$before" ]]; then
             put_link_cert_in_service "$before" || rc=1
+        elif [[ $(link_cert_source) != letsencrypt && $(link_cert_source) != acme.sh ]]; then
+            # The links use another certificate: a renewal of this tool's, which the job cert.get may have got, is nothing
+            # to them, and the service is left as it is.
+            :
         elif link_service_reloadable; then
             systemctl reload darban-links.service || rc=1
         else
@@ -1300,7 +1467,11 @@ link_cert_apply() {
             else
                 info "This asks Let's Encrypt for a new certificate for $host: one of the 5 it gives a week for one address."
             fi
-            get_trusted_cert_now "$host" || warn "The current certificate stays$([[ -s $LINK_CERT ]] && printf ', valid until %s' "$(cert_end_date "$LINK_CERT")")." ;;
+            # A refusal is a failure: the current certificate stays, and nothing is recorded as set.
+            if ! get_trusted_cert_now "$host"; then
+                warn "The current certificate stays$([[ -s $LINK_CERT ]] && printf ', valid until %s' "$(cert_end_date "$LINK_CERT")")."
+                return 1
+            fi ;;
         tool)
             info "Looking where certbot, panels such as 3x-ui, and acme.sh keep certificates for $host${S_ELL}"
             if found=$(find_existing_cert "$host"); then
@@ -1318,6 +1489,70 @@ link_cert_apply() {
         self)
             # A Let's Encrypt certificate this tool got stays in /etc/letsencrypt, so it can be taken back later.
             make_self_signed_cert "$host" && ok "Links use a self-signed certificate for $host, valid until $(cert_end_date "$LINK_CERT")." ;;
+    esac
+}
+act_cert_get() {
+    # act_cert_get: the job cert.get. This tool's Let's Encrypt certificate for the server address, got, or renewed when it
+    # is due, and kept in its own folder, within CERT_GET_LIMIT seconds in all; the links keep theirs, and
+    # link_cert=letsencrypt puts it in use. One that is here and not due ends it at once, with nothing asked. It takes no
+    # CA lock: it writes no file of the settings, of the links or of a change that waits, and certbot's hook puts a renewal
+    # off with its mark while one waits (link_refresh_defer). The address is read once, at the start: the certificate is
+    # for that one, which the end says, and a plan checks it against the address of that moment (link_cert_choice).
+    # Facts of the job (job_fact): address, and outcome, valid_until and counted, or reason and retry_after.
+    # Record: certificate <address> <new|renewed|present> <valid until, epoch> <counted: yes|no>.
+    local host rc=0 end now
+    host=$(domain)
+    if [[ -n $host ]] && valid_endpoint "$host"; then job_fact address "$host"; fi
+    le_cert_get "$host" "$CERT_GET_LIMIT" || rc=$?
+    if (( rc != 0 )); then cert_get_failed "$host"; return; fi
+    darban_cert_facts "$LCG_FILE" || { fail 'The certificate got cannot be read.'; return "$ACT_UNAVAILABLE"; }
+    end=$DCF_END_DATE
+    job_fact outcome "$LCG_OUTCOME"
+    job_fact valid_until "$DCF_NOT_AFTER"
+    job_fact counted "$LCG_COUNTED"
+    record certificate "$host" "$LCG_OUTCOME" "$DCF_NOT_AFTER" "$LCG_COUNTED"
+    case $LCG_OUTCOME in
+        new) ok "New certificate from Let's Encrypt for $host, valid until $end: one of the 5 a week for this address." ;;
+        renewed) ok "Renewed: the certificate for $host is valid until $end. A renewal is not counted in the 5 a week." ;;
+        *) ok "This tool's certificate for $host is valid until $end and not due for renewal: nothing was asked of Let's Encrypt." ;;
+    esac
+    case $(link_cert_source) in
+        letsencrypt|acme.sh) info 'The links use this certificate, and take each renewal by themselves.' ;;
+        *) info 'The links keep the certificate they use: choose this one with link_cert=letsencrypt.' ;;
+    esac
+    now=$(domain)
+    if [[ $now != "$host" ]]; then warn "The server address changed while this ran: this certificate is for $host, not for the address now."; fi
+    return 0
+}
+cert_get_failed() {
+    # cert_get_failed <address>: the end of a cert.get that failed, from LCG_WHY: its fact, its last line, which the job
+    # keeps as its error, and its code. The line names no file and no key.
+    local host=$1 retry_epoch=''
+    job_fact reason "${LCG_WHY:-unreachable}"
+    case $LCG_WHY in
+        no_address)
+            fail "Let's Encrypt cannot give a certificate for ${host:-no address}: set the server address first, to a public one."
+            return "$ACT_UNAVAILABLE" ;;
+        port_80_taken)
+            fail 'TCP port 80 is used by another program on this server, so Let'"'"'s Encrypt cannot check it. Nothing was asked.'
+            return "$ACT_CONFLICT" ;;
+        client_install)
+            fail "The program that asks Let's Encrypt could not be installed, so nothing was asked."
+            return "$ACT_UNAVAILABLE" ;;
+        rate_limited)
+            if [[ -n $LCG_RETRY ]] && retry_epoch=$(date -u -d "$LCG_RETRY" +%s 2>/dev/null); then job_fact retry_after "$retry_epoch"; fi
+            fail "Let's Encrypt's 5 new certificates a week for $host are used up${LCG_RETRY:+; the next one can be issued after $LCG_RETRY}."
+            return "$ACT_UNAVAILABLE" ;;
+        time_out)
+            fail "The $CERT_GET_LIMIT seconds for getting the certificate ran out. Nothing of it keeps running, and TCP port 80 is free."
+            return "$ACT_UNAVAILABLE" ;;
+        not_kept)
+            fail "Let's Encrypt issued the certificate, but it could not be kept in its folder; the next start keeps it without a new request."
+            if [[ $LCG_CLIENT == acme.sh ]]; then return "$ACT_PARTIAL"; fi
+            return "$ACT_UNAVAILABLE" ;;
+        *)
+            fail "Let's Encrypt could not reach this server: check that the address points here and that TCP port 80 is open in the provider's firewall."
+            return "$ACT_UNAVAILABLE" ;;
     esac
 }
 valid_abs_path() { [[ $1 == /* && $1 != *$'\n'* ]]; }

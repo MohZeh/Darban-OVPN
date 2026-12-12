@@ -17,7 +17,7 @@ import (
 // one schema of internal/settings. A change is never made here: settings.set runs "darban settings set", which runs
 // the act_ function of each setting's menu screen under the CA lock, and a setting of group 3 goes only through
 // settings.plan, settings.apply and settings.confirm, which run "darban settings plan|apply|confirm" (G16,
-// docs/design/plan-apply-confirm.md). dns.refresh and geo.refresh start a job outside the connection's service
+// docs/design/plan-apply-confirm.md). dns.refresh, geo.refresh and cert.get start a job outside the connection's service
 // (darban job start, G15). No field of a request carries the state of the server: a plan and a change read it under
 // the lock, every time.
 func init() {
@@ -31,6 +31,7 @@ func init() {
 		"dns.lists":        dnsLists,
 		"dns.refresh":      dnsRefresh,
 		"geo.refresh":      geoRefresh,
+		"cert.get":         certGet,
 	} {
 		handlers[name] = h
 	}
@@ -390,6 +391,17 @@ func dnsRefresh(s *Service, c *Call) (Outcome, error) {
 		return Outcome{}, fmt.Errorf("%w: dns.refresh makes every list that is on again; name none", identity.ErrInvalid)
 	}
 	return h.startJob("dns.refresh")
+}
+
+// certGet is the verb cert.get: a job that gets this tool's Let's Encrypt certificate for the server address, or renews
+// it when it is due, and keeps it in its own folder. It changes nothing the links use: link_cert=letsencrypt, planned,
+// applied and confirmed, puts it in use. The job ends at once, with no request, when a good one is there.
+func certGet(s *Service, c *Call) (Outcome, error) {
+	h, err := s.host()
+	if err != nil {
+		return Outcome{}, err
+	}
+	return h.startJob("cert.get")
 }
 
 // geoRefresh is the verb geo.refresh: a job that downloads the list of each blocked country again.

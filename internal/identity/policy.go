@@ -162,6 +162,8 @@ var table = []verb{
 	v("settings.apply", "G16", ScopeNetwork, staff),
 	v("settings.confirm", "G16", ScopeNetwork, staff),
 	v("settings.pending", "G16", ScopeRead, readers),
+	// The certificate that link_cert=letsencrypt then takes: what may change the certificate of the link page may get it.
+	v("cert.get", "G16", ScopeNetwork, staff),
 	// G17: every setting.
 	v("settings.get", "G17", ScopeRead, readers),
 	v("settings.set", "G17", ScopeSettings, staff),
@@ -263,7 +265,7 @@ var built = map[string]bool{
 	"plans.create": true, "plans.update": true, "plans.remove": true,
 	// G16 and G17: every setting, the changes of group 3 through plan, apply and confirm; the name lists and the jobs
 	// that refresh the lists.
-	"settings.plan": true, "settings.apply": true, "settings.confirm": true, "settings.pending": true,
+	"settings.plan": true, "settings.apply": true, "settings.confirm": true, "settings.pending": true, "cert.get": true,
 	"settings.get": true, "settings.set": true, "dns.lists": true, "dns.refresh": true, "geo.refresh": true,
 }
 

@@ -232,6 +232,21 @@ func TestARefreshIsAJob(t *testing.T) {
 	if resp := srv.panel(srv.owner, "geo.refresh", `{}`); resp.Error != "busy" {
 		t.Errorf("a second job: %+v", resp)
 	}
+	if resp := srv.panel(srv.owner, "cert.get", `{}`); resp.Error != "busy" {
+		t.Errorf("cert.get while another job runs: %+v", resp)
+	}
+	// cert.get takes no parameter: the frame refuses an unknown key, as for every verb (bad_request); it starts the job
+	// of that kind.
+	if resp := srv.panel(srv.owner, "cert.get", `{"address":"vpn.example.com"}`); resp.Error != "bad_request" {
+		t.Errorf("cert.get with a parameter: %+v", resp)
+	}
+	srv.answer = `{"version":1,"kind":"result","command":"job start","status":"ok","exit":0,"reason":null,"records":[` +
+		`{"kind":"job","fields":{"id":"` + job + `","what":"cert.get"}}]}`
+	ref = v1.JobRef{}
+	result(t, srv.panel(srv.owner, "cert.get", `{}`), &ref)
+	if want := []string{"job", "start", "--json", "--", "cert.get"}; ref.Job != job || !slices.Equal(srv.asked[len(srv.asked)-1], want) {
+		t.Errorf("cert.get: %+v; darban was asked %v, want %v", ref, srv.asked[len(srv.asked)-1], want)
+	}
 	var lists v1.NameLists
 	result(t, srv.panel(srv.owner, "dns.lists", `{}`), &lists)
 	if len(lists.Lists) != 5 {

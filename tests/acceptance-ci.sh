@@ -1449,6 +1449,63 @@ done
 [[ $(systemctl show -p MainPID --value darban-links.service) == "$before_pid" ]] || { echo 'FAIL: the link service was restarted, not reloaded.'; exit 1; }
 journalctl -u darban-links.service --no-pager | grep 'certificate reloaded' >/dev/null
 echo "PASS: certbot's renewal reaches the open link through this tool's hook, by a reload."
+# The job cert.get, through systemd-run, as the panel starts it. The unit gets no variable of this shell, so certbot's
+# trust of Pebble goes through the manager's environment while it runs.
+cert_job() {
+    local out id try json
+    out=$(darban job start cert.get)
+    id=$(sed -n 's/.*Started job \([0-9a-f]\{32\}\).*/\1/p' <<<"$out")
+    [[ -n $id ]] || { echo "FAIL: cert.get did not start: $out"; exit 1; }
+    for (( try = 0; try < 330; try++ )); do
+        json=$(darban job get "$id" --json)
+        [[ $json == *'"state":"queued"'* || $json == *'"state":"running"'* ]] || break
+        sleep 1
+    done
+    printf '%s\n' "$json" | tee "$LOG/cert-job-$1.json"
+    printf '%s\n' "$id" > "$LOG/cert-job-$1.id"
+}
+cert_job_has() {
+    # cert_job_has <name> <text>: the job's JSON has that text; if not, what the job and its unit said, and a failure.
+    grep -F "$2" "$LOG/cert-job-$1.json" >/dev/null && return 0
+    echo "FAIL: the cert.get job $1 has no $2:"
+    cat "$LOG/cert-job-$1.json"
+    darban job get "$(cat "$LOG/cert-job-$1.id")" || true
+    journalctl -u "darban-job-$(cat "$LOG/cert-job-$1.id")" --no-pager | tail -n 40 || true
+    exit 1
+}
+systemctl set-environment "REQUESTS_CA_BUNDLE=$REQUESTS_CA_BUNDLE"
+# A certificate counts as here only when the system trusts its issuer, as it trusts Let's Encrypt's: Pebble makes a
+# root of its own each run, which its management port gives, so it is trusted for these two jobs only.
+curl -fsS --max-time 10 --cacert "$REQUESTS_CA_BUNDLE" https://localhost:15000/roots/0 -o /usr/local/share/ca-certificates/darban-pebble.crt
+update-ca-certificates >/dev/null 2>&1
+cert_job present
+cert_job_has present '"state":"done"'
+cert_job_has present '"outcome":"present"'
+cert_job_has present '"counted":"no"'
+echo 'PASS: cert.get with a certificate that is here and not due ends at once, with nothing asked.'
+# A new one: certbot forgets this tool's certificate, and the job asks Pebble again. The links use this tool's, so the
+# new one reaches them through the hook, by a reload.
+certbot delete --non-interactive --cert-name darban-ovpn-links >"$LOG/le-delete.log" 2>&1
+before=$(link_fp) before_pid=$(systemctl show -p MainPID --value darban-links.service)
+cert_job new
+cert_job_has new '"state":"done"'
+cert_job_has new '"outcome":"new"'
+cert_job_has new '"counted":"yes"'
+cert_job_has new '"address":"links-test.localhost"'
+grep -qx 'renew_hook = /usr/local/sbin/darban reload-links' "$LE_CONF"
+cmp -s /etc/darban/link-cert.pem "$LE_LIVE/fullchain.pem"
+[[ $(link_fp) != "$before" ]]
+for attempt in $(seq 1 10); do
+    if [[ $(served_fp) == "$(link_fp)" ]]; then break; fi
+    sleep 0.5
+done
+[[ $(served_fp) == "$(link_fp)" ]]
+[[ $(systemctl show -p MainPID --value darban-links.service) == "$before_pid" ]] || { echo 'FAIL: the link service was restarted by cert.get.'; exit 1; }
+if ss -H -ltn 'sport = :80' | grep -q .; then echo 'FAIL: something still listens on TCP 80 after cert.get.'; exit 1; fi
+systemctl unset-environment REQUESTS_CA_BUNDLE
+rm -f /usr/local/share/ca-certificates/darban-pebble.crt
+update-ca-certificates --fresh >/dev/null 2>&1
+echo "PASS: cert.get gets a new certificate from Pebble through systemd-run, and the links that use this tool's take it by a reload."
 cp "$LOG/domain.before" /etc/darban/domain
 # A hook of another certificate, which nothing of this tool may touch.
 OTHER_CONF=/etc/letsencrypt/renewal/other-site.conf

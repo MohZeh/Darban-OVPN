@@ -768,15 +768,17 @@ darban_snap_certbot_busy() {
     snap changes 2>/dev/null | awk '$2 == "Doing" && /certbot/ {found = 1} END {exit !found}'
 }
 darban_snap_install_certbot() {
-    # darban_snap_install_certbot <record file>: the Certbot snap, recorded for removal only when this call put
+    # darban_snap_install_certbot <record file> [seconds]: the Certbot snap, recorded for removal only when this call put
     # it on the server, and only in a record file that exists. A snap that was already there is refreshed and
     # stays its owner's. After a failed install there is one more try, unless the snap arrived anyway; a change
-    # still in progress is waited for instead of asked for again.
+    # still in progress is waited for instead of asked for again. With seconds, all of it within that time
+    # (darban_snap_certbot_within).
     local record=$1 attempt rc
     if ! darban_snapd_answers; then
         printf 'snapd does not answer on this server, so certbot cannot come from the snap store. See: systemctl status snapd\n' >&2 || true
         return 1
     fi
+    if [[ -n ${2:-} ]]; then darban_snap_certbot_within "$record" "$2"; return; fi
     if darban_snap_has_certbot; then
         timeout 300 snap refresh certbot >/dev/null 2>&1 || true
         return 0
@@ -799,6 +801,49 @@ darban_snap_install_certbot() {
     done
     darban_snap_has_certbot || return 1
     if [[ -n $record && -e $record ]]; then printf 'snap certbot\n' >>"$record"; fi
+    return 0
+}
+# Seconds kept back from an install with a deadline for snapd to undo the change it aborts; the tests set less.
+DARBAN_SNAP_UNDO=${DARBAN_SNAP_UNDO:-30}
+darban_snap_change_status() { snap changes 2>/dev/null | awk -v id="$1" '$1 == id {print $2; exit}'; }
+darban_snap_certbot_within() {
+    # darban_snap_certbot_within <record file> <seconds>: darban_snap_install_certbot for a job with a deadline. Stopping
+    # the snap command does not stop snapd, so the change is asked for without waiting (--no-wait) and watched until
+    # DARBAN_SNAP_UNDO seconds before the end. One that is not done by then is aborted in snapd, which undoes it, and is
+    # waited for that long; DARBAN_SNAP_LATE is then 1. A change on certbot already in progress is watched instead of a
+    # new one. Only a change of this call that ended Done, with certbot there, is recorded as this tool's: one that is
+    # undone, or still going at the end, is not, so a half-installed certbot is never counted as this tool's.
+    local record=$1 end id='' mine=0 status='' watch
+    end=$(( SECONDS + $2 ))
+    DARBAN_SNAP_LATE=0
+    if darban_snap_has_certbot; then
+        # A certbot there that is too old: a refresh, which stays its owner's. Nothing to refresh gives no change.
+        id=$(timeout 30 snap refresh --no-wait certbot 2>/dev/null) || id=''
+        [[ $id =~ ^[0-9]+$ ]] || return 0
+    else
+        id=$(snap changes 2>/dev/null | awk '$2 == "Doing" && /certbot/ {print $1; exit}') || id=''
+        if [[ -z $id ]]; then
+            id=$(timeout 30 snap install --no-wait --classic certbot 2>/dev/null) || id=''
+            mine=1
+        fi
+        [[ $id =~ ^[0-9]+$ ]] || return 1
+    fi
+    watch=$(( end - SECONDS - DARBAN_SNAP_UNDO ))
+    if (( watch > 0 )); then timeout -k 5 "$watch" snap watch "$id" >/dev/null 2>&1 || true; fi
+    status=$(darban_snap_change_status "$id")
+    case $status in
+        Done|Undone|Error|Hold) ;;
+        *)
+            DARBAN_SNAP_LATE=1
+            printf 'The snap store took too long; the install of certbot was aborted.\n' >&2 || true
+            timeout 15 snap abort "$id" >/dev/null 2>&1 || true
+            watch=$(( end - SECONDS ))
+            if (( watch < 1 )); then watch=1; fi
+            timeout -k 5 "$watch" snap watch "$id" >/dev/null 2>&1 || true
+            status=$(darban_snap_change_status "$id") ;;
+    esac
+    [[ $status == Done ]] && darban_snap_has_certbot || return 1
+    if (( mine )) && [[ -n $record && -e $record ]]; then printf 'snap certbot\n' >>"$record"; fi
     return 0
 }
 

@@ -52,6 +52,7 @@ var verbs = []Verb{
 	verb[SettingsPlanRef, Applied]("settings.apply", AreaNet),
 	verb[SettingsPlanRef, Done]("settings.confirm", AreaNet),
 	verb[NoParams, SettingsPending]("settings.pending", AreaNet),
+	verb[NoParams, JobRef]("cert.get", AreaNet),
 	// G17: every setting.
 	verb[NoParams, Settings]("settings.get", AreaNet),
 	verb[SettingsSetParams, Settings]("settings.set", AreaNet),

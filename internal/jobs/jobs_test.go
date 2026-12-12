@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -196,5 +197,55 @@ func TestAFileThatIsNotAJobIsRefused(t *testing.T) {
 	}
 	if _, err := s.Get("../x"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("a name that is not an ID: %v", err)
+	}
+}
+
+func TestFactsAreKeptCleanedAndEndWithTheJob(t *testing.T) {
+	s := store(t)
+	j, _ := s.New("cert.get", "root", "", 3)
+	release := holdRun(t, s, j.ID)
+	defer release()
+	if _, err := s.Begin(j.ID); err != nil {
+		t.Fatal(err)
+	}
+	for name, value := range map[string]string{"outcome": "new", "address": "vpn.example.com", "note": "see https://x.example/" + strings.Repeat("a", 40)} {
+		if _, err := s.Fact(j.ID, name, value); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	if _, err := s.Fact(j.ID, "Bad-Name", "x"); err == nil {
+		t.Error("a name that is not one was taken")
+	}
+	if _, err := s.Fact(j.ID, "address", ""); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := s.Get(j.ID)
+	if got.Facts["outcome"] != "new" || got.Facts["note"] != "see [link]" || len(got.Facts) != 2 {
+		t.Errorf("facts %v", got.Facts)
+	}
+	for i := len(got.Facts); i < MaxFacts; i++ {
+		if _, err := s.Fact(j.ID, "f"+strconv.Itoa(i), "x"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.Fact(j.ID, "one_more", "x"); err == nil {
+		t.Errorf("more than %d facts were kept", MaxFacts)
+	}
+	if _, err := s.Fact(j.ID, "outcome", "renewed"); err != nil {
+		t.Errorf("a fact that is there takes a new value: %v", err)
+	}
+	if _, err := s.Finish(j.ID, "done"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Fact(j.ID, "outcome", "present"); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = s.Get(j.ID)
+	if got.Facts["outcome"] != "renewed" || got.API().Facts["outcome"] != "renewed" {
+		t.Errorf("a job that ended changed, or the API lost its facts: %v", got.Facts)
+	}
+	other, _ := s.New("geo.refresh", "root", "", 1)
+	if raw, _ := os.ReadFile(s.path(other.ID, ".json")); strings.Contains(string(raw), "facts") {
+		t.Errorf("a job without facts says facts: %s", raw)
 	}
 }

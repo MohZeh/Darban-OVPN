@@ -84,3 +84,16 @@ why, and that the panel agreed. Additions are written here too. After `v1.1.0` t
 - `SettingsPlan` gains the optional `cert_mismatch`: the plan changes `server_address`, and the certificate of the link
   page is not for the new address. A plan's `where` may now be `links` too, with the fields `link_cert`, `valid_until` and
   `certificate`. No code, name or type changed. The panel's agreement is asked in the pull request.
+- `cert.get` (follow-up to #122, #123 and #124) is a verb: no parameter, a `JobRef`, as `dns.refresh`. Its job gets this
+  tool's Let's Encrypt certificate for the server address, or renews it when it is due, and keeps it ready; the links keep
+  theirs until `link_cert=letsencrypt` is planned, applied and confirmed. Its scope is `network` and its roles owner and
+  operator, as `settings.plan` and `settings.apply`. Its job has 3 steps: 1 the client is made ready, 2 Let's Encrypt is
+  asked, 3 it is ready; a step that is not needed passes at once, so there are always three. It ends within 300 seconds.
+  `busy` answers it while another job runs.
+- `Job` gains the optional `facts`, an object of strings: what the job found, by name. `cert.get` gives `address`; when
+  `done`, `outcome` (`new`, `renewed` or `present`, one that was here and not due, with nothing asked), `valid_until` (an
+  epoch) and `counted` (`yes` when it is one of the 5 new certificates a week Let's Encrypt gives an address, as this
+  server counts); when `failed`, `reason`: `port_80_taken` (code `conflict`), `unreachable`, `rate_limited` (with
+  `retry_after`, an epoch, when Let's Encrypt gave it), `client_install`, `time_out`, `no_address` or `not_kept` (the
+  others are `unavailable`). Show any other word as a failure without a reason. The refusal of `link_cert=letsencrypt`
+  now also names `cert.get`. No code, name or type changed. The panel's agreement is asked in the pull request.

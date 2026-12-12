@@ -15,8 +15,9 @@ job_usage() {
 Usage: darban job start KIND [ARGUMENT]... [--json]
        darban job get ID [--json]
        darban job list [--state queued|running|done|failed|interrupted] [--json]
-KIND is geo.refresh (the lists of countries), dns.refresh (the lists of names), backup.now, cert.get (a trusted
-certificate for the link page), update.run [VERSION], restore.run FILE --ca-fingerprint SHA256 [--accept-unverified],
+KIND is geo.refresh (the lists of countries), dns.refresh (the lists of names), backup.now, cert.get (gets or renews
+this tool's Let's Encrypt certificate for the link page and keeps it ready; the links keep theirs until
+link_cert=letsencrypt), update.run [VERSION], restore.run FILE --ca-fingerprint SHA256 [--accept-unverified],
 restore.resume or restore.rollback. Only one job runs at a time; a second is refused as "busy".
 EOF2
 }
@@ -34,7 +35,8 @@ job_kind_steps() {
     # name that is not a kind.
     case $1 in
         restore.run) printf '4' ;;
-        geo.refresh|dns.refresh|backup.now|cert.get|update.run|restore.resume|restore.rollback) printf '1' ;;
+        cert.get) printf '3' ;;
+        geo.refresh|dns.refresh|backup.now|update.run|restore.resume|restore.rollback) printf '1' ;;
         *) return 1 ;;
     esac
 }
@@ -45,6 +47,12 @@ job_step() {
     [[ -n ${DARBAN_JOB_ID:-} ]] || return 0
     if (( $2 > 1 )); then percent=$(( ($1 - 1) * 100 / $2 )); fi
     job_core step --id "$DARBAN_JOB_ID" --n "$1" --steps "$2" ${percent:+--percent "$percent"} >/dev/null 2>&1 || true
+}
+job_fact() {
+    # job_fact <name> <value>: what the job this action runs in found, by name (docs/design/jobs.md), for the outcomes its
+    # result and code do not tell apart. It does nothing anywhere else, and never fails the action.
+    [[ -n ${DARBAN_JOB_ID:-} ]] || return 0
+    job_core fact --id "$DARBAN_JOB_ID" --name "$1" --text "$2" >/dev/null 2>&1 || true
 }
 job_args_ok() {
     # job_args_ok <kind> [argument]...: the arguments of the kind, or says what is wrong and returns 2.
@@ -119,7 +127,7 @@ job_update() {
 job_do() {
     # job_do <kind> [argument]...: the action the kind stands for. It is the action of the menu and of the commands,
     # not a copy of it; a restore is the restore of "darban restore", with its journal.
-    local kind=$1 host
+    local kind=$1
     shift
     case $kind in
         geo.refresh) job_body act_update_lists ;;
@@ -128,13 +136,8 @@ job_do() {
         restore.run) job_body scr_restore_from "$@" --confirmed ;;
         restore.resume) job_body act_restore_resume ;;
         restore.rollback) job_body act_restore_rollback ;;
-        cert.get)
-            host=$(domain)
-            if [[ -z $host ]] || ! valid_endpoint "$host" || { host_is_ip "$host" && is_private_ip "$host"; }; then
-                fail "Let's Encrypt cannot give a certificate for ${host:-no address}: set the server address first, to a public one."
-                return "$ACT_UNAVAILABLE"
-            fi
-            job_body act_link_cert_set "$host" letsencrypt ;;
+        # Gets it only: the links keep theirs until link_cert=letsencrypt (act_cert_get).
+        cert.get) job_body act_cert_get ;;
         update.run) job_update "$@" ;;
     esac
 }
@@ -198,6 +201,7 @@ job_show() {
             result) kv Result "$value" ;;
             error) kv Error "$value" ;;
             code) kv Code "$value" ;;
+            fact) kv "${value%%$'\t'*}" "${value#*$'\t'}" ;;
             output) say "    $value" ;;
         esac
     done

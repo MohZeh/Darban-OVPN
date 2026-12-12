@@ -284,8 +284,10 @@ Every setting through the interface, checked by one schema (`internal/settings`)
 `darban-core config check --key K --value V`. When `darban-core` cannot judge the file, its settings are not used and
 nothing is written over it. `settings.get` reads the files as the menu reads them; `settings.set` changes group 2
 (`darban settings set KEY=VALUE...`) and refuses every key of group 3, which changes only through a plan
-(`docs/design/plan-apply-confirm.md`). `dns.lists` gives the downloaded lists and the server's own, and `dns.refresh`
-and `geo.refresh` start a job (`docs/design/jobs.md`). The endpoint list of G4 is read only, and `server_address`
+(`docs/design/plan-apply-confirm.md`). `dns.lists` gives the downloaded lists and the server's own, and `dns.refresh`,
+`geo.refresh` and `cert.get` start a job (`docs/design/jobs.md`). `cert.get` gets this tool's Let's Encrypt certificate,
+which `link_cert=letsencrypt` then takes; its scope and roles are those of `settings.plan` and `settings.apply`, which
+change the certificate of the link page. The endpoint list of G4 is read only, and `server_address`
 carries a hint when it is an IP address: a DNS name lets the server move without new profiles. One setting is not read
 from a file: `link_cert`, where the certificate of the link page comes from. `settings.get` asks `darban settings certs`
 once, which runs the menu's checks and no network request, and gives each source with whether it can be chosen now and,

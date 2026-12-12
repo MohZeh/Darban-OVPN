@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -47,7 +48,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) error {
 	}
 	flags := flag.NewFlagSet("job "+args[0], flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	var dir, id, kind, actor, gen, state, text, code string
+	var dir, id, kind, actor, gen, state, text, code, name string
 	var steps, n, limit int
 	percent := -1
 	var asJSON bool
@@ -59,6 +60,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) error {
 	flags.StringVar(&state, "state", "", "")
 	flags.StringVar(&text, "text", "", "")
 	flags.StringVar(&code, "code", "", "")
+	flags.StringVar(&name, "name", "", "")
 	flags.IntVar(&steps, "steps", 0, "")
 	flags.IntVar(&n, "n", 0, "")
 	flags.IntVar(&limit, "limit", 0, "")
@@ -108,6 +110,12 @@ func run(args []string, stdin io.Reader, stdout io.Writer) error {
 		}
 		_, err := s.Append(id, []string{text})
 		return err
+	case "fact":
+		if err := needID(); err != nil {
+			return err
+		}
+		_, err := s.Fact(id, name, text)
+		return invalid(err)
 	case "finish":
 		if err := needID(); err != nil {
 			return err
@@ -192,6 +200,14 @@ func printJob(w io.Writer, j Job) {
 	}
 	if j.Code != "" {
 		fmt.Fprintf(w, "code\t%s\n", j.Code)
+	}
+	names := make([]string, 0, len(j.Facts))
+	for k := range j.Facts {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	for _, k := range names {
+		fmt.Fprintf(w, "fact\t%s\t%s\n", k, j.Facts[k])
 	}
 	for _, line := range j.Output {
 		fmt.Fprintf(w, "output\t%s\n", line)

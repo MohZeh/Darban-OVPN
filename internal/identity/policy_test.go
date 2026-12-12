@@ -22,7 +22,7 @@ var classes = map[string][]string{
 	// Owners and operators only, always: the volume, duration, start and reset setters and the group actions among them.
 	"staff": {"users.add_days", "users.add_volume", "audit.list", "audit.get", "users.renew", "users.suspend",
 		"users.resume", "groups.suspend", "groups.resume", "groups.add_days", "groups.add_volume", "settings.plan",
-		"settings.apply", "settings.confirm", "settings.set", "dns.refresh", "geo.refresh", "backup.now", "backup.list",
+		"settings.apply", "settings.confirm", "cert.get", "settings.set", "dns.refresh", "geo.refresh", "backup.now", "backup.list",
 		"update.list", "crl.fix", "users.rename", "users.set_volume", "users.set_duration", "users.set_start",
 		"users.set_reset", "profiles.add", "profiles.remove", "plans.create", "plans.update", "plans.remove"},
 	"staff+sales": {"users.create", "users.addon"},
