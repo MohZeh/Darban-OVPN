@@ -4891,9 +4891,13 @@ test_link_certificate_for_a_public_ip() {
     has 'and says what a password would protect' 'A password on the key protects the profile' "$out"
     menu '6\n1\n2\n0\n' >/dev/null
     rm -f "$E/cfg/link-cert.pem" "$E/cfg/link-key.pem"
-    printf '#!/usr/bin/env bash\nif [[ $1 == --version ]]; then echo "certbot 5.9.0"; exit 0; fi\necho "certbot $*" >> "$STUB_LOG"; exit 0\n' > "$E/bin/certbot"
+    # This certbot puts a certificate in its folder, as the real one does: one that ended well with none is not recorded.
+    make_test_ca 203.0.113.9 "$E/le-ip" fullchain.pem privkey.pem 6
+    printf '#!/usr/bin/env bash\nif [[ $1 == --version ]]; then echo "certbot 5.9.0"; exit 0; fi\necho "certbot $*" >> "$STUB_LOG"; mkdir -p "%s"; cp "%s"/*.pem "%s"/; exit 0\n' \
+        "$E/le/live/darban-ovpn-links" "$E/le-ip" "$E/le/live/darban-ovpn-links" > "$E/bin/certbot"
     menu '5\nalice\n1\n1\n1\n0\n' >/dev/null
     grep -qx 'certbot_cert darban-ovpn-links' "$E/cfg/.server-setup-started"; rc_is 'a certificate it got is recorded' 0 "$?"
+    rm -rf "$E/le/live/darban-ovpn-links"
     echo 10.0.0.9 > "$E/cfg/domain"
     rm -f "$E/cfg/link-cert.pem" "$E/cfg/link-key.pem"
     lacks 'a private IP is not offered one' "Let's Encrypt" "$(menu '5\nalice\n1\n1\n0\n')"

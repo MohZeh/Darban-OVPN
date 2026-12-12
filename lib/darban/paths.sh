@@ -63,6 +63,8 @@ GEO_SOURCE=https://raw.githubusercontent.com/Chocolate4U/Iran-v2ray-rules/releas
 #   DARBAN_TEST_HOME_COPY_HOOK=<command>        runs while that copy is made, to change its file under it
 #   DARBAN_TEST_ACME_SERVER=<url>               acme.sh asks this ACME server, such as Pebble in Acceptance, instead
 #   DARBAN_TEST_ACME_CA=<file>                    of Let's Encrypt, and trusts the HTTPS certificate in that file
+#   DARBAN_TEST_CERT_GET_LIMIT=<seconds>        the job cert.get ends in this time instead of 300 seconds
+#   DARBAN_TEST_CERT_INSTALL_NEED=<seconds>     cert.get installs a downloaded certbot only with this much time left
 # tests/run-tests.sh checks that this list names every one the code reads.
 # Each run of the worker takes at most this many events, or this many seconds; the path unit starts it again.
 EVENT_MAX=500
