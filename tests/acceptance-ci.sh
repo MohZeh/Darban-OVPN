@@ -1462,6 +1462,16 @@ cert_job() {
         sleep 1
     done
     printf '%s\n' "$json" | tee "$LOG/cert-job-$1.json"
+    printf '%s\n' "$id" > "$LOG/cert-job-$1.id"
+}
+cert_job_has() {
+    # cert_job_has <name> <text>: the job's JSON has that text; if not, what the job and its unit said, and a failure.
+    grep -F "$2" "$LOG/cert-job-$1.json" >/dev/null && return 0
+    echo "FAIL: the cert.get job $1 has no $2:"
+    cat "$LOG/cert-job-$1.json"
+    darban job get "$(cat "$LOG/cert-job-$1.id")" || true
+    journalctl -u "darban-job-$(cat "$LOG/cert-job-$1.id")" --no-pager | tail -n 40 || true
+    exit 1
 }
 systemctl set-environment "REQUESTS_CA_BUNDLE=$REQUESTS_CA_BUNDLE"
 # A certificate counts as here only when the system trusts its issuer, as it trusts Let's Encrypt's: Pebble makes a
@@ -1469,19 +1479,19 @@ systemctl set-environment "REQUESTS_CA_BUNDLE=$REQUESTS_CA_BUNDLE"
 curl -fsS --max-time 10 --cacert "$REQUESTS_CA_BUNDLE" https://localhost:15000/roots/0 -o /usr/local/share/ca-certificates/darban-pebble.crt
 update-ca-certificates >/dev/null 2>&1
 cert_job present
-grep -F '"state":"done"' "$LOG/cert-job-present.json" >/dev/null
-grep -F '"outcome":"present"' "$LOG/cert-job-present.json" >/dev/null
-grep -F '"counted":"no"' "$LOG/cert-job-present.json" >/dev/null
+cert_job_has present '"state":"done"'
+cert_job_has present '"outcome":"present"'
+cert_job_has present '"counted":"no"'
 echo 'PASS: cert.get with a certificate that is here and not due ends at once, with nothing asked.'
 # A new one: certbot forgets this tool's certificate, and the job asks Pebble again. The links use this tool's, so the
 # new one reaches them through the hook, by a reload.
 certbot delete --non-interactive --cert-name darban-ovpn-links >"$LOG/le-delete.log" 2>&1
 before=$(link_fp) before_pid=$(systemctl show -p MainPID --value darban-links.service)
 cert_job new
-grep -F '"state":"done"' "$LOG/cert-job-new.json" >/dev/null
-grep -F '"outcome":"new"' "$LOG/cert-job-new.json" >/dev/null
-grep -F '"counted":"yes"' "$LOG/cert-job-new.json" >/dev/null
-grep -F '"address":"links-test.localhost"' "$LOG/cert-job-new.json" >/dev/null
+cert_job_has new '"state":"done"'
+cert_job_has new '"outcome":"new"'
+cert_job_has new '"counted":"yes"'
+cert_job_has new '"address":"links-test.localhost"'
 grep -qx 'renew_hook = /usr/local/sbin/darban reload-links' "$LE_CONF"
 cmp -s /etc/darban/link-cert.pem "$LE_LIVE/fullchain.pem"
 [[ $(link_fp) != "$before" ]]
