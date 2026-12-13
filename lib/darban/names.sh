@@ -248,9 +248,9 @@ scr_set_names_block() { set_own_names block; }
 scr_set_names_allow() { set_own_names allow; }
 act_update_name_lists() {
     # act_update_name_lists [daily]: a new copy of each list on. The daily job makes Iranian sites abroad again only
-    # once a week, since it asks the upstream DNS for every name of Iran. 1: a list was not updated, and its last
-    # copy stays in use. ACT_CONFLICT: a change of settings waits.
-    local list failed=0 date age summary='' number=0 total=0
+    # once a week, since it asks the upstream DNS for every name of Iran. 1: no list was updated, and the last copies
+    # stay in use. ACT_PARTIAL: some were and some were not. ACT_CONFLICT: a change of settings waits.
+    local list failed=0 updated=0 date age summary='' number=0 total=0
     change_held || return
     if [[ -z $NAME_LISTS ]]; then info 'No name list is on. Item 6 turns them on.'; return 0; fi
     for list in $NAME_LISTS; do total=$((total + 1)); done
@@ -267,10 +267,17 @@ act_update_name_lists() {
             failed=1
             fail "The list $(name_list_title "$list") was not updated: $NAMES_WHY. The one from $(name_list_value "$list" date) stays in use."
             audit "blocked names: the list $(name_list_title "$list") was not updated: $NAMES_WHY"
+            record partial list "$list" 'it was not updated'
+        else
+            updated=$((updated + 1))
         fi
     done
     names_commit "$NAME_LISTS" "$NAMES_BLOCK" "$NAMES_ALLOW" || return
-    (( ! failed )) || return 1
+    if (( failed )); then
+        (( updated )) || return 1
+        fail "Not every list was updated: $updated of $total was, and the others stay as they were."
+        return "$ACT_PARTIAL"
+    fi
     for list in $NAME_LISTS; do summary+="${summary:+, }$(name_list_short "$list") $(name_list_value "$list" names) names"; done
     ok "The name lists are up to date: $summary."
 }

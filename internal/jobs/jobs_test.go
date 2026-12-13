@@ -10,6 +10,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	v1 "github.com/MohZeh/Darban-OVPN/api/v1"
 )
 
 // holdRun takes the run file of a job, as the process of a job does, and returns what gives it back.
@@ -247,5 +249,66 @@ func TestFactsAreKeptCleanedAndEndWithTheJob(t *testing.T) {
 	other, _ := s.New("geo.refresh", "root", "", 1)
 	if raw, _ := os.ReadFile(s.path(other.ID, ".json")); strings.Contains(string(raw), "facts") {
 		t.Errorf("a job without facts says facts: %s", raw)
+	}
+}
+
+func TestAJobAsksForTheInstalledGeneration(t *testing.T) {
+	s := store(t)
+	s.Installed = filepath.Join(t.TempDir(), "darban")
+	if err := os.WriteFile(s.Installed, []byte("#!/usr/bin/env bash\nDARBAN_GEN='g2:4'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.New("geo.refresh", "root", "g1:4", 1); !errors.Is(err, ErrStale) {
+		t.Fatalf("a stale generation: %v", err)
+	}
+	if list, err := s.List("", 0); err != nil || len(list) != 0 {
+		t.Errorf("a refused job left %v, %v", list, err)
+	}
+	if _, err := s.New("geo.refresh", "person:0b8e4f2a6c1d49e7b3a5f8c2d6e04b19", "g2:4", 1); err != nil {
+		t.Errorf("a fresh generation: %v", err)
+	}
+}
+
+func TestTheActorsOfAJob(t *testing.T) {
+	s := store(t)
+	for _, actor := range []string{"person:0b8e4f2a", "service:sales", "root", "alice"} {
+		j, err := s.New("geo.refresh", actor, "", 1)
+		if err != nil || j.API().Actor != actor {
+			t.Fatalf("%s: %+v, %v", actor, j, err)
+		}
+		if _, err := s.Fail(j.ID, "stop", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, actor := range []string{"", "person:", "a b", "bot:1", "service:Sales"} {
+		if _, err := s.New("geo.refresh", actor, "", 1); err == nil {
+			t.Errorf("%q was taken as an actor", actor)
+		}
+	}
+}
+
+func TestAPartialJobIsNotAFailedOne(t *testing.T) {
+	s := store(t)
+	j, err := s.New("cert.get", "root", "", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Partial(j.ID, "what was done", "what was not"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Get(j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := got.API()
+	if a.State != v1.JobPartial || a.Result != "what was done" || a.Error != "what was not" || a.Code != "" || a.Ended == 0 || got.Live() {
+		t.Errorf("a partial job: %+v", a)
+	}
+	// It has ended: nothing changes it, and another job may start.
+	if again, err := s.Fail(j.ID, "later", "internal"); err != nil || again.State != Partial {
+		t.Errorf("after the end: %+v, %v", again, err)
+	}
+	if _, err := s.New("geo.refresh", "root", "", 1); err != nil {
+		t.Errorf("the next job: %v", err)
 	}
 }

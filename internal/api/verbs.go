@@ -69,6 +69,8 @@ type Host struct {
 	// Settings are the files settings.get reads (G17); Geo is the folder of the name lists.
 	Settings settings.Files
 	Geo      string
+	// Script is darban's command as installed, whose generation a job is checked against; "" checks none.
+	Script string
 }
 
 // LocalHost is this server: its users, OpenVPN through server.conf, darban's command at path.
@@ -80,7 +82,8 @@ func LocalHost(usersDir, eventsDir, links, serverConf, darban string, id *identi
 		Events: &eventlog.Log{Dir: eventsDir},
 		Settings: settings.Files{Config: DefaultConfig, Address: DefaultAddress, ServerConf: serverConf,
 			Endpoints: DefaultEndpoints},
-		Geo: DefaultGeo,
+		Geo:    DefaultGeo,
+		Script: darban,
 		Darban: func(args ...string) ([]byte, error) {
 			return runCommand(darban, args...)
 		},

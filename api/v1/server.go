@@ -193,10 +193,15 @@ const (
 	// JobInterrupted is a job that was queued or running when the server restarted, or its process ended before it
 	// could say how it ended. It is never done: what it did is not known (G15).
 	JobInterrupted = "interrupted"
+	// JobPartial is a job that did part of what it was for: something changed and something did not. JobFailed is a job
+	// that changed nothing.
+	JobPartial = "partial"
 )
 
-// Job is one long-running job (G15): a refresh, a backup, a restore, an update. State is queued, running, done, failed
-// or interrupted. Output is its last lines, never a token or a link's address. Percent is null when not known; Error and Code are a failed job's.
+// Job is one long-running job (G15): a refresh, a backup, a restore, an update. State is queued, running, done, failed,
+// partial or interrupted. Output is its last lines, never a token or a link's address. Percent is null when not known; Error is what a failed job
+// could not do, or what a partial one left undone; Code is a failed job's. Actor is who started it: "root",
+// "person:ID", "service:NAME", or for a job of the command line the user that ran sudo.
 // Facts are what the job found, by name, for the outcomes its result and code do not tell apart; absent when none
 // (cert.get: address, outcome, valid_until, counted, reason, retry_after; docs/design/jobs.md).
 type Job struct {
@@ -213,6 +218,7 @@ type Job struct {
 	Error   string            `json:"error,omitempty"`
 	Code    string            `json:"code,omitempty"`
 	Facts   map[string]string `json:"facts,omitempty"`
+	Actor   string            `json:"actor,omitempty"`
 }
 
 // JobsListParams are jobs.list's: a state, or "" for all.

@@ -100,7 +100,7 @@ emit() {
 }
 audit() {
     # Who did what and when, in the system journal (journalctl -t darban).
-    logger -t darban -p authpriv.notice -- "by ${SUDO_USER:-$(id -un 2>/dev/null || echo root)}: $*" 2>/dev/null || true
+    logger -t darban -p authpriv.notice -- "by ${DARBAN_JOB_ACTOR:-${SUDO_USER:-$(id -un 2>/dev/null || echo root)}}: $*" 2>/dev/null || true
 }
 
 # ---------- input ----------

@@ -42,6 +42,7 @@ const (
 	Done        = v1.JobDone
 	Failed      = v1.JobFailed
 	Interrupted = v1.JobInterrupted
+	Partial     = v1.JobPartial
 )
 
 // Errors of the package.
@@ -50,6 +51,8 @@ var (
 	ErrBusy = errors.New("busy")
 	// ErrNotFound: no such job.
 	ErrNotFound = errors.New("not_found")
+	// ErrStale: the tool was updated, or put back, since the request for the job was admitted.
+	ErrStale = errors.New("stale")
 )
 
 // StartGrace is how long a job may be queued before its process holds its run file: the time systemd-run takes to
@@ -68,7 +71,8 @@ type Job struct {
 	ID     string `json:"id"`
 	Kind   string `json:"kind"`
 	State  string `json:"state"`
-	// Actor is who started it: the user that ran sudo, or root. Gen is the generation of the install the starting
+	// Actor is who started it: the person or service the machine interface accepted ("person:ID", "service:NAME",
+	// "root"), or for a job of the command line the user that ran sudo, or root. Gen is the generation of the install the starting
 	// process ran under (DARBAN_GEN); empty in a checkout.
 	Actor   string   `json:"actor"`
 	Gen     string   `json:"gen"`
@@ -93,16 +97,18 @@ func (j Job) API() v1.Job {
 		out = []string{}
 	}
 	return v1.Job{ID: j.ID, Kind: j.Kind, State: j.State, Step: j.Step, Steps: j.Steps, Percent: j.Percent, Output: out,
-		Started: j.Started, Ended: j.Ended, Result: j.Result, Error: j.Error, Code: j.Code, Facts: j.Facts}
+		Started: j.Started, Ended: j.Ended, Result: j.Result, Error: j.Error, Code: j.Code, Facts: j.Facts,
+		Actor: j.Actor}
 }
 
 // Live is whether the job has not ended: it is queued or running.
 func (j Job) Live() bool { return j.State == Queued || j.State == Running }
 
 var (
-	idPattern    = regexp.MustCompile(`^[0-9a-f]{32}$`)
-	kindPattern  = regexp.MustCompile(`^[a-z][a-z0-9_.]{0,31}$`)
-	actorPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]{0,31}$`)
+	idPattern   = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	kindPattern = regexp.MustCompile(`^[a-z][a-z0-9_.]{0,31}$`)
+	// A user of the command line has no colon in their name, so none can pass for a person of the machine interface.
+	actorPattern = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_.-]{0,31}|person:[A-Za-z0-9_-]{1,64}|service:[a-z]{1,16})$`)
 	genPattern   = regexp.MustCompile(`^[A-Za-z0-9:._-]{0,64}$`)
 	codePattern  = regexp.MustCompile(`^[a-z][a-z_]{0,31}$`)
 	factPattern  = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
@@ -118,6 +124,9 @@ func ValidID(s string) bool { return idPattern.MatchString(s) }
 type Store struct {
 	Dir string
 	Now func() int64
+	// Installed is the script of darban as installed. When it is set, New refuses a job asked for under another
+	// generation than the one that script carries now (ErrStale).
+	Installed string
 }
 
 // Open is the store of a folder.
@@ -160,7 +169,7 @@ func (s *Store) read(id string) (Job, error) {
 		return Job{}, fmt.Errorf("job %s: the file is not a job's", id)
 	}
 	switch j.State {
-	case Queued, Running, Done, Failed, Interrupted:
+	case Queued, Running, Done, Failed, Interrupted, Partial:
 	default:
 		return Job{}, fmt.Errorf("job %s: %q is not a state", id, j.State)
 	}
@@ -291,6 +300,29 @@ func (s *Store) List(state string, limit int) ([]Job, error) {
 	return jobs, nil
 }
 
+var genLine = regexp.MustCompile(`(?m)^DARBAN_GEN='([^']*)'$`)
+
+// InstalledGen is the generation the installed script of darban carries, "" when it has none or cannot be read.
+func InstalledGen(script string) string {
+	data, err := os.ReadFile(script)
+	if err != nil {
+		return ""
+	}
+	if m := genLine.FindSubmatch(data); m != nil {
+		return string(m[1])
+	}
+	return ""
+}
+
+// stale is darban_generation_stale of lib/common.sh: the installed script carries another generation than gen.
+func (s *Store) stale(gen string) bool {
+	if gen == "" || s.Installed == "" {
+		return false
+	}
+	now := InstalledGen(s.Installed)
+	return now != "" && now != gen
+}
+
 // New makes a job in state queued, or ErrBusy when another is queued or running. The job lock is held only while
 // this decides and writes, and is given back before the job's process takes any other lock.
 func (s *Store) New(kind, actor, gen string, steps int) (Job, error) {
@@ -305,6 +337,10 @@ func (s *Store) New(kind, actor, gen string, steps int) (Job, error) {
 		return Job{}, err
 	}
 	defer unlock()
+	// Under the job lock: the files may have been replaced since the request was admitted.
+	if s.stale(gen) {
+		return Job{}, ErrStale
+	}
 	live, err := s.List(Queued, 0)
 	if err != nil {
 		return Job{}, err
@@ -434,6 +470,14 @@ func (s *Store) Fact(id, name, value string) (Job, error) {
 			j.Facts = map[string]string{}
 		}
 		j.Facts[name] = value
+		return nil
+	})
+}
+
+// Partial says the job did part of what it was for: result is what was done, why is what was not.
+func (s *Store) Partial(id, result, why string) (Job, error) {
+	return s.update(id, func(j *Job) error {
+		j.State, j.Ended, j.Result, j.Error, j.Code = Partial, s.Now(), Clean(result), Clean(why), ""
 		return nil
 	})
 }

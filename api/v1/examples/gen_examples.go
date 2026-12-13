@@ -122,9 +122,11 @@ var examples = map[string]ex{
 	"groups.add_volume": {v1.GroupAddVolumeParams{GroupParams: v1.GroupParams{Users: []string{userID, user2ID}}, Volume: 5 * gib}, groupOK(userID, user2ID)},
 
 	"jobs.list": {v1.JobsListParams{State: v1.JobRunning}, v1.Jobs{Jobs: []v1.Job{{ID: jobID, Kind: "geo.refresh",
-		State: v1.JobRunning, Step: 1, Steps: 2, Percent: ptr(40), Output: []string{"Downloading the list of Iran"}, Started: now}}}},
+		State: v1.JobRunning, Step: 1, Steps: 2, Percent: ptr(40), Output: []string{"Downloading the list of Iran"}, Started: now,
+		Actor: "person:" + ownerID}}}},
 	"jobs.get": {v1.IDParams{ID: jobID}, v1.Job{ID: jobID, Kind: "backup.now", State: v1.JobDone, Step: 3, Steps: 3,
-		Percent: ptr(100), Output: []string{"Backup written"}, Started: now, Ended: now + 12, Result: "a1b2c3d4"}},
+		Percent: ptr(100), Output: []string{"Backup written"}, Started: now, Ended: now + 12, Result: "a1b2c3d4",
+		Actor: "root"}},
 
 	"settings.plan": {v1.SettingsPlanParams{Changes: []v1.SettingValue{{Key: "port", Value: "443"}}},
 		v1.SettingsPlan{Plan: "b7d9f1a3c5e24b6d8f0a2c4e6b8d0f13", Expires: now + 600, Changes: []v1.SettingsChange{change,

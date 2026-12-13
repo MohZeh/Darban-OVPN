@@ -239,7 +239,8 @@ and one whose process is gone as `interrupted`, never `done` (`TestAJobIsReadThe
 
 systemd stops every process of a connection's service when the connection ends. So a verb that starts a job (G17,
 G18) starts it outside the service, in a unit of its own (`systemd-run --unit=darban-job-<ID> --collect ...`), never
-as a child of the request's process.
+as a child of the request's process. The job is for who the check accepted, under the install the request was admitted
+with (`job start --actor`, `--gen`, `docs/design/jobs.md`): no field of a request says either.
 
 ## The order of the locks
 

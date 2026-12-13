@@ -16,16 +16,17 @@ import (
 
 // Usage is the part of darban-core's usage about jobs.
 const Usage = `
-  darban-core job new --dir DIR --kind KIND --actor USER [--gen GENERATION] --steps N
-  darban-core job begin|get|list|step|output|finish|fail|pump --dir DIR [options]
+  darban-core job new --dir DIR --kind KIND --actor WHO [--gen GENERATION] [--installed SCRIPT] --steps N
+  darban-core job begin|get|list|step|output|finish|partial|fail|pump --dir DIR [options]
 jobs keep the state of the long-running jobs of the manager in DIR (lib/darban/jobs.sh, docs/design/jobs.md). new prints
-the ID of the new job, or fails with "REFUSED: busy" when another job runs. get and list print text, or with --json
+the ID of the new job, or fails with "REFUSED: busy" when another job runs, or "REFUSED: stale" when SCRIPT carries
+another generation than GENERATION. get and list print text, or with --json
 the documents of api/v1's jobs.get and jobs.list. pump reads the output of a job on standard input.
 `
 
 var errUsage = errors.New("usage")
 
-// Run is darban-core job. A refusal prints "REFUSED: busy" or "REFUSED: not_found" on standard error and exits 1.
+// Run is darban-core job. A refusal prints "REFUSED: busy", "REFUSED: stale" or "REFUSED: not_found" on standard error and exits 1.
 func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	err := run(args, stdin, stdout)
 	switch {
@@ -34,7 +35,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case errors.Is(err, errUsage):
 		fmt.Fprint(stderr, "Usage:"+Usage)
 		return 2
-	case errors.Is(err, ErrBusy), errors.Is(err, ErrNotFound):
+	case errors.Is(err, ErrBusy), errors.Is(err, ErrNotFound), errors.Is(err, ErrStale):
 		fmt.Fprintf(stderr, "REFUSED: %s\n", err)
 		return 1
 	}
@@ -48,7 +49,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) error {
 	}
 	flags := flag.NewFlagSet("job "+args[0], flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	var dir, id, kind, actor, gen, state, text, code, name string
+	var dir, id, kind, actor, gen, state, text, code, name, installed, result string
 	var steps, n, limit int
 	percent := -1
 	var asJSON bool
@@ -61,6 +62,8 @@ func run(args []string, stdin io.Reader, stdout io.Writer) error {
 	flags.StringVar(&text, "text", "", "")
 	flags.StringVar(&code, "code", "", "")
 	flags.StringVar(&name, "name", "", "")
+	flags.StringVar(&installed, "installed", "", "")
+	flags.StringVar(&result, "result", "", "")
 	flags.IntVar(&steps, "steps", 0, "")
 	flags.IntVar(&n, "n", 0, "")
 	flags.IntVar(&limit, "limit", 0, "")
@@ -82,6 +85,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) error {
 	}
 	switch args[0] {
 	case "new":
+		s.Installed = installed
 		j, err := s.New(kind, actor, gen, steps)
 		if err != nil {
 			return invalid(err)
@@ -121,6 +125,12 @@ func run(args []string, stdin io.Reader, stdout io.Writer) error {
 			return err
 		}
 		_, err := s.Finish(id, text)
+		return err
+	case "partial":
+		if err := needID(); err != nil {
+			return err
+		}
+		_, err := s.Partial(id, result, text)
 		return err
 	case "fail":
 		if err := needID(); err != nil {
