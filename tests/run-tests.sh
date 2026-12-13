@@ -9957,6 +9957,9 @@ test_g15_a_job_keeps_who_asked_and_a_stale_generation_is_refused() {
     has 'a job of the command line is of the user that ran sudo' '"actor":"alice"' "$(mgr job get "$id" --json)"
     job_with 'logger() { echo "logger $*" >>"$STUB_LOG"; }; act_update_lists() { audit "the lists"; }' "$id" geo.refresh >/dev/null
     has 'the audit of its unit names them, though it has no SUDO_USER' 'by alice: the lists' "$(cat "$STUB_LOG")"
+    id=$(job_id_of "$(env -u SUDO_USER bash "$E/manager.sh" job start geo.refresh 2>&1)")
+    has 'and of root, run as root itself' '"actor":"root"' "$(env -u SUDO_USER bash "$E/manager.sh" job get "$id" --json)"
+    job_with 'act_update_lists() { :; }' "$id" geo.refresh >/dev/null
     # The machine interface says who it accepted, and the install it accepted the request under.
     out=$(mgr job start --actor person:0b8e4f2a --gen g1:0 --json geo.refresh); rc=$?
     rc_is 'a request accepted before an update is refused' 1 "$rc"

@@ -275,13 +275,16 @@ func TestAJobIsStartedForWhoeverWasAccepted(t *testing.T) {
 		}
 	}
 	asked(srv.panel(srv.owner, "geo.refresh", `{}`), "person:"+srv.owner.id)
-	asked(srv.send(Sudo, v1.Request{Verb: "geo.refresh", RequestID: "job-root", Params: []byte(`{}`)}), "root")
 	admin := srv.add(identity.Operator, 7001)
 	if err := srv.WriteAccess(identity.Telegram, ChannelAccess{Open: true, Scopes: Scopes}); err != nil {
 		t.Fatal(err)
 	}
 	asked(srv.bot(v1.Actor{Telegram: 7001}, "geo.refresh", `{}`), "person:"+admin.id)
 	before := len(srv.asked)
+	// Root's channel of the interface starts no job: root starts one with darban job start, under their own name.
+	if resp := srv.send(Sudo, v1.Request{Verb: "geo.refresh", RequestID: "job-root", Params: []byte(`{}`)}); resp.Error != "role_forbidden" || len(srv.asked) != before {
+		t.Errorf("root through the interface: %+v", resp)
+	}
 	if resp := srv.panel(srv.owner, "geo.refresh", `{"actor":"root"}`); resp.Error != "bad_request" || len(srv.asked) != before {
 		t.Errorf("a body that names an actor: %+v", resp)
 	}

@@ -79,7 +79,8 @@ same screens and texts as before; its refusal is now a failure there too, and re
 1. **Every job has an ID, an actor and a generation.** The ID is 32 hexadecimal digits. All three are in the job's
    file (`internal/jobs`).
    - **The actor** of a job started through the machine interface is who the check accepted: `person:ID` (the panel's
-     session, or the bot's actor), `service:NAME`, or `root`. `darban-core api` passes it as `job start --actor`, an
+     session, or the bot's actor), `service:NAME`, or `root` (no verb that starts a job is open to root's channel of
+     the interface now: root starts one with `darban job start`). `darban-core api` passes it as `job start --actor`, an
      option before the `--` that every word of a request follows, so no body can set it. A job of the command line is
      the user that ran `sudo`, or `root`; no such name holds a colon. `jobs.get` gives it (`actor`), and the unit of
      the job writes it into the journal where a command writes the user (`audit`), since the unit has no `SUDO_USER`.
