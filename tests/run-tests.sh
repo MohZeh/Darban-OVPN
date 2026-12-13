@@ -10026,7 +10026,7 @@ test_g15_a_restore_job_whose_cleanup_did_not_finish_is_partial() {
     env DARBAN_TEST_RESTORE_FAIL=keep-pki bash "$E/manager.sh" job run "$id" restore.run "$E/backup.tar" --ca-fingerprint "$fp" >/dev/null 2>&1 </dev/null
     out=$(mgr job get "$id" --json)
     has 'the restore is done and its cleanup is not: partial' '"state":"partial"' "$out"
-    has 'it says what to do' 'restore --resume' "$out"
+    has 'it says what was not done' 'the cleanup is unfinished' "$out"
     ok_if 'the journal stays' test -e "$E/varlib/restore.journal"
 }
 test_g15_the_commands_of_a_job_are_checked_before_anything_is_made() {

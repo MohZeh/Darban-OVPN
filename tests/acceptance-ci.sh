@@ -1563,7 +1563,8 @@ out=$(printf 'Acceptance\n%s\n%s\n' "$api_password" "$api_password" | darban per
 api_person=$(sed -n 's/.*with the ID \([0-9a-f]\{32\}\).*/\1/p' <<<"$out")
 [[ -n $api_person ]] || { echo "FAIL: no owner for the panel: $out"; exit 1; }
 api_login
-darban settings set 'blocked_addresses=203.0.113.0/24' >"$LOG/api-block.log"
+# A public range: the tool refuses any other.
+darban settings set 'blocked_addresses=93.184.216.0/24' >"$LOG/api-block.log"
 exec 7>>/run/darban.lock
 flock -w 30 7
 out=$(api_send "{\"verb\":\"geo.refresh\",\"request_id\":\"acc-geo-1\",\"session\":$api_session,\"params\":{}}")
@@ -1622,6 +1623,8 @@ out=$(api_send "{\"verb\":\"jobs.get\",\"session\":$api_session,\"params\":{\"id
 [[ $(api_field result <<<"$out") == "$before" ]] || { echo "FAIL: the job reads otherwise in a new session: $out"; exit 1; }
 darban settings set 'blocked_addresses=' >>"$LOG/api-block.log"
 systemctl stop darban-api.socket
+# A response that is "failed" leaves its connection's service failed.
+systemctl reset-failed 'darban-api@*.service' 2>/dev/null || true
 rm -f /run/systemd/system/darban-api.socket '/run/systemd/system/darban-api@.service'
 systemctl daemon-reload
 userdel darban-panel-ci
