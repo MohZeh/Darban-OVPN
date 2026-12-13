@@ -8,13 +8,17 @@
 # docs/design/jobs.md says what the contract is and in which order the locks are taken. A part of bin/darban, which
 # sources it after lib/darban/restore.sh.
 #
-# Exit status of darban job: 0 done, 1 failed (a second job: busy), 2 usage.
+# Exit status of darban job: 0 done, 1 failed (a second job: busy), 2 usage, 3 a job run that did part of its work.
+#
+# "job start --actor WHO --gen GENERATION" is the machine interface's (darban-core api): who the request was accepted
+# from (root, person:ID or service:NAME) and the install it was accepted under. A job of the command line is the user
+# that ran sudo's, under the generation of the process that starts it.
 
 job_usage() {
     cat <<'EOF2'
 Usage: darban job start KIND [ARGUMENT]... [--json]
        darban job get ID [--json]
-       darban job list [--state queued|running|done|failed|interrupted] [--json]
+       darban job list [--state queued|running|done|failed|partial|interrupted] [--json]
 KIND is geo.refresh (the lists of countries), dns.refresh (the lists of names), backup.now, cert.get (gets or renews
 this tool's Let's Encrypt certificate for the link page and keeps it ready; the links keep theirs until
 link_cert=letsencrypt), update.run [VERSION], restore.run FILE --ca-fingerprint SHA256 [--accept-unverified],
@@ -80,17 +84,23 @@ job_args_ok() {
 job_start() {
     # job_start <kind> [argument]...: the job is made and started; its ID is JOB_ID. 1: it was not started, and JOB_WHY
     # says why: busy (another job runs), or error. 2: usage. The job lock is held by darban-core only while the job is
-    # made, never here: the process of the job takes its own locks after this has returned.
+    # made, never here: the process of the job takes its own locks after this has returned. JOB_FOR and JOB_GEN are the
+    # options --actor and --gen; darban-core checks the generation under the job lock, as ca_lock checks it (N30-08).
     local kind=$1 steps actor=root out rc=0
     shift
     steps=$(job_kind_steps "$kind") || { job_bad "No such kind of job: $(safe_text "$kind")"; return 2; }
     job_args_ok "$kind" "$@" || return 2
-    if [[ ${SUDO_USER:-} =~ ^[A-Za-z_][A-Za-z0-9_.-]{0,31}$ ]]; then actor=$SUDO_USER; fi
+    if [[ -n ${JOB_FOR:-} ]]; then
+        actor=$JOB_FOR
+    elif [[ ${SUDO_USER:-} =~ ^[A-Za-z_][A-Za-z0-9_.-]{0,31}$ ]]; then
+        actor=$SUDO_USER
+    fi
     JOB_ID='' JOB_WHY=error
-    out=$(job_core new --kind "$kind" --actor "$actor" --gen "${DARBAN_GEN-}" --steps "$steps" 2>&1) || rc=$?
+    out=$(job_core new --kind "$kind" --actor "$actor" --gen "${JOB_GEN:-${DARBAN_GEN-}}" --installed "$SBIN_DIR/darban" --steps "$steps" 2>&1) || rc=$?
     if (( rc != 0 )); then
         case $out in
             'REFUSED: busy'*) JOB_WHY=busy; fail 'Another job is running; only one runs at a time. See it: sudo darban job list --state running' ;;
+            'REFUSED: stale'*) fail 'Darban was updated. Quit and run it again.' ;;
             *) fail "The job could not be made: $(safe_text "${out##*ERROR: }")" ;;
         esac
         return 1
@@ -158,6 +168,8 @@ job_run() {
     state=$(awk -F '\t' '$1 == "state" {print $2}' <<<"$out")
     [[ $state == queued ]] || { fail "This job is not waiting to run: it is ${state:-not there}."; return 1; }
     [[ $(awk -F '\t' '$1 == "kind" {print $2}' <<<"$out") == "$kind" ]] || { fail 'This is a job of another kind.'; return 1; }
+    # The unit of a job has no SUDO_USER: the audit names who the job is for (audit, lib/ui.sh).
+    DARBAN_JOB_ACTOR=$(awk -F '\t' '$1 == "actor" {print $2}' <<<"$out")
     job_core begin --id "$id" || return 1
     DARBAN_JOB_ID=$id
     # Not registered with darban_tmp_register: the subshell of run_action removes what is, when it ends, and these are
@@ -171,6 +183,14 @@ job_run() {
     result=$(tr '\t\n' ' ;' <"$JOB_RESULT_FILE")
     if (( rc == 0 )); then
         job_core finish --id "$id" --text "$result" || rc=1
+    elif (( rc == ACT_PARTIAL )); then
+        # Part was done and part was not: never "failed", which says nothing changed (N30-13). An update may have put
+        # back an older darban-core, which has no "partial".
+        why=$(grep -v '^[[:space:]]*$' "$JOB_OUT_FILE" | tail -n 1) || why=''
+        why=${why:-Part of the job was not done: see its output.}
+        job_core partial --id "$id" --result "$result" --text "$why" 2>/dev/null \
+            || job_core fail --id "$id" --text "Done in part: $why" || true
+        return 3
     else
         why=$(grep -v '^[[:space:]]*$' "$JOB_OUT_FILE" | tail -n 1) || why=''
         case $rc in
@@ -178,7 +198,6 @@ job_run() {
             "$ACT_CONFLICT") code=conflict ;;
             "$ACT_NOT_FOUND") code=not_found ;;
             "$ACT_UNAVAILABLE") code=unavailable ;;
-            "$ACT_PARTIAL") code='' why="Done in part: ${why:-see the output}" ;;
             *) code=internal ;;
         esac
         job_core fail --id "$id" --text "${why:-The job failed.}" ${code:+--code "$code"} || true
@@ -209,6 +228,7 @@ job_show() {
 job_command() {
     # job_command start|get|list|run [argument]...: darban job.
     local verb=${1:-} json=0 state="" arg out rc=0 id kind jstate step steps percent
+    JOB_FOR='' JOB_GEN=''
     local -a words=()
     case $verb in -h|--help|help|'') job_usage; if [[ -z $verb ]]; then return 2; fi; return 0 ;; esac
     shift
@@ -218,6 +238,15 @@ job_command() {
         shift
         case $arg in
             --json) json=1 ;;
+            --actor)
+                [[ $verb == start && ${1:-} =~ ^(root|person:[A-Za-z0-9_-]{1,64}|service:[a-z]{1,16})$ ]] \
+                    || { job_bad '--actor is for job start, and takes root, person:ID or service:NAME.'; return 2; }
+                JOB_FOR=$1
+                shift ;;
+            --gen)
+                [[ $verb == start && ${1:-} =~ ^[A-Za-z0-9:._-]{1,64}$ ]] || { job_bad '--gen is for job start, and takes a generation.'; return 2; }
+                JOB_GEN=$1
+                shift ;;
             --state)
                 [[ $verb == list && -n ${1:-} ]] || { job_bad '--state is for job list, and takes a state.'; return 2; }
                 state=$1
@@ -252,7 +281,7 @@ job_command() {
             job_show <<<"$out" ;;
         list)
             (( ${#words[@]} == 0 )) || { job_bad 'job list takes no argument.'; return 2; }
-            case $state in ''|queued|running|done|failed|interrupted) ;; *) job_bad "$(safe_text "$state") is not a state of a job."; return 2 ;; esac
+            case $state in ''|queued|running|done|failed|partial|interrupted) ;; *) job_bad "$(safe_text "$state") is not a state of a job."; return 2 ;; esac
             if (( json )); then job_core list ${state:+--state "$state"} --json; return; fi
             out=$(job_core list ${state:+--state "$state"}) || return 1
             if [[ -z $out ]]; then info 'No job.'; return 0; fi

@@ -366,8 +366,14 @@ func dnsLists(s *Service, c *Call) (Outcome, error) {
 
 // startJob starts a job of darban job start, outside the connection's service (systemd-run, G15), and answers its ID.
 // A job that may have started without an answer is partial, never failed.
-func (h *Host) startJob(kind string) (Outcome, error) {
-	partial, records, err := h.darban("job", "start", nil, kind)
+func (h *Host) startJob(c *Call, kind string) (Outcome, error) {
+	// Who the check accepted, and the install it was accepted under: options before "--", where no word of a request
+	// can stand.
+	opts := []string{"--actor", jobActor(c.Request.Actor)}
+	if c.Gen != "" {
+		opts = append(opts, "--gen", c.Gen)
+	}
+	partial, records, err := h.darban("job", "start", opts, kind)
 	if err != nil {
 		return Outcome{Target: kind}, err
 	}
@@ -380,6 +386,17 @@ func (h *Host) startJob(kind string) (Outcome, error) {
 		Partial: unread(partial, kind, "the job was started, but its ID is not known: see jobs.list")}, nil
 }
 
+// jobActor is who asks, as a job keeps it: the person, the service, or root.
+func jobActor(a identity.Actor) string {
+	switch {
+	case a.Person != "":
+		return "person:" + a.Person
+	case a.Service != "":
+		return "service:" + string(a.Service)
+	}
+	return "root"
+}
+
 // dnsRefresh is the verb dns.refresh: a job that makes each name list that is on again (act_update_name_lists). It
 // refreshes every list that is on, so a request names none.
 func dnsRefresh(s *Service, c *Call) (Outcome, error) {
@@ -390,7 +407,7 @@ func dnsRefresh(s *Service, c *Call) (Outcome, error) {
 	if len(c.Params.(*v1.DNSRefreshParams).Lists) > 0 {
 		return Outcome{}, fmt.Errorf("%w: dns.refresh makes every list that is on again; name none", identity.ErrInvalid)
 	}
-	return h.startJob("dns.refresh")
+	return h.startJob(c, "dns.refresh")
 }
 
 // certGet is the verb cert.get: a job that gets this tool's Let's Encrypt certificate for the server address, or renews
@@ -401,7 +418,7 @@ func certGet(s *Service, c *Call) (Outcome, error) {
 	if err != nil {
 		return Outcome{}, err
 	}
-	return h.startJob("cert.get")
+	return h.startJob(c, "cert.get")
 }
 
 // geoRefresh is the verb geo.refresh: a job that downloads the list of each blocked country again.
@@ -410,5 +427,5 @@ func geoRefresh(s *Service, c *Call) (Outcome, error) {
 	if err != nil {
 		return Outcome{}, err
 	}
-	return h.startJob("geo.refresh")
+	return h.startJob(c, "geo.refresh")
 }

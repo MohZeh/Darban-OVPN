@@ -391,9 +391,9 @@ act_unblock_address() {
 }
 act_update_lists() {
     # act_update_lists: a new copy of the list of each blocked country, applied at once. Also what darban-geo.timer
-    # runs each day, through "darban geo-update". 1: a list was not updated, and its last copy stays in use;
-    # ACT_CONFLICT: a change of settings waits.
-    local cc failed=0 summary='' number=0 total=0
+    # runs each day, through "darban geo-update". 1: no list was updated, and the last copies stay in use;
+    # ACT_PARTIAL: some were and some were not; ACT_CONFLICT: a change of settings waits.
+    local cc failed=0 updated=0 summary='' number=0 total=0
     change_held || return
     geo_migrate || true
     if [[ -z $BLOCK_COUNTRIES ]]; then
@@ -414,10 +414,17 @@ act_update_lists() {
             failed=1
             fail "The list of $(country_name "$cc") was not updated: $GEO_WHY. The one from $(country_value "$cc" date) stays in use."
             audit "blocked destinations: the list of $(country_name "$cc") was not updated: $GEO_WHY"
+            record partial list "$cc" 'it was not updated'
+        else
+            updated=$((updated + 1))
         fi
     done
     blocked_commit "$BLOCK_COUNTRIES" "$BLOCK_EXTRA" || return
-    (( ! failed )) || return 1
+    if (( failed )); then
+        (( updated )) || return 1
+        fail "Not every list was updated: $updated of $total was, and the others stay as they were."
+        return "$ACT_PARTIAL"
+    fi
     for cc in $BLOCK_COUNTRIES; do summary+="${summary:+, }$(country_name "$cc") $(country_value "$cc" ranges) ranges"; done
     ok "The lists are up to date: $summary."
 }

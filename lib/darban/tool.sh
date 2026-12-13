@@ -228,11 +228,26 @@ scr_update_tool() {
     ok "Updated to v$latest. Start it again: $(cmd sudo darban)"
     exit "$RC_QUIT"
 }
+update_files_mark() {
+    # update_files_mark: what the files an install replaces first and last hold now.
+    cksum -- "$DARBAN_CORE" "$DARBAN_LIB/common.sh" "$SBIN_DIR/darban" 2>/dev/null || true
+}
 act_update_install() {
     # act_update_install <version>: that release of this tool, installed by its get.sh. Record: updated <version>.
-    # ACT_INVALID: not a version; 1: the update failed. The tool that runs is then the old one: start it again.
+    # ACT_INVALID: not a version; 1: the update failed and replaced nothing, so the tool that runs is the old one: start
+    # it again. ACT_PARTIAL: it failed after it had replaced files of this tool.
+    local before
     valid_version "$1" || { warn "$1 is not a version."; return "$ACT_INVALID"; }
-    bash "$DARBAN_LIB/get.sh" --version "v$1" || { fail 'The update failed. See the messages above.'; audit "update to v$1 failed"; return 1; }
+    before=$(update_files_mark)
+    if ! bash "$DARBAN_LIB/get.sh" --version "v$1"; then
+        audit "update to v$1 failed"
+        if [[ $(update_files_mark) != "$before" ]]; then
+            fail "The update to v$1 stopped after it had replaced files of this tool. See the messages above, and run it again."
+            return "$ACT_PARTIAL"
+        fi
+        fail 'The update failed. See the messages above.'
+        return 1
+    fi
     record updated "$1"
     audit "updated: v$DARBAN_VERSION -> v$1"
 }

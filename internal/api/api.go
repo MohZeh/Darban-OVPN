@@ -133,6 +133,8 @@ type Call struct {
 	// Session is the panel session's ID; Use is how it was used, for the verbs of internal/auth.
 	Session string
 	Use     auth.Use
+	// Gen is the generation of the install the request was admitted under, "" when there is none.
+	Gen string
 }
 
 // Reaches reports whether the call may touch an object owned by owner: always with Access All, and only the caller's
@@ -248,6 +250,9 @@ func (s *Service) admit(way Way, body []byte, entry *v1.AuditEntry) (*Call, *v1.
 		return nil, &req, fmt.Errorf("%w: %q", identity.ErrUnknownVerb, req.Verb)
 	}
 	c := &Call{Way: way, Verb: verb}
+	if s.Host != nil {
+		c.Gen = jobs.InstalledGen(s.Host.Script)
+	}
 	if err := s.open(ch, scope); err != nil {
 		return c, &req, err
 	}

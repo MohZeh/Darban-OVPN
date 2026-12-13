@@ -76,14 +76,34 @@ same screens and texts as before; its refusal is now a failure there too, and re
 
 ## The contract
 
-1. **Every job has an ID, an actor and a generation.** The ID is 32 hexadecimal digits. The actor is the user that ran
-   `sudo`, or `root`. The generation is `DARBAN_GEN` of the process that started it: the install it started under.
-   All three are in the job's file (`internal/jobs`).
+1. **Every job has an ID, an actor and a generation.** The ID is 32 hexadecimal digits. All three are in the job's
+   file (`internal/jobs`).
+   - **The actor** of a job started through the machine interface is who the check accepted: `person:ID` (the panel's
+     session, or the bot's actor), `service:NAME`, or `root`. `darban-core api` passes it as `job start --actor`, an
+     option before the `--` that every word of a request follows, so no body can set it. A job of the command line is
+     the user that ran `sudo`, or `root`; no such name holds a colon. `jobs.get` gives it (`actor`), and the unit of
+     the job writes it into the journal where a command writes the user (`audit`), since the unit has no `SUDO_USER`.
+   - **The generation** is `DARBAN_GEN`, the install the request was accepted under: the one `darban-core api` read
+     when it admitted the request (`job start --gen`), or that of the `darban` process on the command line.
+     `darban-core job new` compares it with the installed script under the job lock and refuses another one, with no
+     job made: `Darban was updated. Quit and run it again.`, the refusal `ca_lock` gives every other writer (N30-08).
 2. **Its state is durable and whole.** It is one file in `/var/lib/darban/jobs`, `<ID>.json`, mode 0600 in a folder of
    mode 0700. Only `darban-core job` writes it, each time by writing and syncing a temporary file in the same folder and
    renaming it over the old one, so a reader never meets half a file. The file has a `format` number; a later
    `darban-core` reads every format up to its own. The last 30 lines of output are kept, and the last 100 finished jobs.
-3. **A job that was running when the server restarted is `interrupted`, never `done`.** This is decided at the first
+3. **How a job ends.** `done`: everything was done. `failed`: nothing was changed. `partial`: something was done and
+   something was not (N30-13): `result` holds the records of what was done, `error` what was not, and there is no
+   `code`. An action says so by `ACT_PARTIAL`; `darban job run` then exits 3.
+
+   | Kind | `partial` when | `failed` when |
+   |---|---|---|
+   | `geo.refresh`, `dns.refresh` | some lists were updated and some were not; or the settings could not be saved and the rules not taken back | no list was updated, or a change of settings waits |
+   | `backup.now` | never: the archive is made or it is not | no backup was made |
+   | `cert.get` | acme.sh got the certificate and could not keep it | every other failure |
+   | `update.run` | the update stopped after it had replaced `darban-core`, the library or the command | it replaced none of them |
+   | `restore.run`, `restore.resume`, `restore.rollback` | it stopped and left its journal, or it is done and its cleanup or NAT rules are not | nothing was changed, or what changed was undone |
+
+4. **A job that was running when the server restarted is `interrupted`, never `done`.** This is decided at the first
    read, not at boot. The process that runs a job holds an exclusive `flock` on `<ID>.run` from before it says `running`
    until it has said how the job ended. Whoever reads a job that is `queued` or `running` tries that lock without waiting:
    when it is not held, the process is gone, and the job is written as `interrupted` with the time. After a boot nothing
@@ -91,7 +111,7 @@ same screens and texts as before; its refusal is now a failure there too, and re
    first use was chosen over a boot unit because it needs no unit that could itself fail to run, and because it covers a job
    whose process was killed or crashed on a server that never rebooted. A `queued` job whose process has not taken the lock
    within 60 seconds, the time `systemd-run` needs, is interrupted too. A job that has ended is never changed again.
-4. **Update and restore jobs.**
+5. **Update and restore jobs.**
    - An update job replaces `darban-core` and every file of the tool, while its own process runs. It is finished all the
      same: the shell that runs it has read its functions already, a file replaced by a rename leaves the old one to
      whoever has it open, and how the job ended is written by `darban-core job finish`, which finds the new binary at the
@@ -103,7 +123,7 @@ same screens and texts as before; its refusal is now a failure there too, and re
      in the middle of a job and reads `done` afterwards, and the lock-order test says the runner never mentions `ca_lock`.
    - A restore job is the restore that exists, with its journal. A restore that stops half way leaves its journal, and
      `restore.resume` and `restore.rollback` are jobs of the same code as `darban restore --resume` and `--rollback`.
-5. **The order of the locks is one, written below, and is checked by `test_locks_nest_in_one_order_and_never_twice`.**
+6. **The order of the locks is one, written below, and is checked by `test_locks_nest_in_one_order_and_never_twice`.**
 
 ## The order of the locks
 
@@ -146,7 +166,8 @@ The only thing a job holds for its whole life is its run lock, which nobody wait
 ## Reading a job
 
 `darban job get ID [--json]` and `darban job list [--state S] [--json]` read it; `--json` is the document of
-`jobs.get` and `jobs.list` of api/v1: the kind, the state (`queued`, `running`, `done`, `failed` or `interrupted`), the
+`jobs.get` and `jobs.list` of api/v1: the kind, the state (`queued`, `running`, `done`, `partial`, `failed` or
+`interrupted`), the actor, the
 step N of M and the percent when it is known (a job of several steps knows the part that is behind it), the last lines of
 output, the result, the error with its code, and the facts the job gave (above, `cert.get`). A line of output is cleaned before it is kept: without colours, without
 the address of a link or of anything else that has a scheme, and without a word of 40 characters or more, which a link's

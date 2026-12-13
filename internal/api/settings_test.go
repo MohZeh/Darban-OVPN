@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	v1 "github.com/MohZeh/Darban-OVPN/api/v1"
+	"github.com/MohZeh/Darban-OVPN/internal/identity"
 	"github.com/MohZeh/Darban-OVPN/internal/settings"
 )
 
@@ -224,7 +225,7 @@ func TestARefreshIsAJob(t *testing.T) {
 		`{"kind":"job","fields":{"id":"` + job + `","what":"dns.refresh"}}]}`
 	var ref v1.JobRef
 	result(t, srv.panel(srv.owner, "dns.refresh", `{}`), &ref)
-	want := []string{"job", "start", "--json", "--", "dns.refresh"}
+	want := []string{"job", "start", "--json", "--actor", "person:" + srv.owner.id, "--", "dns.refresh"}
 	if ref.Job != job || len(srv.asked) != 1 || !slices.Equal(srv.asked[0], want) {
 		t.Errorf("the job %+v; darban was asked %v, want %v", ref, srv.asked, want)
 	}
@@ -244,12 +245,44 @@ func TestARefreshIsAJob(t *testing.T) {
 		`{"kind":"job","fields":{"id":"` + job + `","what":"cert.get"}}]}`
 	ref = v1.JobRef{}
 	result(t, srv.panel(srv.owner, "cert.get", `{}`), &ref)
-	if want := []string{"job", "start", "--json", "--", "cert.get"}; ref.Job != job || !slices.Equal(srv.asked[len(srv.asked)-1], want) {
+	if want := []string{"job", "start", "--json", "--actor", "person:" + srv.owner.id, "--", "cert.get"}; ref.Job != job || !slices.Equal(srv.asked[len(srv.asked)-1], want) {
 		t.Errorf("cert.get: %+v; darban was asked %v, want %v", ref, srv.asked[len(srv.asked)-1], want)
 	}
 	var lists v1.NameLists
 	result(t, srv.panel(srv.owner, "dns.lists", `{}`), &lists)
 	if len(lists.Lists) != 5 {
 		t.Errorf("the lists: %+v", lists)
+	}
+}
+
+// B5-08: a job is for who the check accepted, on each way in, and nothing of a request says who.
+func TestAJobIsStartedForWhoeverWasAccepted(t *testing.T) {
+	srv := settingsServer(t)
+	srv.answer = `{"version":1,"kind":"result","command":"job start","status":"ok","exit":0,"reason":null,"records":[` +
+		`{"kind":"job","fields":{"id":"0123456789abcdef0123456789abcdef","what":"geo.refresh"}}]}`
+	script := filepath.Join(t.TempDir(), "darban")
+	if err := os.WriteFile(script, []byte("#!/usr/bin/env bash\nDARBAN_GEN='g1:4'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	srv.Host.Script = script
+	asked := func(resp v1.Response, actor string) {
+		t.Helper()
+		var ref v1.JobRef
+		result(t, resp, &ref)
+		want := []string{"job", "start", "--json", "--actor", actor, "--gen", "g1:4", "--", "geo.refresh"}
+		if got := srv.asked[len(srv.asked)-1]; !slices.Equal(got, want) {
+			t.Errorf("darban was asked %v, want %v", got, want)
+		}
+	}
+	asked(srv.panel(srv.owner, "geo.refresh", `{}`), "person:"+srv.owner.id)
+	asked(srv.send(Sudo, v1.Request{Verb: "geo.refresh", RequestID: "job-root", Params: []byte(`{}`)}), "root")
+	admin := srv.add(identity.Operator, 7001)
+	if err := srv.WriteAccess(identity.Telegram, ChannelAccess{Open: true, Scopes: Scopes}); err != nil {
+		t.Fatal(err)
+	}
+	asked(srv.bot(v1.Actor{Telegram: 7001}, "geo.refresh", `{}`), "person:"+admin.id)
+	before := len(srv.asked)
+	if resp := srv.panel(srv.owner, "geo.refresh", `{"actor":"root"}`); resp.Error != "bad_request" || len(srv.asked) != before {
+		t.Errorf("a body that names an actor: %+v", resp)
 	}
 }

@@ -65,7 +65,7 @@ func whoami(s *Service, c *Call) (Outcome, error) {
 }
 
 // jobStates are the states jobs.list filters by.
-var jobStates = []string{v1.JobQueued, v1.JobRunning, v1.JobDone, v1.JobFailed, v1.JobInterrupted}
+var jobStates = []string{v1.JobQueued, v1.JobRunning, v1.JobDone, v1.JobFailed, v1.JobInterrupted, v1.JobPartial}
 
 // jobsList is the verb jobs.list: the jobs, the latest first, read from their files each time. The frame keeps none
 // in memory, so a job is read the same by any process of the interface, before and after it restarts.

@@ -97,3 +97,13 @@ why, and that the panel agreed. Additions are written here too. After `v1.1.0` t
   `retry_after`, an epoch, when Let's Encrypt gave it), `client_install`, `time_out`, `no_address` or `not_kept` (the
   others are `unavailable`). Show any other word as a failure without a reason. The refusal of `link_cert=letsencrypt`
   now also names `cert.get`. No code, name or type changed. The panel's agreement is asked in the pull request.
+
+## 2026-12-13
+
+- G15 (#122), the jobs: a sixth state, `partial`, is added (`JobPartial`): the job did part of what it was for, so
+  something changed and something did not. `result` holds what was done, `error` what was not, and `code` is empty.
+  `failed` now means that nothing was changed. `jobs.list` filters by it, and a panel already treats any state but
+  `queued` and `running` as the end. `Job` gains the optional `actor`: who started it, `root`, `person:ID`,
+  `service:NAME`, or for a job of the command line the user that ran sudo. A job asked for while the tool was being
+  updated is refused (`internal`), as the other writers refuse it. No code, name or type changed. These are additions;
+  the panel's agreement is asked in the pull request.

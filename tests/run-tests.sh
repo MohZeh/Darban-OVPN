@@ -9948,6 +9948,84 @@ test_g15_a_restore_job_is_the_restore_with_its_journal() {
     ok_if 'no journal is left' test ! -e "$E/varlib/restore.journal"
     ok_if 'what the restore replaced is kept, as for any restore' test -n "$(find "$E/pki-backups" -maxdepth 1 -name 'pre-restore-*' | head -n 1)"
 }
+test_g15_a_job_keeps_who_asked_and_a_stale_generation_is_refused() {
+    local out id rc
+    mkdir -p "$E/sbin"
+    printf "DARBAN_GEN='g2:0'\n" >"$E/sbin/darban"
+    # The command line: the user that ran sudo, under the generation of its own process.
+    id=$(job_id_of "$(SUDO_USER=alice mgr job start geo.refresh)")
+    has 'a job of the command line is of the user that ran sudo' '"actor":"alice"' "$(mgr job get "$id" --json)"
+    job_with 'logger() { echo "logger $*" >>"$STUB_LOG"; }; act_update_lists() { audit "the lists"; }' "$id" geo.refresh >/dev/null
+    has 'the audit of its unit names them, though it has no SUDO_USER' 'by alice: the lists' "$(cat "$STUB_LOG")"
+    # The machine interface says who it accepted, and the install it accepted the request under.
+    out=$(mgr job start --actor person:0b8e4f2a --gen g1:0 --json geo.refresh); rc=$?
+    rc_is 'a request accepted before an update is refused' 1 "$rc"
+    has 'as the other writers refuse it' 'Darban was updated' "$out"
+    has 'with their reason' '"reason":"error"' "$out"
+    lacks 'and no job is made' 'person:0b8e4f2a' "$(mgr job list --json)"
+    out=$(mgr job start --actor person:0b8e4f2a --gen g2:0 geo.refresh); rc_is 'a fresh one is taken' 0 "$?"
+    id=$(job_id_of "$out")
+    has 'for the person' '"actor":"person:0b8e4f2a"' "$(mgr job get "$id" --json)"
+    has 'and a person reads it' 'person:0b8e4f2a' "$(mgr job get "$id")"
+    mgr job start --actor alice geo.refresh >/dev/null; rc_is 'an actor of another form is a mistake' 2 "$?"
+    mgr job get "$id" --actor root >/dev/null; rc_is 'and only a start takes one' 2 "$?"
+}
+test_g15_a_job_that_did_part_of_its_work_is_partial() {
+    local id out rc
+    built_server
+    geo_source 600
+    geo_source 600 cn 45
+    echo 'BLOCK_COUNTRIES=ir cn' >>"$E/cfg/config"
+    mgr geo-update >/dev/null; rc_is 'both lists are there' 0 "$?"
+    rm -f "$E/geo-src/text/cn.txt"
+    id=$(job_id_of "$(mgr job start geo.refresh)")
+    bash "$E/manager.sh" job run "$id" geo.refresh >/dev/null 2>&1 </dev/null; rc_is 'its process says part was done' 3 "$?"
+    out=$(mgr job get "$id" --json)
+    has 'one list of two: partial' '"state":"partial"' "$out"
+    has 'it says what was not done' 'Not every list was updated: 1 of 2 was' "$out"
+    has 'and names it' 'partial list cn it was not updated' "$out"
+    lacks 'it has no code of a failure' '"code"' "$out"
+    has 'a person reads it too' 'partial' "$(mgr job get "$id")"
+    has 'and it is listed by its state' "$id" "$(mgr job list --state partial)"
+    rm -f "$E/geo-src/text/ir.txt"
+    id=$(job_id_of "$(mgr job start geo.refresh)")
+    bash "$E/manager.sh" job run "$id" geo.refresh >/dev/null 2>&1 </dev/null
+    has 'no list at all: failed, since nothing changed' '"state":"failed"' "$(mgr job get "$id" --json)"
+    # acme.sh got the certificate and could not put it in its folder: it was issued, so this is not "failed".
+    id=$(job_id_of "$(mgr job start cert.get)")
+    job_with 'domain() { echo vpn.example.com; }; le_cert_get() { LCG_WHY=not_kept LCG_CLIENT=acme.sh; return "$ACT_PARTIAL"; }' "$id" cert.get >/dev/null
+    out=$(mgr job get "$id" --json)
+    has 'cert.get: partial' '"state":"partial"' "$out"
+    has 'told apart by its fact' '"reason":"not_kept"' "$out"
+    has 'and by its words' 'could not be kept in its folder' "$out"
+    # An update that stops after it replaced a file of the tool.
+    mkdir -p "$E/sbin"
+    printf 'old\n' >"$E/sbin/darban"
+    printf '#!/usr/bin/env bash\necho new >%q\nexit 1\n' "$E/sbin/darban" >"$E/lib/get.sh"
+    id=$(job_id_of "$(mgr job start update.run 9.9.9)")
+    bash "$E/manager.sh" job run "$id" update.run 9.9.9 >/dev/null 2>&1 </dev/null
+    out=$(mgr job get "$id" --json)
+    has 'update.run: partial' '"state":"partial"' "$out"
+    has 'and says so' 'after it had replaced files of this tool' "$out"
+    printf '#!/usr/bin/env bash\nexit 1\n' >"$E/lib/get.sh"
+    id=$(job_id_of "$(mgr job start update.run 9.9.9)")
+    bash "$E/manager.sh" job run "$id" update.run 9.9.9 >/dev/null 2>&1 </dev/null
+    has 'one that replaced nothing failed' '"state":"failed"' "$(mgr job get "$id" --json)"
+}
+test_g15_a_restore_job_whose_cleanup_did_not_finish_is_partial() {
+    local out id fp
+    template_server
+    backup_key_set
+    menu '1\nbob\n0\n' >/dev/null
+    (cd "$E" && opened_backup "$E/backup.tar")
+    fp=$(ca_fp)
+    id=$(job_id_of "$(mgr job start restore.run "$E/backup.tar" --ca-fingerprint "$fp")")
+    env DARBAN_TEST_RESTORE_FAIL=keep-pki bash "$E/manager.sh" job run "$id" restore.run "$E/backup.tar" --ca-fingerprint "$fp" >/dev/null 2>&1 </dev/null
+    out=$(mgr job get "$id" --json)
+    has 'the restore is done and its cleanup is not: partial' '"state":"partial"' "$out"
+    has 'it says what to do' 'restore --resume' "$out"
+    ok_if 'the journal stays' test -e "$E/varlib/restore.journal"
+}
 test_g15_the_commands_of_a_job_are_checked_before_anything_is_made() {
     local out
     out=$(mgr job start nothing); rc_is 'a kind that is not one' 2 "$?"

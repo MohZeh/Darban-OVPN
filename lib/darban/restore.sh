@@ -479,11 +479,11 @@ act_restore_rollback() {
     for tree in server pki; do
         live=$(restore_tree_live "$tree"); stage=$live.restore-$id; pre=$live.pre-restore
         if [[ -e $live/.restore-$id ]]; then
-            if [[ -e $stage ]]; then urgent "Both $live and $stage are copies of the backup. Look at them, and at $pre, by hand."; critical_end; return 1; fi
-            mv -T -- "$live" "$stage" || { critical_end; urgent "Not undone: $live could not be moved back. To try again: sudo darban restore --rollback"; return 1; }
+            if [[ -e $stage ]]; then urgent "Both $live and $stage are copies of the backup. Look at them, and at $pre, by hand."; critical_end; return "$ACT_PARTIAL"; fi
+            mv -T -- "$live" "$stage" || { critical_end; urgent "Not undone: $live could not be moved back. To try again: sudo darban restore --rollback"; return "$ACT_PARTIAL"; }
         fi
         restore_point "undo-moved-$tree"
-        if [[ ! -e $live && -e $pre ]]; then mv -T -- "$pre" "$live" || { critical_end; urgent "Not undone: $pre could not be moved back. To try again: sudo darban restore --rollback"; return 1; }; fi
+        if [[ ! -e $live && -e $pre ]]; then mv -T -- "$pre" "$live" || { critical_end; urgent "Not undone: $pre could not be moved back. To try again: sudo darban restore --rollback"; return "$ACT_PARTIAL"; }; fi
         rm -rf -- "$stage"
         sync -- "${live%/*}" 2>/dev/null || sync
         restore_point "undo-$tree"
@@ -492,7 +492,7 @@ act_restore_rollback() {
     for tree in server pki; do
         live=$(restore_tree_live "$tree")
         if [[ -e $live/.restore-$id || -e $live.pre-restore || -e $live.restore-$id ]]; then
-            critical_end; urgent "The restore could not be undone: look at $live, $live.pre-restore and $live.restore-$id. The journal stays."; return 1
+            critical_end; urgent "The restore could not be undone: look at $live, $live.pre-restore and $live.restore-$id. The journal stays."; return "$ACT_PARTIAL"
         fi
     done
     for file in config domain identity; do
@@ -530,7 +530,7 @@ act_restore_rollback() {
         ca_unlock
         audit "CA restore rollback unfinished: $failed"
         urgent "The CA, the clients and the server files are as they were before the restore, but this could not be put back: $failed. The journal stays; fix that, then: sudo darban restore --rollback"
-        return 1
+        return "$ACT_PARTIAL"
     fi
     rm -rf -- "$(journal_value stage)"
     rm -f -- "$DARBAN_RESTORE_JOURNAL"
@@ -566,23 +566,23 @@ act_restore_resume() {
     if ! restore_committed; then
         restore_openvpn_off || { critical_end; urgent "The restore cannot go on: $RESTORE_WHY. Nothing was moved."; return 1; }
         for tree in pki server; do
-            restore_swap_tree "$tree" "$id" || { critical_end; urgent "The restore cannot go on: $RESTORE_WHY"; return 1; }
+            restore_swap_tree "$tree" "$id" || { critical_end; urgent "The restore cannot go on: $RESTORE_WHY"; return "$ACT_PARTIAL"; }
         done
         if ! restore_commit; then
             critical_end
             urgent "The restore is not finished: $RESTORE_WHY. OpenVPN stays off. To go back: sudo darban restore --rollback"
-            return 1
+            return "$ACT_PARTIAL"
         fi
     fi
     if ! restore_cleanup; then
         critical_end
         warn "The restore is done and OpenVPN runs with the restored CA, but its cleanup is unfinished: $RESTORE_WHY. To finish it: sudo darban restore --resume"
-        return 1
+        return "$ACT_PARTIAL"
     fi
     critical_end
     ca_unlock
     ok 'The restore is finished.'
-    restore_done_message
+    restore_done_message || return "$ACT_PARTIAL"
 }
 act_restore_acknowledge() {
     [[ -f $RESTORE_WARN ]] || { info 'There is nothing to acknowledge.'; return 0; }
@@ -769,11 +769,18 @@ scr_restore_from() {
     fi
     act_restore_apply "$stage" "${created:-}" "$unverified" "$history"
 }
+restore_stopped() {
+    # restore_stopped: the status of a restore that stopped: ACT_PARTIAL while its journal is there, so something was
+    # changed and is not yet finished or undone; 1 when nothing is left of it.
+    if [[ -e $DARBAN_RESTORE_JOURNAL ]]; then return "$ACT_PARTIAL"; fi
+    return 1
+}
 act_restore_apply() {
     # act_restore_apply <staging folder> <when the backup was made> <unverified yes|no> <what this server knew of
     # its CA when asked>: the staged and checked backup becomes this server's CA, clients and server files, under the
     # CA lock and a journal that a stop half way is finished or undone from. Record: restored <when>. 1: nothing on
-    # this server was changed, or what changed was undone, or the cleanup is unfinished (restore --resume).
+    # this server was changed, or what changed was undone. ACT_PARTIAL: it stopped half way and left its journal, or it
+    # is done but its cleanup or its NAT rules are not.
     # ACT_CONFLICT: a change of settings waits for its confirmation, and nothing was changed.
     local stage=$1 created=$2 unverified=$3 history=$4 files=$1/files id tree
     # The lock refuses while a journal is there: another restore may have started while the question was open.
@@ -804,38 +811,40 @@ act_restore_apply() {
     critical_begin
     journal_write "id=$id" "created=${created:-unknown}" "stage=$stage" "unverified=$unverified" \
         "unit_enabled=$([[ $(systemctl is-enabled "$DARBAN_UNIT" 2>/dev/null) == enabled ]] && echo yes || echo no)" \
-        "unit_active=$(systemctl is-active --quiet "$DARBAN_UNIT" 2>/dev/null && echo yes || echo no)" state=staged || { critical_end; return 1; }
+        "unit_active=$(systemctl is-active --quiet "$DARBAN_UNIT" 2>/dev/null && echo yes || echo no)" state=staged || { critical_end; restore_stopped; return; }
     # From here on, no boot starts OpenVPN until the restore is done or undone; no rename is made before that is so.
     if ! restore_openvpn_off; then
         critical_end
         urgent "Not restored: $RESTORE_WHY. No folder was moved."
         act_restore_rollback || true
-        return 1
+        restore_stopped
+        return
     fi
-    journal_write state=swapping || { critical_end; return 1; }
+    journal_write state=swapping || { critical_end; restore_stopped; return; }
     for tree in pki server; do
-        restore_swap_tree "$tree" "$id" || { critical_end; urgent "The restore stopped: $RESTORE_WHY"; return 1; }
+        restore_swap_tree "$tree" "$id" || { critical_end; urgent "The restore stopped: $RESTORE_WHY"; return "$ACT_PARTIAL"; }
     done
     job_step 3 4
     if ! restore_commit; then
         urgent "The restore did not finish: $RESTORE_WHY. Undoing it:"
         critical_end
         act_restore_rollback || true
-        return 1
+        restore_stopped
+        return
     fi
     job_step 4 4
     if ! restore_cleanup; then
         critical_end
         ca_unlock
         warn "Restored the backup of ${created:-unknown time}, and OpenVPN runs with the restored CA, but the cleanup is unfinished: $RESTORE_WHY. To finish it: sudo darban restore --resume"
-        return 1
+        return "$ACT_PARTIAL"
     fi
     critical_end
     ca_unlock
     record restored "${created:-unknown}"
     ok "Restored the backup of ${created:-unknown time}. OpenVPN runs with the restored CA."
     local rc=0
-    restore_done_message || rc=1
+    restore_done_message || rc=$ACT_PARTIAL
     if [[ $unverified == yes ]]; then warn 'Revoke, and issue again, any client you are not sure of, then: sudo darban restore --acknowledge'; fi
     return "$rc"
 }
