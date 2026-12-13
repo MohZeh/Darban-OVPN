@@ -1607,7 +1607,7 @@ for (( try = 0; try < 100; try++ )); do
     sleep 0.2
 done
 printf '%s\n' "$out" | tee "$LOG/api-job.json"
-[[ $(api_field result.state <<<"$out") == done ]] || { echo 'FAIL: the job did not end done.'; journalctl -u "$unit" --no-pager | tail -n 40; exit 1; }
+[[ $(api_field result.state <<<"$out") == 'done' ]] || { echo 'FAIL: the job did not end done.'; journalctl -u "$unit" --no-pager | tail -n 40; exit 1; }
 [[ $(api_field result.step <<<"$out") == 1 && $(api_field result.steps <<<"$out") == 1 && $(api_field result.percent <<<"$out") == 100 ]]
 grep -F 'Your own addresses are loaded again.' "$LOG/api-job.json" >/dev/null
 [[ $(api_field result.actor <<<"$out") == "person:$api_person" ]] || { echo 'FAIL: the job is not of the person who asked.'; exit 1; }
