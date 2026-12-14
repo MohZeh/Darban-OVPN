@@ -401,6 +401,10 @@ func TestAStoppedChargeIsGivenBack(t *testing.T) {
 		}
 	}
 	// A user whose file cannot be read is damage, not a missing user: nothing is reversed, and the work stops.
+	// The mark of a charge found written goes with the next write of the credit.
+	if _, _, err := s.CreditAdd(root, agentID, 1, ""); err != nil {
+		t.Fatal(err)
+	}
 	f, _ := s.loadCredit()
 	if f.Pending != "" {
 		t.Errorf("a pending mark stayed after its charge was settled: %s", f.Pending)

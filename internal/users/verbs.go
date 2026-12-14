@@ -688,7 +688,7 @@ func (s *Store) SetReset(req identity.Request, id, reset string) (UserView, erro
 }
 
 // AddProfile is the verb profiles.add: one more profile for the user, the certificate of one more device, which the
-// engine has issued already. For the owner and operators: until G23 an agent adds nothing to a user.
+// engine has issued already. For the owner and operators: an agent adds profiles only with an add-on (G23).
 func (s *Store) AddProfile(req identity.Request, user string, p NewProfile) (UserView, error) {
 	var out UserView
 	err := s.write(req, "profiles.add", func(d identity.Decision) error {

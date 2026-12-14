@@ -81,7 +81,8 @@ func TestAnAgentSellsTheirOwnUser(t *testing.T) {
 func TestARefusedSaleChangesNothing(t *testing.T) {
 	sl := newSelling(t, 15)
 	s := sl.store
-	closed, err := s.CreatePlan(root, PlanValues{Name: "Closed", Kind: Base, Volume: 1, Profiles: 1, Cost: intp(1)})
+	closed, err := s.CreatePlan(root, PlanValues{Name: "Closed", Kind: Base, Volume: 1, Reset: ResetNever,
+		Start: StartFirst, Profiles: 1, Cost: intp(1)})
 	if err != nil {
 		t.Fatal(err)
 	}

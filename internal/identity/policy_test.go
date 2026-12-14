@@ -230,8 +230,8 @@ func TestRulesOfTheTable(t *testing.T) {
 			if (role == Agent || role == Buyer) && row.scope != ScopeRead && !strings.HasPrefix(row.name, "profiles.") &&
 				!strings.HasPrefix(row.name, "account.") && !strings.HasPrefix(row.name, "auth.") &&
 				!strings.HasPrefix(row.name, "telegram.") && row.name != "sessions.end" && row.name != "shares.create" &&
-				row.name != "shares.end" {
-				t.Errorf("until G23, %s may only read and act on their own profiles, not %s", role, row.name)
+				row.name != "shares.end" && !(role == Agent && row.name == "users.create") {
+				t.Errorf("%s may only read and act on their own profiles, and an agent sell (G23), not %s", role, row.name)
 			}
 			if role != Owner && strings.HasPrefix(row.name, "persons.") && row.scope != ScopeRead {
 				t.Errorf("only an owner changes persons and roles, not %s through %s", role, row.name)

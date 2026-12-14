@@ -32,7 +32,8 @@ func TestUsersCreateThroughTheInterface(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	closed, err := srv.Host.Users.CreatePlan(root, users.PlanValues{Name: "Closed", Kind: users.Base, Profiles: 1, Cost: &cost})
+	closed, err := srv.Host.Users.CreatePlan(root, users.PlanValues{Name: "Closed", Kind: users.Base,
+		Reset: users.ResetNever, Start: users.StartFirst, Profiles: 1, Cost: &cost})
 	if err != nil {
 		t.Fatal(err)
 	}

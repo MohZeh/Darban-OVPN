@@ -128,8 +128,8 @@ const (
 
 // table is every verb of issues #110 to #134 and #148, the group that builds it, and who may use it. It lives only
 // here, and api/v1 has a request and a result type for each (a test there says so).
-// Until G23, agents and buyers only read, and act on their own profiles. Volume, duration, start and reset are for
-// owners and operators only, always, as are group actions (G10).
+// Agents and buyers only read, and act on their own profiles; an agent also sells their own user (G23). Volume,
+// duration, start and reset are for owners and operators only, always, as are group actions (G10).
 var table = []verb{
 	// G7: commands without the menu.
 	v("status", "G7", ScopeRead, readers),
