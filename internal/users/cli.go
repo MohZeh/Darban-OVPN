@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
 
 	"github.com/MohZeh/Darban-OVPN/internal/identity"
 	"github.com/MohZeh/Darban-OVPN/internal/ledger"
@@ -56,10 +57,24 @@ this server. DIR is the users' folder, FILE the identity directory. "-" stands f
   plan-list
            prints "plan ID KIND VOLUME DURATION RESET START PROFILES NAME" for each plan
   plan-get --plan ID
-  plan-create --name NAME --kind base|addon [--bytes N] [--days N] [--reset R] [--start first|created] [--profiles N]
+  plan-create --name NAME --kind base|addon [--bytes N] [--days N] [--reset R] [--start first|created] [--profiles N] [--cost N]
   plan-update --plan ID --name NAME --kind base|addon [the same values]
-           each prints the plan's line
+           each prints the plan's line, then "cost ID UNITS" when the plan has a cost in the agents' units; --cost 0
+           removes it, and plan-update without --cost leaves it as it is
   plan-remove --plan ID
+  credit-get --agent PERSON
+           prints "credit AGENT BALANCE CAP ACTIVE", CAP "-" for none, then "plan ID" for each plan opened for them
+  credit-ledger --agent PERSON [--page N] [--per-page N]
+           prints "entry ID TIME KIND UNITS BY ORDER PLAN USER" for each entry of the page, the latest first, then
+           "page N PAGES TOTAL"
+  credit-add --agent PERSON --units N
+           prints the entry's line, then the credit's lines
+  set-cap --agent PERSON --cap N|none
+  set-plans --agent PERSON --plans ID,ID...|-
+           each prints the credit's lines
+  credit-merge --backup FILE
+           merges the credit of a backup into this server's, as a restore does: an entry, an agent's terms or a cost
+           only the backup has comes back; what this server has stays
 A store or a record that cannot be read is "ERROR: damaged: PATH: REASON" with exit status 3, and is left as it was.
 A refusal by the rules (no such user, a name with a control character, a profile another user holds, no store before
 migrate, ...) is "REFUSED: REASON" with exit status 4. Other errors exit 1.
@@ -89,7 +104,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 
 func refusal(err error) bool {
 	for _, e := range []error{identity.ErrForbidden, identity.ErrNotFound, identity.ErrInvalid, identity.ErrNotBuilt,
-		identity.ErrUnknownVerb, ErrInUse, ErrNoStore, ErrNotServable, ErrEnded} {
+		identity.ErrUnknownVerb, ErrInUse, ErrNoStore, ErrNotServable, ErrEnded, ErrInsufficientCredit, ErrCapReached,
+		ErrOrderUsed} {
 		if errors.Is(err, e) {
 			return true
 		}
@@ -120,13 +136,20 @@ var commands = map[string][2][]string{
 	"servable":       {{"profile"}, nil},
 	"plan-list":      {nil, nil},
 	"plan-get":       {{"plan"}, nil},
-	"plan-create":    {{"name", "kind"}, {"bytes", "days", "reset", "start", "profiles"}},
-	"plan-update":    {{"plan", "name", "kind"}, {"bytes", "days", "reset", "start", "profiles"}},
+	"plan-create":    {{"name", "kind"}, {"bytes", "days", "reset", "start", "profiles", "cost"}},
+	"plan-update":    {{"plan", "name", "kind"}, {"bytes", "days", "reset", "start", "profiles", "cost"}},
 	"plan-remove":    {{"plan"}, nil},
+	"credit-get":     {{"agent"}, nil},
+	"credit-ledger":  {{"agent"}, {"page", "per-page"}},
+	"credit-add":     {{"agent", "units"}, nil},
+	"set-cap":        {{"agent", "cap"}, nil},
+	"set-plans":      {{"agent", "plans"}, nil},
+	"credit-merge":   {{"backup"}, nil},
 }
 
 var optionNames = []string{"dir", "identity", "backup", "pki", "ledger", "server-serial", "search", "status", "page", "per-page",
-	"shares", "id", "name", "owner", "plan", "profile", "bytes", "days", "start", "reset", "kind", "profiles"}
+	"shares", "id", "name", "owner", "plan", "profile", "bytes", "days", "start", "reset", "kind", "profiles", "cost",
+	"agent", "units", "cap", "plans"}
 
 func run(args []string, stdout io.Writer) error {
 	if len(args) == 0 {
@@ -367,6 +390,69 @@ func run(args []string, stdout io.Writer) error {
 		writePlan(w, p)
 	case "plan-remove":
 		err = store.RemovePlan(root, o("plan"))
+	case "credit-get":
+		var c CreditView
+		if c, err = store.CreditGet(root, o("agent")); err != nil {
+			return err
+		}
+		writeCredit(w, c)
+	case "credit-ledger":
+		page, per := 0, 0
+		if given["page"] {
+			if page, err = number(o("page")); err != nil {
+				return err
+			}
+		}
+		if given["per-page"] {
+			if per, err = number(o("per-page")); err != nil {
+				return err
+			}
+		}
+		var l LedgerPage
+		if l, err = store.CreditLedger(root, o("agent"), page, per); err != nil {
+			return err
+		}
+		for _, e := range l.Entries {
+			writeEntry(w, e)
+		}
+		w.Write("page", strconv.Itoa(l.Page), strconv.Itoa(l.Pages), strconv.Itoa(l.Total))
+	case "credit-add":
+		units, err := number(o("units"))
+		if err != nil {
+			return err
+		}
+		e, c, err := store.CreditAdd(root, o("agent"), units, "")
+		if err != nil {
+			return err
+		}
+		writeEntry(w, e)
+		writeCredit(w, c)
+	case "set-cap":
+		var limit *int
+		if o("cap") != "none" {
+			n, err := number(o("cap"))
+			if err != nil {
+				return err
+			}
+			limit = &n
+		}
+		var c CreditView
+		if c, err = store.SetCap(root, o("agent"), limit); err != nil {
+			return err
+		}
+		writeCredit(w, c)
+	case "set-plans":
+		plans := []string{}
+		if o("plans") != "-" {
+			plans = strings.Split(o("plans"), ",")
+		}
+		var c CreditView
+		if c, err = store.SetPlans(root, o("agent"), plans); err != nil {
+			return err
+		}
+		writeCredit(w, c)
+	case "credit-merge":
+		err = store.MergeCredit(o("backup"))
 	}
 	if err != nil {
 		return err
@@ -414,12 +500,41 @@ func planValues(o func(string) string, given map[string]bool) (PlanValues, error
 			return v, err
 		}
 	}
+	if given["cost"] {
+		cost, err := number(o("cost"))
+		if err != nil {
+			return v, err
+		}
+		v.Cost = &cost
+	}
 	return v, nil
 }
 
+// writePlan is a plan's line, then its cost's when it has one.
 func writePlan(w *records.Writer, p Plan) {
 	w.Write("plan", p.ID, p.Kind, strconv.FormatUint(p.Volume, 10), strconv.Itoa(p.Duration), dash(p.Reset),
 		dash(p.Start), strconv.Itoa(p.Profiles), p.Name)
+	if p.Cost > 0 {
+		w.Write("cost", p.ID, strconv.Itoa(p.Cost))
+	}
+}
+
+// writeCredit is an agent's credit: its line, then a line for each plan opened for them.
+func writeCredit(w *records.Writer, c CreditView) {
+	limit := "-"
+	if c.Cap != nil {
+		limit = strconv.Itoa(*c.Cap)
+	}
+	w.Write("credit", c.Agent, strconv.Itoa(c.Balance), limit, strconv.Itoa(c.ActiveUsers))
+	for _, p := range c.Plans {
+		w.Write("plan", p)
+	}
+}
+
+// writeEntry is one entry of the ledger.
+func writeEntry(w *records.Writer, e Entry) {
+	w.Write("entry", e.ID, strconv.FormatInt(e.Time, 10), e.Kind, strconv.Itoa(e.Units), e.By, dash(e.Order),
+		dash(e.Plan), dash(e.User))
 }
 
 // number is a whole number of at most nine digits.

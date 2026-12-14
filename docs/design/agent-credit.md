@@ -1,8 +1,9 @@
 # Agent credit (G23)
 
 An agent sells users on the owner's fixed terms, and pays for each sale in units from a balance the owner, or the bot's
-`sales` after a payment, fills. The code is `internal/credit`, beside `internal/users`; root reaches it over SSH with
-`darban-core credit`, and the panel and the bot through `api/v1` (`docs/design/machine-api.md`).
+`sales` after a payment, fills. The code is in `internal/users` (`credit.go`, `creditverbs.go`), which keeps the users a sale makes; root
+reaches it over SSH with `darban-core users credit-get`, `credit-ledger`, `credit-add`, `set-cap` and `set-plans`, and
+the panel and the bot through `api/v1` (`docs/design/machine-api.md`).
 
 ## What an agent may do
 
@@ -20,7 +21,7 @@ no units: they are the owner's side. Such a user counts toward the agent's cap a
 
 ## The store
 
-- One file per server, `/var/lib/darban/credit.json`, mode 0600, root's only. Only `internal/credit` reads or writes it.
+- One file per server, `/var/lib/darban/credit.json`, mode 0600, root's only. Only `internal/users` reads or writes it.
 - It is read strictly (H2): a typed struct, unknown keys, keys twice and keys that differ only in letter case refused,
   and every entry checked before anything uses it. A file that is there but cannot be read stops every verb that
   wants it, and is left as it was; it is never replaced by an empty or a new one. A file that is not there is no agent
@@ -42,8 +43,8 @@ The file holds:
 | `entries` | The ledger, oldest first. |
 
 The plans stay in `plans.json`, whose format does not change: a cost is the agents' business, kept with their credit.
-`plans.create` and `plans.update` take a `cost` (api/v1 has it already) and write it here; `plans.list` and `plans.get`
-show it. A plan removed takes its cost with it; an agent's list of plans keeps its ID, which no sale can use any more.
+`plans.create` and `plans.update` take a `cost` (api/v1 has it already; over SSH `plan-create --cost N`) and write it
+here, under the users' lock with the plans; `plans.list` and `plans.get` show it. A plan removed takes its cost with it; an agent's list of plans keeps its ID, which no sale can use any more.
 
 ## A ledger entry
 
@@ -133,28 +134,31 @@ An owner's `credit_add` carries no order.
 ### A restore
 
 The ledger is the member `darban/credit` of the backup's closed list (G11), with its own size cap (16 MiB), read by
-`credit.Parse` (strict, every entry checked, an order ID or an entry ID twice refused), and `stores.credit` in the
-manifest. A check refuses an archive whose credit does not read, or whose version is not the one this version writes.
+`users.ParseCredit` (strict, every entry checked, an order ID or an entry ID twice refused, a reversal of no taken
+entry refused), and `stores.credit` in the manifest. A check refuses an archive whose credit does not read, or whose version is not the one this version writes.
 
 A restore merges, under the users' lock, as it does the users: every entry this server has stays, and one only the backup
 has comes back, by ID; for each agent, the settings with the higher `version` win, this server's on a tie; a cost this
 server has stays, and one only the backup has comes back. So balances, derived from the entries, are what both sides
 add up to; an order credited on either side stays credited. The file it replaced is kept with the rest of what the
-restore replaced, and put back by a rollback. A backup without credit leaves this server's as it is.
+restore replaced, and put back by a rollback. A backup without credit leaves this server's as it is. The merge is
+`darban-core users credit-merge --backup FILE`; run again after a stop, it changes nothing more.
 
 ### The order of the locks
 
 CA lock, then the users' lock, then nothing: the credit store is written under the users' lock and takes no other
 lock under it. The check of `internal/identity` runs under the users' lock, before anything is read, as for every
 verb of `internal/users`; it reads the directory without taking the identity lock, as it does today. A restore takes the
-users' lock inside the CA lock, as it does for the users. The verbs of credit that only read take no lock.
+users' lock inside the CA lock, as it does for the users. The verbs of credit that only read take the users' lock too,
+for as long as one read, so a stopped sale is repaired before any balance is shown; `plans.list` and `plans.get` read
+the costs without it.
 
 ### Data format
 
 The credit store is new, so `DARBAN_DATA_FORMAT` (`lib/common.sh`) goes from 2 to 3: a version that does not know it
 would leave it behind on a restore. One Go table names the version of each store (`identity` 1, `users` 1, `credit` 1)
-and the data format they make together; a test fails when a store's version changes without that table, and when
-`lib/common.sh` says another data format (B5-07).
+and the data format they make together (`internal/backup`, `formats.go`); a test fails when a store's version
+changes without that table, and when `lib/common.sh` says another data format (B5-07).
 
 ## The verbs
 
@@ -177,9 +181,13 @@ keeps their balance and ledger, which the owner still reads; they can do nothing
 today: it is `invalid`, and nothing is taken. An add-on that gives profiles issues them as `profiles.add` does, under the
 CA lock, one certificate each.
 
-For G10: `credit.ChargeRenewal(agent, user, plan)` is the one function a renewal by an agent calls, under the users'
-lock, with the same checks, the same entry and the same repair as a sale. It is built and tested here; G10's
-`users.renew` calls it when it lands.
+For G10: `users.Store.RenewCharge(decision, user, plan)` is the one function a renewal calls, under the users' lock,
+after it read the user and before it changes them; its `Commit(user)` then writes the entry and the user, in the
+order the repair needs. For an agent it makes the same checks and the same entry as a sale; for anyone else it takes
+nothing. It is built and tested with the credit; G10's `users.renew` calls it when it lands.
+
+`plans.list` and `plans.get` are answered by the machine interface with the credit, so an agent sees what they may
+sell. `plans.create`, `plans.update` and `plans.remove` are not answered there yet: root sets a cost over SSH.
 
 ## Merging several servers
 

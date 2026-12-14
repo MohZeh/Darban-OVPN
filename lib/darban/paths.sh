@@ -34,6 +34,9 @@ IDENTITY_FILE=/var/lib/darban/identity.json
 # The users and their profiles, a file for each user, and the plans: a client of the menu is a user with one profile.
 # Only darban-core users reads and writes them (internal/users); they are in each backup, as users/.
 USERS_DIR=/var/lib/darban/users
+# The agents' credit (G23): what the owner gives each agent, the cost of each plan, and the ledger of every change of a
+# balance. Only darban-core users writes it, under the users' lock; it is in each backup, as darban/credit.
+CREDIT_FILE=${USERS_DIR%/*}/credit.json
 # The events of the machine interface's events.since, beside the users: written by darban-core eventlog only.
 EVENTLOG_DIR=${USERS_DIR%/*}/events
 # The long-running jobs (G15): a file for each job, which only darban-core job reads and writes (internal/jobs).

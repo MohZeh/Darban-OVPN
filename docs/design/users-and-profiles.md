@@ -67,15 +67,16 @@ break, a carriage return or any other control character is refused before anythi
 ## Plans
 
 `plans.json` holds the plans, each with a random, global ID. A `base` plan gives a new user its volume, duration,
-reset, start and number of profiles; an `add-on` adds volume, days or profiles (G23). Either gives defaults only: the
+reset, start and number of profiles; an `add-on` adds volume, days or profiles (G23). A plan's cost in the agents'
+units is kept with their credit, not in `plans.json` (docs/design/agent-credit.md). Either gives defaults only: the
 owner and operators change any user's values afterwards, and a user keeps them when the plan changes or goes.
 
 ## The verbs
 
 Every verb goes through the check of the identity directory with its channel (docs/design/identity-directory.md).
 Ownership limits every list and every lookup: an agent or a buyer reaches only the users they own, and any other is
-`not_found`, the same answer as for one that is not there. Until G23 an agent makes no user and adds nothing to one,
-and an agent's plans are those G23 gives them.
+`not_found`, the same answer as for one that is not there. Until an agent's sale is built (G23) an agent makes no user
+and adds nothing to one; an agent's plans are those the owner opened for them (`agents.set_plans`), each with its cost.
 
 | Verb | Who |
 | --- | --- |

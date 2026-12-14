@@ -135,6 +135,8 @@ type Call struct {
 	Use     auth.Use
 	// Gen is the generation of the install the request was admitted under, "" when there is none.
 	Gen string
+	// RequestID is the request's request_id, "" when it sent none: for sales, the order ID of a payment (G23).
+	RequestID string
 }
 
 // Reaches reports whether the call may touch an object owned by owner: always with Access All, and only the caller's
@@ -166,7 +168,8 @@ type Handler func(s *Service, c *Call) (Outcome, error)
 // as one that acted, so a verb missing here is only told with more care.
 var readOnly = map[string]bool{"hello": true, "whoami": true, "audit.list": true, "audit.get": true, "jobs.list": true,
 	"jobs.get": true, "status": true, "events.since": true, "sessions.list": true, "shares.list": true,
-	"settings.get": true, "settings.pending": true, "dns.lists": true}
+	"settings.get": true, "settings.pending": true, "dns.lists": true, "plans.list": true, "plans.get": true,
+	"agents.credit_get": true, "agents.credit_ledger": true}
 
 var (
 	requestIDForm = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`)
@@ -249,7 +252,7 @@ func (s *Service) admit(way Way, body []byte, entry *v1.AuditEntry) (*Call, *v1.
 	if !known || !inTable {
 		return nil, &req, fmt.Errorf("%w: %q", identity.ErrUnknownVerb, req.Verb)
 	}
-	c := &Call{Way: way, Verb: verb}
+	c := &Call{Way: way, Verb: verb, RequestID: req.RequestID}
 	if s.Host != nil {
 		c.Gen = jobs.InstalledGen(s.Host.Script)
 	}

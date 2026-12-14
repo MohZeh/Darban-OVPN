@@ -410,7 +410,7 @@ func TestPlans(t *testing.T) {
 	if plans, err := s.Plans(panel(viewerID)); err != nil || len(plans) != 2 || plans[0].ID != addon.ID {
 		t.Errorf("plans.list: %+v, %v", plans, err)
 	}
-	// An agent's plans are those G23 gives them: none yet.
+	// An agent's plans are those the owner opened for them (agents.set_plans): none here.
 	if plans, err := s.Plans(panel(agentID)); err != nil || len(plans) != 0 {
 		t.Errorf("an agent's plans: %+v, %v", plans, err)
 	}

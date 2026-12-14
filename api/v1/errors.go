@@ -119,9 +119,11 @@ var Errors = []ErrorDef{
 		[]string{"internal/identity.ErrInvalid", "ACT_INVALID (40), reason invalid"}},
 	{"busy", "DRB-CORE-201", "another heavy job runs; one at a time", []string{"internal/jobs.ErrBusy"}},
 	{"conflict", "DRB-CORE-202", "a name matches more than one object; nothing was changed",
-		[]string{"ACT_CONFLICT (41), reason conflict", "internal/api.ErrConflict"}},
+		[]string{"ACT_CONFLICT (41), reason conflict", "internal/api.ErrConflict",
+			"internal/users.ErrOrderUsed"}},
 	{"unavailable", "DRB-CORE-203", "this server cannot do it now, or cannot say; nothing was changed",
-		[]string{"ACT_UNAVAILABLE (44), reason unavailable", "internal/api.ErrUnavailable"}},
+		[]string{"ACT_UNAVAILABLE (44), reason unavailable", "internal/api.ErrUnavailable",
+			"internal/users.ErrCreditFull"}},
 	{NotFound, "DRB-CORE-204", "no such job or audit entry", []string{"internal/identity.ErrNotFound"}},
 	{"not_available", "DRB-CORE-205", "the verb is in the table, but the group that builds it has not landed",
 		[]string{"internal/identity.ErrNotBuilt"}},
@@ -160,9 +162,9 @@ var Errors = []ErrorDef{
 	// CRED.
 	{NotFound, "DRB-CRED-204", "no such agent or credit entry the caller reaches", []string{"internal/identity.ErrNotFound"}},
 	{"insufficient_credit", "DRB-CRED-301", "the agent's balance is short of the cost; nothing was taken",
-		[]string{"reserved (G23)"}},
+		[]string{"internal/users.ErrInsufficientCredit"}},
 	{"agent_cap_reached", "DRB-CRED-302", "the agent has as many active users as the cap allows",
-		[]string{"reserved (G23)"}},
+		[]string{"internal/users.ErrCapReached"}},
 }
 
 // ErrorByCode is the row of a code.

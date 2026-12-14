@@ -141,6 +141,9 @@ func inspect(archive string) (*inspected, error) {
 	if (inner.Stores != nil && inner.Stores.Users != 0) != holdsUsers(byName) {
 		return nil, refuse("manifest.json and the members do not agree on the users")
 	}
+	if (inner.Stores != nil && inner.Stores.Credit != 0) != (byName["darban/credit"] != nil) {
+		return nil, refuse("manifest.json and the members do not agree on the agents' credit")
+	}
 	fingerprint, err := caFingerprint(byName["pki/ca.crt"].data)
 	if err != nil {
 		return nil, err
@@ -375,6 +378,8 @@ func checkData(k kind, data []byte) error {
 		return users.ParseUser(data)
 	case kindPlans:
 		return users.ParsePlans(data)
+	case kindCredit:
+		return users.ParseCredit(data)
 	}
 	return nil
 }
