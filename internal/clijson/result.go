@@ -28,8 +28,8 @@ type ResultDoc struct {
 	Command string `json:"command"`
 	Status  string `json:"status"` // ok, partial or failed
 	Exit    int    `json:"exit"`
-	// Reason says why it failed or stopped: invalid, conflict, not_found, unavailable, busy (darban job start, while another job runs)
-	// or error; null when ok.
+	// Reason says why it failed or stopped: invalid, conflict, not_found, unavailable, busy (darban job start, while another job runs),
+	// insufficient_credit or agent_cap_reached (an agent's sale, G23), or error; null when ok.
 	Reason  *string  `json:"reason"`
 	Records []Record `json:"records"`
 }

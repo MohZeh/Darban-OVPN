@@ -25,7 +25,9 @@ var classes = map[string][]string{
 		"settings.apply", "settings.confirm", "cert.get", "settings.set", "dns.refresh", "geo.refresh", "backup.now", "backup.list",
 		"update.list", "crl.fix", "users.rename", "users.set_volume", "users.set_duration", "users.set_start",
 		"users.set_reset", "profiles.add", "profiles.remove", "plans.create", "plans.update", "plans.remove"},
-	"staff+sales": {"users.create", "users.addon"},
+	"staff+sales": {"users.addon"},
+	// G23: an agent sells their own user.
+	"staff+sales+agent-own": {"users.create"},
 	// Owners, operators and viewers read.
 	"readers": {"status", "jobs.list", "jobs.get", "settings.pending", "settings.get", "dns.lists", "usage.server",
 		"overview.addresses", "overview.attention", "overview.health"},
@@ -106,6 +108,13 @@ func want(class string, role Role, verb string, ch Channel) Access {
 	case "staff+sales":
 		if in(Owner, Operator, Sales) {
 			return All
+		}
+	case "staff+sales+agent-own":
+		if in(Owner, Operator, Sales) {
+			return All
+		}
+		if in(Agent) {
+			return Own
 		}
 	case "readers":
 		if in(Owner, Operator, Viewer) {
@@ -221,8 +230,8 @@ func TestRulesOfTheTable(t *testing.T) {
 			if (role == Agent || role == Buyer) && row.scope != ScopeRead && !strings.HasPrefix(row.name, "profiles.") &&
 				!strings.HasPrefix(row.name, "account.") && !strings.HasPrefix(row.name, "auth.") &&
 				!strings.HasPrefix(row.name, "telegram.") && row.name != "sessions.end" && row.name != "shares.create" &&
-				row.name != "shares.end" {
-				t.Errorf("until G23, %s may only read and act on their own profiles, not %s", role, row.name)
+				row.name != "shares.end" && !(role == Agent && row.name == "users.create") {
+				t.Errorf("%s may only read and act on their own profiles, and an agent sell (G23), not %s", role, row.name)
 			}
 			if role != Owner && strings.HasPrefix(row.name, "persons.") && row.scope != ScopeRead {
 				t.Errorf("only an owner changes persons and roles, not %s through %s", role, row.name)

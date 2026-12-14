@@ -128,8 +128,8 @@ const (
 
 // table is every verb of issues #110 to #134 and #148, the group that builds it, and who may use it. It lives only
 // here, and api/v1 has a request and a result type for each (a test there says so).
-// Until G23, agents and buyers only read, and act on their own profiles. Volume, duration, start and reset are for
-// owners and operators only, always, as are group actions (G10).
+// Agents and buyers only read, and act on their own profiles; an agent also sells their own user (G23). Volume,
+// duration, start and reset are for owners and operators only, always, as are group actions (G10).
 var table = []verb{
 	// G7: commands without the menu.
 	v("status", "G7", ScopeRead, readers),
@@ -209,7 +209,8 @@ var table = []verb{
 	// G20: users and profiles. Root reaches them over SSH (darban-core users), as the menu does.
 	v("users.list", "G20", ScopeRead, ownReader, "root"),
 	v("users.get", "G20", ScopeRead, ownReader, "root"),
-	v("users.create", "G20", ScopeManage, staff+" sales", "root"),
+	// G23: an agent sells a user of their own, from a plan opened for them, and pays its cost (internal/users).
+	v("users.create", "G20", ScopeManage, staff+" sales agent:own", "root"),
 	v("users.rename", "G20", ScopeManage, staff, "root"),
 	v("users.set_volume", "G20", ScopeManage, staff, "root"),
 	v("users.set_duration", "G20", ScopeManage, staff, "root"),
@@ -264,7 +265,7 @@ var built = map[string]bool{
 	"users.set_duration": true, "users.set_start": true, "users.set_reset": true, "profiles.rename": true,
 	"profiles.add": true, "profiles.revoke": true, "profiles.remove": true, "plans.list": true, "plans.get": true,
 	"plans.create": true, "plans.update": true, "plans.remove": true,
-	// G23: the agents' credit. users.addon, and an agent's users.create, come with the sale.
+	// G23: the agents' credit, and an agent's sale (users.create, above). users.addon comes with its own change.
 	"agents.credit_get": true, "agents.credit_ledger": true, "agents.credit_add": true, "agents.set_cap": true,
 	"agents.set_plans": true,
 	// G16 and G17: every setting, the changes of group 3 through plan, apply and confirm; the name lists and the jobs

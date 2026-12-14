@@ -7534,6 +7534,24 @@ json_at() { python3 -c 'import json, sys
 d = json.load(sys.stdin)
 print(eval(sys.argv[1], {"d": d}))' "$1"; }
 user_id() { users_of list --search "$1" --per-page 500 | awk -F '\t' -v n="$1" '$1 == "user" && $6 == n {print $2}'; }
+test_a_certificate_signed_whose_issue_failed_is_partial() {
+    # G23: signing is not the last step of an issue. A certificate the CA signed whose issue then failed is partial,
+    # never failed: it is valid, its record stays, and no user is made for it, so no agent pays for it.
+    local out rc id
+    template_server
+    out=$(FAIL_AFTER_SIGN=1 bash "$E/manager.sh" user create Signed --json 2>/dev/null </dev/null); rc=$?
+    rc_is 'a certificate signed whose issue failed is partial, exit 3' 3 "$rc"
+    [[ $(json_at 'd["status"]' <<<"$out") == partial ]]; rc_is 'the JSON says partial' 0 "$?"
+    has 'and says the certificate is signed and its user not made' 'the certificate is signed, and its user was not made' "$out"
+    id=$(cn_of Signed)
+    [[ $id != Signed ]]; rc_is 'its record stays' 0 "$?"
+    rc_is 'its certificate is valid' V "$(state_row "$id")"
+    [[ -z $(user_id Signed) ]]; rc_is 'and no user was made for it' 0 "$?"
+    # An issue that failed before the CA signed is failed, and leaves no record.
+    out=$(FAIL_BEFORE_SIGN=1 bash "$E/manager.sh" user create Unsigned --json 2>/dev/null </dev/null); rc=$?
+    rc_is 'an issue that signed nothing is failed, exit 1' 1 "$rc"
+    [[ $(cn_of Unsigned) == Unsigned ]]; rc_is 'and leaves no record' 0 "$?"
+}
 test_commands_without_the_menu() {
     # G7: darban user and darban profile do what menu 2 does, as the same actions, with no question. The exit status is
     # 0 when it is done, 1 when it failed, 2 for a mistake in the command, 3 when it is done in part (N30-13). A name

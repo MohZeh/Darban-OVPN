@@ -31,8 +31,11 @@ this server. DIR is the users' folder, FILE the identity directory. "-" stands f
            prints "user ID STATUS OWNER PLAN VOLUME RESET DURATION START STARTED VERSION NAME", then
            "profile ID STATUS CA_ID NAME" for each profile that is not removed
   create --name NAME [--owner PERSON] [--plan PLAN] [--bytes N] [--days N] [--reset R] [--start S] [--profile CN --ledger DIR]
+         [--profile-name NAME] [--caller CALLER]
            a user, with the profile of a certificate issued already, whose CA its record names; prints "user ID".
-           --bytes, --days, --reset (never|30d) and --start (first|created) win over the plan's values
+           --bytes, --days, --reset (never|30d) and --start (first|created) win over the plan's values. CALLER is
+           who asked, checked again here as the machine interface checked them: root (the default), sales, or
+           panel:PERSON or telegram:PERSON; an agent sells their own user from a plan opened for them, and pays its cost
   rename --id USER --name NAME
   set-volume --id USER --bytes N             0 is no limit
   set-duration --id USER --days N            0 is no limit
@@ -119,8 +122,8 @@ var commands = map[string][2][]string{
 	"merge-check":    {{"backup"}, nil},
 	"list":           {nil, {"search", "status", "page", "per-page", "shares"}},
 	"get":            {{"id"}, nil},
-	"create":         {{"name"}, {"owner", "plan", "profile", "ledger", "bytes", "days", "reset", "start"}},
-	"create-check":   {{"name"}, {"owner", "plan", "bytes", "days", "reset", "start"}},
+	"create":         {{"name"}, {"owner", "plan", "profile", "ledger", "bytes", "days", "reset", "start", "profile-name", "caller"}},
+	"create-check":   {{"name"}, {"owner", "plan", "bytes", "days", "reset", "start", "profile-name", "caller"}},
 	"add-volume":     {{"id", "bytes"}, nil},
 	"add-days":       {{"id", "days"}, nil},
 	"rename":         {{"id", "name"}, nil},
@@ -149,7 +152,7 @@ var commands = map[string][2][]string{
 
 var optionNames = []string{"dir", "identity", "backup", "pki", "ledger", "server-serial", "search", "status", "page", "per-page",
 	"shares", "id", "name", "owner", "plan", "profile", "bytes", "days", "start", "reset", "kind", "profiles", "cost",
-	"agent", "units", "cap", "plans"}
+	"agent", "units", "cap", "plans", "profile-name", "caller"}
 
 func run(args []string, stdout io.Writer) error {
 	if len(args) == 0 {
@@ -273,19 +276,28 @@ func run(args []string, stdout io.Writer) error {
 		if given["profile"] != given["ledger"] {
 			return errUsage
 		}
+		by := root
+		if given["caller"] {
+			if by, err = caller(o("caller")); err != nil {
+				return err
+			}
+		}
+		if given["profile-name"] && !ValidName(o("profile-name")) {
+			return fmt.Errorf("%w: not a name for a profile", identity.ErrInvalid)
+		}
 		if given["profile"] {
-			p, err := newProfile(o("ledger"), o("profile"), "")
+			p, err := newProfile(o("ledger"), o("profile"), o("profile-name"))
 			if err != nil {
 				return err
 			}
 			in.Profiles = []NewProfile{p}
 		}
 		if args[0] == "create-check" {
-			err = store.CheckCreate(root, in)
+			err = store.CheckCreate(by, in)
 			break
 		}
 		var u UserView
-		if u, err = store.Create(root, in); err != nil {
+		if u, err = store.Create(by, in); err != nil {
 			return err
 		}
 		w.Write("user", u.ID)
@@ -551,4 +563,20 @@ func dash(s string) string {
 		return "-"
 	}
 	return s
+}
+
+// caller is the request of --caller: root, sales, or a person on the panel or through Telegram. The machine interface
+// gives it, so a verb it admitted for a caller is checked here again, under the users' lock, for the same caller.
+func caller(text string) (identity.Request, error) {
+	switch text {
+	case "root":
+		return identity.Request{Channel: identity.Root}, nil
+	case "sales":
+		return identity.Request{Channel: identity.Telegram, Actor: identity.Actor{Service: identity.Sales}}, nil
+	}
+	channel, person, ok := strings.Cut(text, ":")
+	if !ok || !identity.ValidID(person) || channel != string(identity.Panel) && channel != string(identity.Telegram) {
+		return identity.Request{}, errUsage
+	}
+	return identity.Request{Channel: identity.Channel(channel), Actor: identity.Actor{Person: person}}, nil
 }

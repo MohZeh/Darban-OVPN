@@ -17,6 +17,7 @@
 cli_usage() {
     cat <<'EOF'
 Usage: darban user create NAME [--plan ID] [--volume BYTES] [--days N] [--reset never|30d] [--start first|created]
+                               [--owner PERSON] [--profile-name NAME] [--caller CALLER]
        darban user rename USER NAME
        darban user add-days USER DAYS
        darban user add-volume USER BYTES
@@ -31,6 +32,8 @@ Usage: darban user create NAME [--plan ID] [--volume BYTES] [--days N] [--reset 
 Add --json to any of them for one JSON document instead of text (also: darban list --json, darban status --json).
 USER is a user's ID, or its name when exactly one user has it; PROFILE is a profile's ID, or, with --user, its name in that
 user's profiles. Revoking and removing a profile are permanent, so they need --yes.
+PERSON is an agent's or a buyer's ID. CALLER is for the machine interface: who asked, checked again as it checked them:
+root (the default), sales, panel:PERSON or telegram:PERSON. An agent sells their own user from a plan opened for them.
 Exit status: 0 done, 1 failed, 2 usage, 3 done in part: the record "partial" says what is left.
 EOF
 }
@@ -51,13 +54,13 @@ cli_allow() {
 cli_parse() {
     # cli_parse <user|profile|expiring> [argument]...: reads the command line into CLI_COMMAND (words, as the JSON says it),
     # CLI_REF, CLI_NAME, CLI_NUMBER, CLI_USER_REF, CLI_PLAN, CLI_VOLUME, CLI_DAYS, CLI_RESET, CLI_START, CLI_PROTOCOL,
-    # CLI_JSON and CLI_YES. Before anything is read or changed: says what is wrong, with the usage, and returns 2.
+    # CLI_OWNER, CLI_PROFILE_NAME, CLI_CALLER, CLI_JSON and CLI_YES. Before anything is read or changed: says what is wrong, with the usage, and returns 2.
     local group=$1 verb='' arg value
     local -a words=()
     shift
     case ${1:-} in -h|--help|help) cli_usage; exit 0 ;; esac
     CLI_JSON=0 CLI_YES=0 CLI_PLAN='' CLI_VOLUME='' CLI_DAYS='' CLI_RESET='' CLI_START='' CLI_PROTOCOL=auto CLI_USER_REF=''
-    CLI_LIFETIME=''
+    CLI_LIFETIME='' CLI_OWNER='' CLI_PROFILE_NAME='' CLI_CALLER=''
     CLI_REF='' CLI_NAME='' CLI_NUMBER='' CLI_GIVEN='' CLI_COMMAND=$group
     if [[ $group != expiring ]]; then
         verb=${1:-}
@@ -70,7 +73,7 @@ cli_parse() {
         case $arg in
             --json) CLI_JSON=1 ;;
             --yes) CLI_YES=1 ;;
-            --plan|--volume|--days|--reset|--start|--protocol|--user|--lifetime)
+            --plan|--volume|--days|--reset|--start|--protocol|--user|--lifetime|--owner|--profile-name|--caller)
                 if (( ! $# )); then cli_bad "$arg needs a value."; return 2; fi
                 value=$1
                 shift
@@ -84,6 +87,9 @@ cli_parse() {
                     --protocol) CLI_PROTOCOL=$value ;;
                     --user) CLI_USER_REF=$value ;;
                     --lifetime) CLI_LIFETIME=$value ;;
+                    --owner) CLI_OWNER=$value ;;
+                    --profile-name) CLI_PROFILE_NAME=$value ;;
+                    --caller) CLI_CALLER=$value ;;
                 esac ;;
             --) words+=("$@"); break ;;
             -*) cli_bad "Unknown option: $(safe_text "$arg")"; return 2 ;;
@@ -96,6 +102,10 @@ cli_parse() {
     if [[ $CLI_RESET != '' && $CLI_RESET != never && $CLI_RESET != 30d ]]; then cli_bad '--reset is never or 30d.'; return 2; fi
     if [[ $CLI_START != '' && $CLI_START != first && $CLI_START != created ]]; then cli_bad '--start is first or created.'; return 2; fi
     case $CLI_PROTOCOL in auto|udp|tcp) ;; *) cli_bad '--protocol is auto, udp or tcp.'; return 2 ;; esac
+    if [[ $CLI_OWNER != '' && ! $CLI_OWNER =~ ^[0-9a-f]{32}$ ]]; then cli_bad '--owner is a person ID: 32 hexadecimal digits.'; return 2; fi
+    if [[ $CLI_CALLER != '' && ! $CLI_CALLER =~ ^(root|sales|(panel|telegram):[0-9a-f]{32})$ ]]; then
+        cli_bad '--caller is root, sales, panel:PERSON or telegram:PERSON.'; return 2
+    fi
     if [[ -n $CLI_LIFETIME ]]; then
         if [[ ! $CLI_LIFETIME =~ ^[0-9]{1,6}$ ]] || (( 10#$CLI_LIFETIME < 60 || 10#$CLI_LIFETIME > 604800 )); then
             cli_bad '--lifetime is a number of seconds, from 60 to 604800 (7 days).'; return 2
@@ -104,7 +114,7 @@ cli_parse() {
     fi
     case $CLI_COMMAND in
         'user create')
-            cli_allow plan volume days reset start || return 2
+            cli_allow plan volume days reset start owner profile-name caller || return 2
             (( ${#words[@]} == 1 )) || { cli_bad 'user create takes the name of the user.'; return 2; }
             CLI_NAME=${words[0]} ;;
         'user rename')
@@ -228,6 +238,9 @@ cli_do_user_create() {
     if [[ -n $CLI_DAYS ]]; then CREATE_USER_OPTIONS+=(--days "$CLI_DAYS"); fi
     if [[ -n $CLI_RESET ]]; then CREATE_USER_OPTIONS+=(--reset "$CLI_RESET"); fi
     if [[ -n $CLI_START ]]; then CREATE_USER_OPTIONS+=(--start "$CLI_START"); fi
+    if [[ -n $CLI_OWNER ]]; then CREATE_USER_OPTIONS+=(--owner "$CLI_OWNER"); fi
+    if [[ -n $CLI_PROFILE_NAME ]]; then CREATE_USER_OPTIONS+=(--profile-name "$CLI_PROFILE_NAME"); fi
+    if [[ -n $CLI_CALLER ]]; then CREATE_USER_OPTIONS+=(--caller "$CLI_CALLER"); fi
     CREATE_USER_STRICT=1
     act_client_create "$CLI_NAME" auto || rc=$?
     if [[ -n $CREATED_ID ]]; then
@@ -352,6 +365,8 @@ cli_report() {
                 "$ACT_CONFLICT") reason=conflict ;;
                 "$ACT_NOT_FOUND") reason=not_found ;;
                 "$ACT_UNAVAILABLE") reason=unavailable ;;
+                "$ACT_SHORT") reason=insufficient_credit ;;
+                "$ACT_CAP") reason=agent_cap_reached ;;
                 *) reason=error ;;
             esac ;;
     esac

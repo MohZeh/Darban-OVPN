@@ -135,3 +135,29 @@ why, and that the panel agreed. Additions are written here too. After `v1.1.0` t
    "order": "order-20261214-1"}, "credit": {"agent": "9d3a7e1f5b2c48d6a0e4f7b1c3d5e826", "balance": 140, "cap": 40,
    "active_users": 12, "plans": ["3e7b1d9f2a4c46e8b0d5f3a7c9e1b240"]}}}
   ```
+
+- G23 (#133), an agent's sale: `users.create` has a handler. It runs `darban user create` for the caller, so the users'
+  store checks again, under its lock, what that caller may make. An agent sells only their own user (`owner` empty or
+  themselves; another person is `not_found`), from a base plan opened for them (any other plan is `not_found`), with
+  the plan's values only (`volume`, `duration`, `reset` or `start` given is `invalid`) and at most as many `profiles` as
+  the plan gives (at least one). The plan's cost is taken from their units when the user is written: a balance short of
+  the cost is `insufficient_credit` (DRB-CRED-301), a full cap `agent_cap_reached` (DRB-CRED-302), and either issues
+  nothing. The owner, operators and `sales` take no units; a user they make for an agent counts toward the agent's cap.
+  `profiles` gives each profile's name; the user is made with the first, and each further one is added as
+  `profiles.add` adds one: one that could not be added is a `partial` with `what` `profile`. A certificate the CA
+  signed whose issue then failed is `partial`, never `failed`: `what` `profile`, its ID, "the certificate is signed,
+  and its user was not made"; the `result` is then a user with only the `name` given, and no units are taken. No code,
+  name or type changed. These are additions; the panel's agreement is asked in the pull request.
+
+  ```json
+  {"verb": "users.create", "request_id": "r-3c9e",
+   "session": {"token": "...", "channel": "local", "address": "127.0.0.1"},
+   "params": {"name": "Sara", "plan": "3e7b1d9f2a4c46e8b0d5f3a7c9e1b240", "profiles": [{"name": "Phone"}]}}
+  ```
+
+  answers, when the agent's balance is short of the plan's cost:
+
+  ```json
+  {"request_id": "r-3c9e", "status": "failed", "error": "insufficient_credit", "code": "DRB-CRED-301",
+   "detail": "insufficient_credit: user create"}
+  ```

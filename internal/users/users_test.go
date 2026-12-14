@@ -284,10 +284,15 @@ func TestOwnership(t *testing.T) {
 	if err := s.Allowed(panel(buyerID), "profiles.revoke", mine.ID); err != nil {
 		t.Errorf("Allowed for their own: %v", err)
 	}
-	// Until G23, an agent neither makes, nor adds to, nor removes from a user; a buyer neither.
+	// An agent makes a user only by selling one from a plan opened for them (G23, credit_test.go and sale_test.go), and
+	// neither adds to nor removes from a user; a buyer and a viewer do none of it.
+	_, err = s.Create(panel(agentID), NewUser{Name: "x", Owner: agentID, Profiles: []NewProfile{{ID: cn(t)}}})
+	is(t, "an agent makes a user without a plan", err, identity.ErrInvalid)
 	for _, who := range []string{agentID, buyerID, viewerID} {
-		_, err := s.Create(panel(who), NewUser{Name: "x", Owner: who, Profiles: []NewProfile{{ID: cn(t)}}})
-		is(t, who+" makes a user", err, identity.ErrForbidden)
+		if who != agentID {
+			_, err := s.Create(panel(who), NewUser{Name: "x", Owner: who, Profiles: []NewProfile{{ID: cn(t)}}})
+			is(t, who+" makes a user", err, identity.ErrForbidden)
+		}
 		_, err = s.AddProfile(panel(who), mine.ID, NewProfile{ID: cn(t)})
 		is(t, who+" adds a profile", err, identity.ErrForbidden)
 		_, err = s.RemoveProfile(panel(who), mine.ID, mine.Profiles[0].ID)

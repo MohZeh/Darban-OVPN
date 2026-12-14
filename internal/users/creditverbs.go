@@ -326,14 +326,15 @@ func (s *Store) charge(f *creditFile, agent string, u *User, plan, kind string, 
 }
 
 // commit writes what an agent paid for, in the one order a stop in between can be repaired from: the taken entry,
-// which names the user and the version it has once written, then the user, by write. Called under the users' lock,
-// with u as it is to be written.
+// marked pending, which names the user and the version it has once written, then the user, by write. Called under the
+// users' lock, with u as it is to be written.
 func (s *Store) commit(f *creditFile, e Entry, u *User, write func() error) (Entry, error) {
 	e.Version = u.Version
 	e, err := s.newEntry(f, e)
 	if err != nil {
 		return Entry{}, err
 	}
+	f.Pending = e.ID
 	if err := s.saveCredit(f); err != nil {
 		return Entry{}, err
 	}

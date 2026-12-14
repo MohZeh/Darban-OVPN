@@ -1,6 +1,7 @@
 package users
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -384,6 +385,7 @@ func TestAStoppedChargeIsGivenBack(t *testing.T) {
 		}
 		taken, err := s.newEntry(f, Entry{Agent: agentID, Kind: KindTaken, Units: 10, By: agentID, Plan: sl.base.ID,
 			User: c.user, Version: c.version})
+		f.Pending = taken.ID
 		if err != nil || s.saveCredit(f) != nil {
 			t.Fatal(err)
 		}
@@ -399,9 +401,18 @@ func TestAStoppedChargeIsGivenBack(t *testing.T) {
 		}
 	}
 	// A user whose file cannot be read is damage, not a missing user: nothing is reversed, and the work stops.
+	// The mark of a charge found written goes with the next write of the credit.
+	if _, _, err := s.CreditAdd(root, agentID, 1, ""); err != nil {
+		t.Fatal(err)
+	}
 	f, _ := s.loadCredit()
-	if _, err := s.newEntry(f, Entry{Agent: agentID, Kind: KindTaken, Units: 1, By: agentID, Plan: sl.base.ID,
-		User: u.ID, Version: u.Version + 5}); err != nil || s.saveCredit(f) != nil {
+	if f.Pending != "" {
+		t.Errorf("a pending mark stayed after its charge was settled: %s", f.Pending)
+	}
+	e, err := s.newEntry(f, Entry{Agent: agentID, Kind: KindTaken, Units: 1, By: agentID, Plan: sl.base.ID,
+		User: u.ID, Version: u.Version + 5})
+	f.Pending = e.ID
+	if err != nil || s.saveCredit(f) != nil {
 		t.Fatal(err)
 	}
 	writeFile(t, s.userPath(u.ID), "{not json")
@@ -482,6 +493,60 @@ func TestTheCreditIsReadStrictly(t *testing.T) {
 
 // A restore merges the backup's credit: entries by ID, an order credited on either side once, the terms with the
 // higher version, the costs this server has.
+// A taken entry that is not pending is never given back, wherever it is in the ledger: one a restore brought back,
+// whose user comes later in the same restore or stays at this server's lower version, is history, not a stopped charge.
+func TestATakenEntryFromABackupIsNotGivenBack(t *testing.T) {
+	sl := newSelling(t, 50)
+	s := sl.store
+	theirs, err := s.loadCredit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The backup's last entry: a sale of a user this server does not have yet, still pending there.
+	sold, err := s.newEntry(theirs, Entry{Agent: agentID, Kind: KindTaken, Units: 10, By: agentID, Plan: sl.base.ID,
+		User: strings.Repeat("6", 32), Version: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	theirs.Pending = sold.ID
+	backup := filepath.Join(t.TempDir(), "credit")
+	if err := (&Store{Dir: filepath.Join(filepath.Dir(backup), "users"), Credit: backup}).saveCredit(theirs); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MergeCredit(backup); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 { // each read repairs first
+		if got := sl.balance(t, agentID); got != 40 {
+			t.Errorf("the backup's sale was given back: the balance is %d", got)
+		}
+	}
+	f, _ := s.loadCredit()
+	if f.Pending != "" || f.Entries[len(f.Entries)-1].ID != sold.ID {
+		t.Errorf("after the merge: pending %q, the last entry %+v", f.Pending, f.Entries[len(f.Entries)-1])
+	}
+	// This server's own stopped charge stays its own to repair, after a merge too.
+	mine, err := s.newEntry(f, Entry{Agent: agentID, Kind: KindTaken, Units: 5, By: agentID, Plan: sl.base.ID,
+		User: strings.Repeat("7", 32), Version: 1})
+	f.Pending = mine.ID
+	if err != nil || s.saveCredit(f) != nil {
+		t.Fatal(err)
+	}
+	if err := s.MergeCredit(backup); err != nil {
+		t.Fatal(err)
+	}
+	if got := sl.balance(t, agentID); got != 40 {
+		t.Errorf("this server's stopped charge: the balance is %d", got)
+	}
+	// A pending mark must name a taken entry that was not given back.
+	f, _ = s.loadCredit()
+	f.Pending = f.Entries[0].ID
+	data, _ := json.Marshal(f)
+	if err := ParseCredit(data); err == nil {
+		t.Errorf("a pending mark on an entry that is not taken was read")
+	}
+}
+
 func TestARestoreMergesTheCredit(t *testing.T) {
 	sl := newSelling(t, 50)
 	s := sl.store
