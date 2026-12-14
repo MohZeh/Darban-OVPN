@@ -183,10 +183,16 @@ chmod +x "$E/bin/"*
 
 export EASYRSA_PKI=$P EASYRSA_BATCH=1
 if [[ -n ${DARBAN_REAL_EASYRSA:-} ]]; then
-    # The real Easy-RSA replaces the stand-in, which stays only as a way to simulate a gen-crl failure.
+    # The real Easy-RSA replaces the stand-in, which stays only as a way to simulate a gen-crl failure, and an issue
+    # that fails before, or after, the real one signed.
     cat > "$E/bin/easyrsa" <<STUB
 #!/usr/bin/env bash
 if [[ \$1 == gen-crl && -n \${FAIL_GENCRL:-} ]]; then echo 'simulated gen-crl failure' >&2; exit 1; fi
+if [[ \$1 == build-client-full && -n \${FAIL_BEFORE_SIGN:-} ]]; then echo 'simulated issue failure before signing' >&2; exit 1; fi
+if [[ \$1 == build-client-full && -n \${FAIL_AFTER_SIGN:-} ]]; then
+    "$DARBAN_REAL_EASYRSA" "\$@" || exit
+    echo 'simulated issue failure after signing' >&2; exit 1
+fi
 exec "$DARBAN_REAL_EASYRSA" "\$@"
 STUB
     cd "$E"
