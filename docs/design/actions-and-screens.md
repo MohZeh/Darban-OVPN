@@ -39,8 +39,10 @@ at its end.
 | 42 | `ACT_NOT_FOUND` | What it acts on is not there any more. |
 | 43 | `ACT_PARTIAL` | The main step is done; a later one is not, and the action said what is left. |
 | 44 | `ACT_UNAVAILABLE` | This server cannot do it. |
+| 45 | `ACT_SHORT` | An agent's balance is short of the cost (G23). Nothing changed. |
+| 46 | `ACT_CAP` | An agent's cap on active users is full (G23). Nothing changed. |
 
-A number never changes and is never reused. `run_action` reports 40 to 44 as 1, as the menu and the commands did
+A number never changes and is never reused. `run_action` reports 40 to 46 as 1, as the menu and the commands did
 before there were actions.
 
 ## Going back to the previous version
@@ -73,7 +75,8 @@ Nothing in them asks, and none writes JSON. The rules, which N30-13 of the exter
 
 - **Success is exit status 0, and nothing else is.** A command ends with 0 done, 1 failed, 2 usage (decided before
   anything is read or changed), or 3 done in part. The status of an action decides: 0 is 0, `ACT_PARTIAL` is 3, every
-  other failure is 1, with the reason (`invalid`, `conflict`, `not_found`, `unavailable`, `error`) in the JSON. A
+  other failure is 1, with the reason (`invalid`, `conflict`, `not_found`, `unavailable`, `insufficient_credit`,
+  `agent_cap_reached`, `error`) in the JSON. A
   half-done result also writes a record of kind `partial` (`what`, `id`, `detail`), which the text and the JSON both
   show; an action that returns `ACT_PARTIAL` writes one, and `cli_report` adds a general one when it did not.
 - **An action checks all its preconditions again under the lock.** The menu may check them first, to say so before it

@@ -44,7 +44,8 @@ CNF
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout private/ca.key -out ca.crt -subj /CN=TestCA -days 3650 2>/dev/null
 cp openssl.cnf "$E/openssl.cnf"
 
-# Fake Easy-RSA backed by real "openssl ca". FAIL_GENCRL=1 simulates a CRL generation failure.
+# Fake Easy-RSA backed by real "openssl ca". FAIL_GENCRL=1 simulates a CRL generation failure; FAIL_BEFORE_SIGN=1 and
+# FAIL_AFTER_SIGN=1 an issue that fails before, or after, the CA signed.
 cat > "$E/bin/easyrsa" <<'STUB'
 #!/usr/bin/env bash
 set -e
@@ -53,7 +54,9 @@ cd "$EASYRSA_PKI"
 if [[ ! -f openssl.cnf ]]; then cp "$(dirname "$0")/../openssl.cnf" openssl.cnf; [[ -s crlnumber ]] || echo 1000 > crlnumber; fi
 issue() { # name extensions subject
     openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "private/$1.key" -out "$1.csr" -subj "$3" 2>/dev/null
+    if [[ -n ${FAIL_BEFORE_SIGN:-} ]]; then echo 'simulated issue failure before signing' >&2; exit 1; fi
     openssl ca -batch -config openssl.cnf -extensions "$2" -in "$1.csr" -out "issued/$1.crt.tmp" -notext -days "${EASYRSA_CERT_EXPIRE:-825}" 2>/dev/null
+    if [[ -n ${FAIL_AFTER_SIGN:-} ]]; then echo 'simulated issue failure after signing' >&2; exit 1; fi
     openssl x509 -in "issued/$1.crt.tmp" -out "issued/$1.crt"; rm -f "issued/$1.crt.tmp" "$1.csr" issued/[0-9A-F]*.pem
 }
 case $1 in

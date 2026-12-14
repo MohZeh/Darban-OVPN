@@ -263,7 +263,9 @@ type NewUser struct {
 }
 
 // Create is the verb users.create: a user with its profiles, each the certificate of one device. The owner and
-// operators make a user of anyone; sales, through the bot, only a buyer's. Until G23 an agent makes none.
+// operators make a user of anyone; sales, through the bot, only a buyer's. An agent sells one of their own, from a base
+// plan the owner opened for them, and pays its cost (G23): the taken entry is written first, marked pending, then the
+// index and the user's file, so a stop in between is given back by the next write of the credit.
 func (s *Store) Create(req identity.Request, in NewUser) (UserView, error) {
 	var out UserView
 	name, err := cleanName(in.Name)
@@ -292,10 +294,21 @@ func (s *Store) Create(req identity.Request, in NewUser) (UserView, error) {
 			}
 		}
 		// The index first, then the user's file: the index never lacks a profile a user holds.
-		if err := s.saveIndex(ix); err != nil {
-			return err
+		write := func() error {
+			if err := s.saveIndex(ix); err != nil {
+				return err
+			}
+			return s.writeUser(u)
 		}
-		if err := s.writeUser(u); err != nil {
+		if d.Role == identity.Agent {
+			f, e, err := s.sale(d, u)
+			if err != nil {
+				return err
+			}
+			if _, err := s.commit(f, e, u, write); err != nil {
+				return err
+			}
+		} else if err := write(); err != nil {
 			return err
 		}
 		out = u.view()
@@ -304,15 +317,45 @@ func (s *Store) Create(req identity.Request, in NewUser) (UserView, error) {
 	return out, err
 }
 
+// sale is what an agent's users.create takes for u, checked against the credit as it is under the users' lock,
+// repaired first: the user's plan opened for them, its cost, their cap and their balance. It writes nothing.
+func (s *Store) sale(d identity.Decision, u *User) (*creditFile, Entry, error) {
+	f, err := s.loadCredit()
+	if err != nil {
+		return nil, Entry{}, err
+	}
+	if _, err := s.repair(f); err != nil {
+		return nil, Entry{}, err
+	}
+	e, err := s.charge(f, d.Person.ID, u, u.Plan, Base, true)
+	return f, e, err
+}
+
 // newUser is the user Create writes, without its ID and profiles, after every check: the owner, the plan, and the
 // limits given by value. It writes nothing.
 func (s *Store) newUser(d identity.Decision, name string, in NewUser, now int64) (*User, error) {
+	if d.Role == identity.Agent {
+		if err := in.sold(d); err != nil {
+			return nil, err
+		}
+		in.Owner = d.Person.ID
+	}
 	if err := s.ownerOK(d, in.Owner); err != nil {
 		return nil, err
 	}
 	u := &User{Format: FormatVersion, Name: name, Owner: in.Owner, Engine: Engine, Status: Active, Version: 1,
 		Created: now, Reset: ResetNever, Start: StartFirst, Profiles: []Profile{}}
 	if in.Plan != "" {
+		if d.Role == identity.Agent {
+			// A plan not opened for the agent is not_found, whatever it is, before anything of it is read.
+			f, err := s.loadCredit()
+			if err != nil {
+				return nil, err
+			}
+			if !f.opened(d.Person.ID, in.Plan) {
+				return nil, fmt.Errorf("%w: no such plan is opened for this agent", identity.ErrNotFound)
+			}
+		}
 		plan, err := s.plan(in.Plan)
 		if err != nil {
 			return nil, err
@@ -331,16 +374,39 @@ func (s *Store) newUser(d identity.Decision, name string, in NewUser, now int64)
 	return u, nil
 }
 
+// sold checks what an agent may give a user they sell: the user is their own, made from a plan, with the plan's values
+// only. An owner that is another person is not_found, as a user of theirs would be (H5).
+func (in NewUser) sold(d identity.Decision) error {
+	if d.Person == nil {
+		return identity.ErrForbidden
+	}
+	if in.Owner != "" && in.Owner != d.Person.ID {
+		return fmt.Errorf("%w: no such agent", identity.ErrNotFound)
+	}
+	if in.Plan == "" {
+		return fmt.Errorf("%w: an agent sells a user from a plan opened for them", identity.ErrInvalid)
+	}
+	if in.Volume != nil || in.Duration != nil || in.Reset != "" || in.Start != "" {
+		return fmt.Errorf("%w: a user an agent sells has the plan's values, and no other", identity.ErrInvalid)
+	}
+	return nil
+}
+
 // CheckCreate runs every check of Create, under the store's lock, and writes nothing: a caller that issues a
-// certificate before it makes the user asks it first, so a plan or a limit the store refuses stops it before anything
-// is issued. Create checks them again.
+// certificate before it makes the user asks it first, so a plan or a limit the store refuses, or for an agent a plan
+// not opened, a cap reached or a balance short of the cost, stops it before anything is issued. Create checks them
+// again.
 func (s *Store) CheckCreate(req identity.Request, in NewUser) error {
 	name, err := cleanName(in.Name)
 	if err != nil {
 		return err
 	}
 	return s.write(req, "users.create", func(d identity.Decision) error {
-		_, err := s.newUser(d, name, in, s.now())
+		u, err := s.newUser(d, name, in, s.now())
+		if err != nil || d.Role != identity.Agent {
+			return err
+		}
+		_, _, err = s.sale(d, u)
 		return err
 	})
 }

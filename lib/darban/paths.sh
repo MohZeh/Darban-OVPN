@@ -230,6 +230,9 @@ ACT_CONFLICT=41
 ACT_NOT_FOUND=42
 ACT_PARTIAL=43
 ACT_UNAVAILABLE=44
+# G23: an agent's sale refused by their credit: the balance is short of the cost, or the cap on active users is full.
+ACT_SHORT=45
+ACT_CAP=46
 ACTION_RC=0
 ACTION_RAW_RC=0
 # What darban user create gives the new user: the options of darban-core users create (a plan, or limits), which

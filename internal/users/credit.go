@@ -101,6 +101,10 @@ type creditFile struct {
 	Agents  []Terms `json:"agents"`
 	Costs   []Cost  `json:"costs"`
 	Entries []Entry `json:"entries"`
+	// Pending is the ID of the taken entry the last charge on this server wrote, until a later write of the credit
+	// finds its user written; "" when there is none. Only that entry is ever repaired: an entry that came back from
+	// a backup is never one, whatever its place in the ledger.
+	Pending string `json:"pending,omitempty"`
 }
 
 // orderForm is the form of an order ID: that of a request_id of the machine interface, which sales sends as it.
@@ -166,6 +170,9 @@ func (f *creditFile) Validate() error {
 			}
 			reversed[e.Reverses] = true
 		}
+	}
+	if f.Pending != "" && (taken[f.Pending] == nil || reversed[f.Pending]) {
+		return errors.New("the pending charge is no taken entry, or was given back")
 	}
 	return nil
 }
@@ -367,27 +374,33 @@ func (s *Store) newEntry(f *creditFile, e Entry) (Entry, error) {
 	return e, nil
 }
 
-// repair gives back the units of a sale that stopped before what it paid for was written: the last entry, when it
-// is taken and its user is not there, or has a lower version than the entry names. Only the last entry can be one:
-// the users' lock lets one sale run at a time, and every write of the credit repairs first. Called under the users'
-// lock. A user whose file cannot be read stops it, and nothing is reversed. It reports whether f changed.
+// repair gives back the units of a charge that stopped before what it paid for was written: the pending entry, when
+// its user is not there, or has a lower version than the entry names. A charge writes its entry, marked pending, before
+// the user, under the users' lock, and every write of the credit repairs first, so the pending entry is the only one
+// that can need it. An entry merged from a backup is never pending: its user may come later in the same restore.
+// Called under the users' lock. A user whose file cannot be read stops it, and nothing is reversed. It reports whether
+// f changed in a way that must be written; a pending mark found landed is dropped, and goes with the next write.
 func (s *Store) repair(f *creditFile) (bool, error) {
-	if len(f.Entries) == 0 {
+	if f.Pending == "" {
 		return false, nil
 	}
-	last := f.Entries[len(f.Entries)-1]
-	if last.Kind != KindTaken {
-		return false, nil
+	e := f.entry(f.Pending)
+	if e == nil {
+		// Validate refuses a file like this one, so it is never read.
+		return false, fmt.Errorf("the pending charge %s is not in the ledger", f.Pending)
 	}
-	u, err := s.readUser(last.User)
+	u, err := s.readUser(e.User)
 	switch {
 	case errors.Is(err, identity.ErrNotFound):
 	case err != nil:
 		return false, err
-	case u.Version >= last.Version:
+	case u.Version >= e.Version:
+		f.Pending = ""
 		return false, nil
 	}
-	_, err = s.newEntry(f, Entry{Agent: last.Agent, Kind: KindReversed, Units: last.Units, By: ByRoot, Reverses: last.ID})
+	taken := *e
+	f.Pending = ""
+	_, err = s.newEntry(f, Entry{Agent: taken.Agent, Kind: KindReversed, Units: taken.Units, By: ByRoot, Reverses: taken.ID})
 	return err == nil, err
 }
 
@@ -462,6 +475,9 @@ func (s *Store) MergeCredit(backup string) error {
 func mergeCredit(ours, theirs *creditFile) *creditFile {
 	out := emptyCredit()
 	out.Entries = append(out.Entries, ours.Entries...)
+	// A charge of this server that stopped stays this server's to repair; the backup's pending mark is not this
+	// server's, and its entry is a part of the history like any other.
+	out.Pending = ours.Pending
 	ids, orders := map[string]bool{}, map[string]bool{}
 	for _, e := range ours.Entries {
 		ids[e.ID] = true

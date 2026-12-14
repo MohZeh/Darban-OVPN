@@ -25,7 +25,9 @@ var classes = map[string][]string{
 		"settings.apply", "settings.confirm", "cert.get", "settings.set", "dns.refresh", "geo.refresh", "backup.now", "backup.list",
 		"update.list", "crl.fix", "users.rename", "users.set_volume", "users.set_duration", "users.set_start",
 		"users.set_reset", "profiles.add", "profiles.remove", "plans.create", "plans.update", "plans.remove"},
-	"staff+sales": {"users.create", "users.addon"},
+	"staff+sales": {"users.addon"},
+	// G23: an agent sells their own user.
+	"staff+sales+agent-own": {"users.create"},
 	// Owners, operators and viewers read.
 	"readers": {"status", "jobs.list", "jobs.get", "settings.pending", "settings.get", "dns.lists", "usage.server",
 		"overview.addresses", "overview.attention", "overview.health"},
@@ -106,6 +108,13 @@ func want(class string, role Role, verb string, ch Channel) Access {
 	case "staff+sales":
 		if in(Owner, Operator, Sales) {
 			return All
+		}
+	case "staff+sales+agent-own":
+		if in(Owner, Operator, Sales) {
+			return All
+		}
+		if in(Agent) {
+			return Own
 		}
 	case "readers":
 		if in(Owner, Operator, Viewer) {

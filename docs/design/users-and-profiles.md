@@ -75,13 +75,14 @@ owner and operators change any user's values afterwards, and a user keeps them w
 
 Every verb goes through the check of the identity directory with its channel (docs/design/identity-directory.md).
 Ownership limits every list and every lookup: an agent or a buyer reaches only the users they own, and any other is
-`not_found`, the same answer as for one that is not there. Until an agent's sale is built (G23) an agent makes no user
-and adds nothing to one; an agent's plans are those the owner opened for them (`agents.set_plans`), each with its cost.
+`not_found`, the same answer as for one that is not there. An agent makes a user only by selling one of their own from
+a plan the owner opened for them (`agents.set_plans`), each with its cost, which the sale takes from their units
+(G23, `docs/design/agent-credit.md`); an agent adds nothing to a user outside an add-on.
 
 | Verb | Who |
 | --- | --- |
 | `users.list`, `users.get` | owner, operator, viewer; agent and buyer their own |
-| `users.create` | owner, operator; `sales` through the bot, for a buyer |
+| `users.create` | owner, operator; `sales` through the bot, for a buyer; agent their own, from a plan opened for them (G23) |
 | `users.rename`, `users.set_volume`, `users.set_duration`, `users.set_start`, `users.set_reset` | owner, operator |
 | `profiles.rename`, `profiles.revoke` | owner, operator; agent and buyer their own |
 | `profiles.add`, `profiles.remove` | owner, operator |

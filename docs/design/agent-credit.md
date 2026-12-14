@@ -41,6 +41,7 @@ The file holds:
 | `agents` | For each agent by person ID: `cap` (none, or the most active users), `plans` (the plans opened for them, by ID), `version`. |
 | `costs` | For each plan by ID: its cost in units, 1 or more. A plan with no cost is sold by no agent. |
 | `entries` | The ledger, oldest first. |
+| `pending` | The ID of the `taken` entry the last charge on this server wrote, until a later write finds its user written; absent when there is none. |
 
 The plans stay in `plans.json`, whose format does not change: a cost is the agents' business, kept with their credit.
 `plans.create` and `plans.update` take a `cost` (api/v1 has it already; over SSH `plan-create --cost N`) and write it
@@ -96,7 +97,15 @@ Units are taken only when what they pay for is written, never before:
    nothing.
 2. The certificate is issued (`engine_issue`).
 3. Under the users' lock, `darban-core users create` checks all of it again (N30-13, rule 3), then writes, in this
-   order: the `taken` entry, which names the user's new ID and version; the index; the user's file.
+   order: the `taken` entry, which names the user's new ID and version, marked pending; the index; the user's file.
+
+The machine interface runs `darban user create` with `--caller` (`panel:PERSON`, `telegram:PERSON`, `sales` or
+`root`), which `create-check` and `create` pass to `darban-core users`: the check of `internal/identity` runs again there,
+under the users' lock, for the person who asked, so an agent's sale is checked and charged as that agent. Its refusals
+keep their names through the result document: `insufficient_credit` and `agent_cap_reached` (the action's 45 and 46,
+`docs/design/actions-and-screens.md`), `not_found` for a plan not opened. An agent gives as many profiles as the plan's
+user starts with, at most (one when the plan says none); the first is in the sale, and each further one is added as
+`profiles.add` adds one, with no other cost.
 
 Every path that takes units (a sale, an add-on, a renewal) holds the CA lock from step 1 to step 3, so between the
 check and the taking no other path can lower the balance. `agents.credit_add` only raises it. What the owner can
@@ -110,14 +119,17 @@ has signed. A sale therefore reads the CA database for the new client after a fa
 valid makes the answer `partial` (`what` `profile`: "the certificate is signed, and its user was not made"), never
 `failed`, and no units are taken. Only an issue after which the database lists no certificate for it is `failed`.
 
-**A process stopped between taking units and answering.** The `taken` entry is written before the user, so a stop in
-between leaves units taken for a user that is not written. Every write of the credit store, under the users' lock,
-first looks at the last `taken` entry: when its user is not there, or has a lower version than the entry names, what it
-paid for never landed, and a `reversed` entry gives the units back before anything else is done. Only the last entry
-needs it: the lock lets one sale run at a time, and the next write repairs what a stopped one left. A user file that
-cannot be read is damage, not a missing user: the work stops, and nothing is reversed. The stopped request's ID stays
-`pending` in the frame (`docs/design/machine-api.md`), so a retry is `request_pending` and never runs it again; the
-caller reads the balance and the users, and sends a new ID.
+**A process stopped between taking units and answering.** The `taken` entry is written before the user, and marked
+`pending` in the same write, so a stop in between leaves units taken for a user that is not written. Every write of the
+credit store, under the users' lock, first looks at the pending entry: when its user is not there, or has a lower
+version than the entry names, what it paid for never landed, and a `reversed` entry gives the units back before
+anything else is done; when its user is written, the mark is dropped. Only the pending entry is ever repaired: the lock
+lets one charge run at a time, and the next write repairs what a stopped one left. An entry a restore brought back from
+a backup is never pending here, whatever its place in the ledger: its user may come later in the same restore, or stay
+at this server's version, and it was paid for there. A user file that cannot be read is damage, not a missing user: the
+work stops, and nothing is reversed. The stopped request's ID stays `pending` in the frame
+(`docs/design/machine-api.md`), so a retry is `request_pending` and never runs it again; the caller reads the balance
+and the users, and sends a new ID.
 
 **A request ID sent again.** A sale or an add-on that took units ends `ok` or `partial`, never `failed` (B5-02): what
 went wrong after the units were taken is a part left undone, and the frame keeps the response, so a retry of its ID
@@ -138,7 +150,7 @@ The ledger is the member `darban/credit` of the backup's closed list (G11), with
 entry refused), and `stores.credit` in the manifest. A check refuses an archive whose credit does not read, or whose version is not the one this version writes.
 
 A restore merges, under the users' lock, as it does the users: every entry this server has stays, and one only the backup
-has comes back, by ID; for each agent, the settings with the higher `version` win, this server's on a tie; a cost this
+has comes back, by ID, after this server's; this server's `pending` mark stays, and the backup's is not taken; for each agent, the settings with the higher `version` win, this server's on a tie; a cost this
 server has stays, and one only the backup has comes back. So balances, derived from the entries, are what both sides
 add up to; an order credited on either side stays credited. The file it replaced is kept with the rest of what the
 restore replaced, and put back by a rollback. A backup without credit leaves this server's as it is. The merge is

@@ -112,7 +112,8 @@ See [what each one removes](advanced.md#what-removal-does).
 For a script, or a program that manages this server, everything menu 2 does with users and profiles has a command that asks no question. Each is the same action the menu runs, so it checks the same things.
 
 ```bash
-sudo darban user create NAME [--plan ID] [--volume BYTES] [--days N] [--reset never|30d] [--start first|created]
+sudo darban user create NAME [--plan ID] [--volume BYTES] [--days N] [--reset never|30d] [--start first|created] \
+    [--owner PERSON] [--profile-name NAME] [--caller CALLER]
 sudo darban user rename USER NAME
 sudo darban user add-days USER DAYS
 sudo darban user add-volume USER BYTES
@@ -126,6 +127,8 @@ sudo darban expiring [--days N]
 
 - **Choosing a user or a profile.** Give an ID, as menu 2 shows it. A user can also be given by name, found as menu 2 searches; a profile by name only together with `--user`, among that user's profiles. A name that two users, or two profiles, have is an error, never a guess: nothing is changed, and the command lists the IDs.
 - **Limits.** `user create` takes a plan, or the limits themselves (bytes, days, volume reset, when the days start); a value given with a plan wins over the plan's. `add-days` and `add-volume` add to what the user has when the command runs, never to what you last saw. A user with no limit has nothing to add to, and the command refuses.
+- **Owner and caller.** `--owner` gives the user to an agent or a buyer, by ID; `--profile-name` names its first profile. `--caller` is for the machine interface: the person or service that asked (`root`, the default, `sales`, `panel:PERSON` or `telegram:PERSON`), checked again under the lock. An agent sells only their own user, from a plan the owner opened for them, and pays the plan's cost from their units; a balance short of the cost, or a full cap, issues nothing.
+- **A certificate signed, and its issue unfinished.** If issuing fails after the CA signed, the result is partial, never failed: the certificate is valid, its user is not made, and no units are taken. Revoke it from menu 4 if it is not wanted.
 - **Nothing is asked.** `revoke` and `remove` are permanent, so they need `--yes`. Without it nothing is changed and the exit status is 2. A profile that is still valid is revoked first by `remove`.
 - **Names.** A name with a line break or any other control character is refused, and no file is made. A name never goes into the profile as a directive of OpenVPN.
 - **`profile share`** keeps the profile on the server, with the copy for the SSH user, and prints the commands that fetch it, as menu 5 does. Temporary links stay in the menu.
@@ -140,7 +143,7 @@ Add `--json` to any of these, and to `list` and `status`, for one JSON document 
 | `expiring --json` | `expiring` | `days`, `certificates`, `users` |
 | the commands that change something | `result` | `status` (`ok`, `partial`, `failed`), `exit`, `reason`, and `records` of what was done |
 
-**Exit status.** `0` it did what was asked. `1` it failed: nothing was changed, or it could not finish; the reason is printed (`reason` in JSON: `invalid`, `conflict`, `not_found`, `unavailable` or `error`). `2` a mistake in the command, such as a missing argument or no `--yes`: nothing was read and nothing was changed. `3` it is done in part: for example the certificate of a new user is issued, but the user was not made. The record of kind `partial` says what is left, and the text says it too; the exit status is never 0 then. `status` keeps its own: `1` when a check is bad, in text and in JSON.
+**Exit status.** `0` it did what was asked. `1` it failed: nothing was changed, or it could not finish; the reason is printed (`reason` in JSON: `invalid`, `conflict`, `not_found`, `unavailable`, `insufficient_credit`, `agent_cap_reached` or `error`). `2` a mistake in the command, such as a missing argument or no `--yes`: nothing was read and nothing was changed. `3` it is done in part: for example the certificate of a new user is issued, but the user was not made. The record of kind `partial` says what is left, and the text says it too; the exit status is never 0 then. `status` keeps its own: `1` when a check is bad, in text and in JSON.
 
 ## Long-running jobs
 
