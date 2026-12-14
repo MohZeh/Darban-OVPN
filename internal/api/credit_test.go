@@ -76,7 +76,15 @@ func TestTheCreditThroughTheInterface(t *testing.T) {
 	if resp := srv.sales("agents.credit_add", fmt.Sprintf(`{"agent":%q,"units":41}`, srv.mine.id), "order-x"); resp.Status != v1.StatusOK {
 		t.Errorf("another order: %+v", resp)
 	}
-	if resp := srv.sales("agents.credit_add", fmt.Sprintf(`{"agent":%q,"units":40}`, srv.theirs.id), "order-20261214-1"); resp.Error != "conflict" {
+	// The same order for another agent: the frame refuses it while it keeps the request, and the credit after.
+	other := fmt.Sprintf(`{"agent":%q,"units":40}`, srv.theirs.id)
+	if resp := srv.sales("agents.credit_add", other, "order-20261214-1"); resp.Error != "request_id_used" {
+		t.Errorf("the same order for another agent, kept by the frame: %+v", resp)
+	}
+	if err := os.Remove(filepath.Join(srv.Dir, "requests.json")); err != nil {
+		t.Fatal(err)
+	}
+	if resp := srv.sales("agents.credit_add", other, "order-20261214-1"); resp.Error != "conflict" {
 		t.Errorf("the same order for another agent: %+v", resp)
 	}
 	if resp := srv.sales("agents.credit_add", params, ""); resp.Error != "invalid" {
