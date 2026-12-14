@@ -7534,6 +7534,31 @@ json_at() { python3 -c 'import json, sys
 d = json.load(sys.stdin)
 print(eval(sys.argv[1], {"d": d}))' "$1"; }
 user_id() { users_of list --search "$1" --per-page 500 | awk -F '\t' -v n="$1" '$1 == "user" && $6 == n {print $2}'; }
+test_an_addon_on_a_user() {
+    # G23: darban user addon puts an add-on plan on a user: its bytes and days on the user's limits, and each profile it
+    # gives a new certificate, given to the user in the same write. A user with no limit has nothing to add to, and
+    # nothing is issued for a refused add-on.
+    local out rc user free plan count
+    template_server
+    mgr user create Nima --volume 1000 --days 30 >/dev/null; rc_is 'a user with limits' 0 "$?"
+    user=$(user_id Nima)
+    plan=$(users_of plan-create --name 'One more' --kind addon --bytes 500 --days 7 --profiles 1 | awk -F '\t' 'NR == 1 {print $2}')
+    [[ $plan =~ ^[0-9a-f]{32}$ ]]; rc_is 'an add-on plan' 0 "$?"
+    out=$(cli_stdout user addon "$user" "$plan" --json); rc=$?
+    rc_is 'the add-on is put on the user' 0 "$rc"
+    [[ $(json_at 'd["status"]' <<<"$out") == ok ]]; rc_is 'the JSON says ok' 0 "$?"
+    has 'with the profile it added' '"kind":"member"' "$out"
+    out=$(users_of get --id "$user")
+    has 'its bytes and days are added' $'\t1500\tnever\t37\t' "$out"
+    [[ $(grep -c $'^profile\t' <<<"$out") == 2 ]]; rc_is 'and the user has one more profile' 0 "$?"
+    mgr user create Free >/dev/null
+    free=$(user_id Free)
+    count=$(wc -l <"$PKI/index.txt")
+    out=$(mgr user addon "$free" "$plan"); rc_is 'a user with no limit has nothing to add the add-on to' 1 "$?"
+    [[ $(wc -l <"$PKI/index.txt") == "$count" ]]; rc_is 'and no certificate is issued for it' 0 "$?"
+    out=$(mgr user addon "$user" ffffffffffffffffffffffffffffffff); rc_is 'a plan that is not there is refused' 1 "$?"
+    out=$(mgr user addon "$user" "$plan" --bogus x); rc_is 'an unknown option is a usage error' 2 "$?"
+}
 test_a_certificate_signed_whose_issue_failed_is_partial() {
     # G23: signing is not the last step of an issue. A certificate the CA signed whose issue then failed is partial,
     # never failed: it is valid, its record stays, and no user is made for it, so no agent pays for it.

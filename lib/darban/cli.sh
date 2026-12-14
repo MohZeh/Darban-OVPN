@@ -21,6 +21,7 @@ Usage: darban user create NAME [--plan ID] [--volume BYTES] [--days N] [--reset 
        darban user rename USER NAME
        darban user add-days USER DAYS
        darban user add-volume USER BYTES
+       darban user addon USER PLAN [--caller CALLER]
        darban profile add USER [NAME]
        darban profile rename PROFILE NAME [--user USER]
        darban profile revoke PROFILE --yes [--user USER]
@@ -33,7 +34,8 @@ Add --json to any of them for one JSON document instead of text (also: darban li
 USER is a user's ID, or its name when exactly one user has it; PROFILE is a profile's ID, or, with --user, its name in that
 user's profiles. Revoking and removing a profile are permanent, so they need --yes.
 PERSON is an agent's or a buyer's ID. CALLER is for the machine interface: who asked, checked again as it checked them:
-root (the default), sales, panel:PERSON or telegram:PERSON. An agent sells their own user from a plan opened for them.
+root (the default), sales, panel:PERSON or telegram:PERSON. An agent sells their own user from a plan opened for them,
+and puts an add-on opened for them on one of their own users; both cost them the plan's units.
 Exit status: 0 done, 1 failed, 2 usage, 3 done in part: the record "partial" says what is left.
 EOF
 }
@@ -54,13 +56,13 @@ cli_allow() {
 cli_parse() {
     # cli_parse <user|profile|expiring> [argument]...: reads the command line into CLI_COMMAND (words, as the JSON says it),
     # CLI_REF, CLI_NAME, CLI_NUMBER, CLI_USER_REF, CLI_PLAN, CLI_VOLUME, CLI_DAYS, CLI_RESET, CLI_START, CLI_PROTOCOL,
-    # CLI_OWNER, CLI_PROFILE_NAME, CLI_CALLER, CLI_JSON and CLI_YES. Before anything is read or changed: says what is wrong, with the usage, and returns 2.
+    # CLI_OWNER, CLI_PROFILE_NAME, CLI_CALLER, CLI_ADDON, CLI_JSON and CLI_YES. Before anything is read or changed: says what is wrong, with the usage, and returns 2.
     local group=$1 verb='' arg value
     local -a words=()
     shift
     case ${1:-} in -h|--help|help) cli_usage; exit 0 ;; esac
     CLI_JSON=0 CLI_YES=0 CLI_PLAN='' CLI_VOLUME='' CLI_DAYS='' CLI_RESET='' CLI_START='' CLI_PROTOCOL=auto CLI_USER_REF=''
-    CLI_LIFETIME='' CLI_OWNER='' CLI_PROFILE_NAME='' CLI_CALLER=''
+    CLI_LIFETIME='' CLI_OWNER='' CLI_PROFILE_NAME='' CLI_CALLER='' CLI_ADDON=''
     CLI_REF='' CLI_NAME='' CLI_NUMBER='' CLI_GIVEN='' CLI_COMMAND=$group
     if [[ $group != expiring ]]; then
         verb=${1:-}
@@ -121,6 +123,11 @@ cli_parse() {
             cli_allow || return 2
             (( ${#words[@]} == 2 )) || { cli_bad 'user rename takes the user and the new name.'; return 2; }
             CLI_REF=${words[0]} CLI_NAME=${words[1]} ;;
+        'user addon')
+            cli_allow caller || return 2
+            (( ${#words[@]} == 2 )) || { cli_bad 'user addon takes the user and the add-on plan.'; return 2; }
+            [[ ${words[1]} =~ ^[0-9a-f]{32}$ ]] || { cli_bad 'The add-on is a plan ID: 32 hexadecimal digits.'; return 2; }
+            CLI_REF=${words[0]} CLI_ADDON=${words[1]} ;;
         'user add-days'|'user add-volume')
             cli_allow || return 2
             (( ${#words[@]} == 2 )) || { cli_bad "$CLI_COMMAND takes the user and a number."; return 2; }
@@ -264,6 +271,12 @@ cli_do_user_add_volume() {
     cli_find_user "$CLI_REF" || return
     act_users_change add-volume --id "$CLI_USER_ID" --bytes "$CLI_NUMBER"
 }
+cli_do_user_addon() {
+    users_ready || true
+    cli_find_user "$CLI_REF" || return
+    ADDON_CALLER=$CLI_CALLER
+    act_user_addon "$CLI_USER_ID" "$CLI_ADDON"
+}
 cli_do_profile_add() {
     local rc=0
     users_ready || true
@@ -385,6 +398,7 @@ cli_report() {
             client) ok "Certificate $a: $b." ;;
             member) ok "Profile $b of user $a: $c." ;;
             limit) ok "User $a: $b is now $c." ;;
+            charge) ok "$b units taken from the agent's credit (entry $a)." ;;
             revoked) ok "Revoked: $(safe_text "$(client_label "$a")")." ;;
             share) ok "Link $a, until $(date -u -d "@$b" '+%Y-%m-%d %H:%M UTC' 2>/dev/null || printf '%s' "$b"): $c" ;;
             open_session) info "Its connection stays open until OpenVPN restarts: sudo systemctl restart $DARBAN_UNIT" ;;

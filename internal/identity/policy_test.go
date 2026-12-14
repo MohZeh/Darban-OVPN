@@ -25,9 +25,8 @@ var classes = map[string][]string{
 		"settings.apply", "settings.confirm", "cert.get", "settings.set", "dns.refresh", "geo.refresh", "backup.now", "backup.list",
 		"update.list", "crl.fix", "users.rename", "users.set_volume", "users.set_duration", "users.set_start",
 		"users.set_reset", "profiles.add", "profiles.remove", "plans.create", "plans.update", "plans.remove"},
-	"staff+sales": {"users.addon"},
-	// G23: an agent sells their own user.
-	"staff+sales+agent-own": {"users.create"},
+	// G23: an agent sells their own user, and puts an add-on on them.
+	"staff+sales+agent-own": {"users.create", "users.addon"},
 	// Owners, operators and viewers read.
 	"readers": {"status", "jobs.list", "jobs.get", "settings.pending", "settings.get", "dns.lists", "usage.server",
 		"overview.addresses", "overview.attention", "overview.health"},
@@ -51,7 +50,7 @@ var classes = map[string][]string{
 // rootUsers are the verbs of users, profiles, plans and the agents' credit that root uses over SSH (G20, G23):
 // darban-core users, as the menu does. profiles.download is not one: it hands out a file, and comes with G7 and G8.
 var rootUsers = map[string]bool{"agents.credit_get": true, "agents.credit_ledger": true, "agents.credit_add": true,
-	"agents.set_cap": true, "agents.set_plans": true, "users.list": true, "users.get": true, "users.create": true, "users.rename": true,
+	"agents.set_cap": true, "agents.set_plans": true, "users.addon": true, "users.list": true, "users.get": true, "users.create": true, "users.rename": true,
 	"users.set_volume": true, "users.set_duration": true, "users.set_start": true, "users.set_reset": true,
 	"profiles.rename": true, "profiles.add": true, "profiles.revoke": true, "profiles.remove": true,
 	"plans.list": true, "plans.get": true, "plans.create": true, "plans.update": true, "plans.remove": true}
@@ -230,7 +229,7 @@ func TestRulesOfTheTable(t *testing.T) {
 			if (role == Agent || role == Buyer) && row.scope != ScopeRead && !strings.HasPrefix(row.name, "profiles.") &&
 				!strings.HasPrefix(row.name, "account.") && !strings.HasPrefix(row.name, "auth.") &&
 				!strings.HasPrefix(row.name, "telegram.") && row.name != "sessions.end" && row.name != "shares.create" &&
-				row.name != "shares.end" && !(role == Agent && row.name == "users.create") {
+				row.name != "shares.end" && !(role == Agent && (row.name == "users.create" || row.name == "users.addon")) {
 				t.Errorf("%s may only read and act on their own profiles, and an agent sell (G23), not %s", role, row.name)
 			}
 			if role != Owner && strings.HasPrefix(row.name, "persons.") && row.scope != ScopeRead {

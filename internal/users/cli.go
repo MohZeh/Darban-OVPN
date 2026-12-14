@@ -44,6 +44,12 @@ this server. DIR is the users' folder, FILE the identity directory. "-" stands f
   add-volume --id USER --bytes N             N more bytes, on the volume as it is when the store is locked
   add-days --id USER --days N                N more days; both refuse a user with no limit to add to
            each prints "user ID VERSION", then "limit volume|duration NEW"
+  addon-check --id USER --plan PLAN [--caller CALLER]
+           runs every check of addon, and writes nothing: prints "name NAME" for each profile the add-on gives
+  addon --id USER --plan PLAN [--caller CALLER] [--certs CN,CN... --names NAME,NAME... --ledger DIR]
+           the add-on plan on the user: its volume and days added to the user's, and its profiles, the certificates
+           issued for it, as many as it gives, with the names addon-check gave; prints "user ID VERSION", "limit volume
+           BYTES" and "limit duration DAYS", then "charge ENTRY UNITS" when an agent paid for it
   set-start --id USER --start first|created|EPOCH
   set-reset --id USER --reset never|30d
   profile-name --id USER [--name NAME]
@@ -125,6 +131,8 @@ var commands = map[string][2][]string{
 	"create":         {{"name"}, {"owner", "plan", "profile", "ledger", "bytes", "days", "reset", "start", "profile-name", "caller"}},
 	"create-check":   {{"name"}, {"owner", "plan", "bytes", "days", "reset", "start", "profile-name", "caller"}},
 	"add-volume":     {{"id", "bytes"}, nil},
+	"addon-check":    {{"id", "plan"}, {"caller"}},
+	"addon":          {{"id", "plan"}, {"caller", "certs", "names", "ledger"}},
 	"add-days":       {{"id", "days"}, nil},
 	"rename":         {{"id", "name"}, nil},
 	"set-volume":     {{"id", "bytes"}, nil},
@@ -152,7 +160,7 @@ var commands = map[string][2][]string{
 
 var optionNames = []string{"dir", "identity", "backup", "pki", "ledger", "server-serial", "search", "status", "page", "per-page",
 	"shares", "id", "name", "owner", "plan", "profile", "bytes", "days", "start", "reset", "kind", "profiles", "cost",
-	"agent", "units", "cap", "plans", "profile-name", "caller"}
+	"agent", "units", "cap", "plans", "profile-name", "caller", "certs", "names"}
 
 func run(args []string, stdout io.Writer) error {
 	if len(args) == 0 {
@@ -320,6 +328,48 @@ func run(args []string, stdout io.Writer) error {
 		}
 		w.Write("user", u.ID, strconv.FormatUint(u.Version, 10))
 		w.Write("limit", "volume", strconv.FormatUint(u.Volume, 10))
+	case "addon-check", "addon":
+		by := root
+		if given["caller"] {
+			if by, err = caller(o("caller")); err != nil {
+				return err
+			}
+		}
+		if args[0] == "addon-check" {
+			var names []string
+			if names, err = store.AddonCheck(by, o("id"), o("plan")); err != nil {
+				return err
+			}
+			for _, n := range names {
+				w.Write("name", n)
+			}
+			break
+		}
+		var profiles []NewProfile
+		if given["certs"] || given["names"] {
+			certs, names := strings.Split(o("certs"), ","), strings.Split(o("names"), ",")
+			if !given["certs"] || !given["names"] || !given["ledger"] || len(certs) != len(names) {
+				return errUsage
+			}
+			for i, cn := range certs {
+				p, err := newProfile(o("ledger"), cn, names[i])
+				if err != nil {
+					return err
+				}
+				profiles = append(profiles, p)
+			}
+		}
+		var u UserView
+		var paid *Entry
+		if u, paid, err = store.Addon(by, o("id"), o("plan"), profiles); err != nil {
+			return err
+		}
+		w.Write("user", u.ID, strconv.FormatUint(u.Version, 10))
+		w.Write("limit", "volume", strconv.FormatUint(u.Volume, 10))
+		w.Write("limit", "duration", strconv.Itoa(u.Duration))
+		if paid != nil {
+			w.Write("charge", paid.ID, strconv.Itoa(paid.Units))
+		}
 	case "add-days":
 		var days int
 		if days, err = number(o("days")); err != nil {

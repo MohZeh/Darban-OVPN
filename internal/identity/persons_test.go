@@ -271,7 +271,7 @@ func TestWhoami(t *testing.T) {
 		t.Errorf("a buyer: %v", me.Verbs)
 	}
 	me, err = s.Whoami(Request{Channel: Telegram, Actor: Actor{Service: Sales}})
-	if err != nil || me.Person != nil || me.Role != Sales || !slices.Equal(me.Verbs, []string{"agents.credit_add", "hello", "users.create", "whoami"}) {
+	if err != nil || me.Person != nil || me.Role != Sales || !slices.Equal(me.Verbs, []string{"agents.credit_add", "hello", "users.addon", "users.create", "whoami"}) {
 		t.Errorf("sales: %+v, %v", me, err)
 	}
 }

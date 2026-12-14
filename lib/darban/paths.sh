@@ -240,6 +240,10 @@ ACTION_RAW_RC=0
 # partial result, not a warning. USER_MADE is the ID of the user users_add_client made.
 CREATE_USER_OPTIONS=()
 CREATE_USER_STRICT=0
+# G23: act_user_addon. ADDON_CALLER is who asked (darban-core users --caller), "" for root; ADDON_DEFER, set by it
+# for act_client_create, issues an add-on's profile without giving it to its user, and keeps the CA lock.
+ADDON_CALLER=''
+ADDON_DEFER=0
 USER_MADE=''
 # What revoke_preconditions read: the serial of the certificate file and the one the CA database lists.
 REVOKE_SERIAL='' REVOKE_DB_SERIAL=''

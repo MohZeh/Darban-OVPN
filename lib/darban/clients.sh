@@ -620,7 +620,10 @@ act_client_create() {
         MADE_ID=''
         fail 'Certificate issuance failed. Inspect the PKI state before trying again.'; return 1
     fi
-    if [[ -n $user ]]; then
+    if [[ -n $user ]] && (( ADDON_DEFER )); then
+        # A profile of an add-on: act_user_addon gives it to the user, with the rest of the add-on, in one write.
+        audit "profile issued for an add-on: $name ($id) for user $user"
+    elif [[ -n $user ]]; then
         if users_core profile-add --id "$user" --profile "$id" --ledger "$LEDGER_DIR" --name "$profile" >/dev/null 2>&1; then
             record member "$user" "$id" added
         else
@@ -645,10 +648,94 @@ act_client_create() {
         return "$ACT_PARTIAL"
     fi
     if (( reused )); then record client "$id" created-again; else record client "$id" created; fi
+    # An add-on's profile: the CA lock stays held until the add-on is written (act_user_addon).
+    if (( ADDON_DEFER )); then return 0; fi
     backup_auto "client created: $name ($id)"
     ca_unlock
     backup_hooks_start
     if (( unfinished )); then return "$ACT_PARTIAL"; fi
+}
+users_refusal_rc() {
+    # users_refusal_rc <what darban-core users said>: the act_ status of a refusal of the store; 1 for anything else.
+    case $1 in
+        'REFUSED: insufficient_credit'*) printf '%s\n' "$ACT_SHORT" ;;
+        'REFUSED: agent_cap_reached'*) printf '%s\n' "$ACT_CAP" ;;
+        'REFUSED: not_found'*) printf '%s\n' "$ACT_NOT_FOUND" ;;
+        REFUSED:*) printf '%s\n' "$ACT_INVALID" ;;
+        *) printf '1\n' ;;
+    esac
+}
+act_user_addon() {
+    # act_user_addon <user> <plan>: the add-on plan on a user (G23), under the CA lock from the first check to the last
+    # write. Everything is checked first (darban-core users addon-check, for ADDON_CALLER when it is set). Each profile
+    # the add-on gives is a new certificate, issued then; then darban-core users addon puts the add-on on the user in
+    # one write: its volume and days on the user's as they are under the users' lock, its profiles, and for an agent
+    # its cost. Records: client <ID> created, member <user> <ID> added, limit <user> volume|duration <value>, charge
+    # <entry> <units>, partial. ACT_NOT_FOUND, ACT_INVALID, ACT_SHORT, ACT_CONFLICT, 1: nothing was changed;
+    # ACT_PARTIAL: certificates were issued, or one was signed, and the add-on was not put on the user.
+    local user=$1 plan=$2 out name uname='' kind state rows valid in_use used reused client rc=0 line entry units
+    local -a caller=() names=() ids=() core_args=()
+    if [[ -n ${ADDON_CALLER:-} ]]; then caller=(--caller "$ADDON_CALLER"); fi
+    ca_lock || return 1
+    out=$(users_core addon-check --id "$user" --plan "$plan" "${caller[@]}" 2>&1) || {
+        users_say_refusal "$out"
+        return "$(users_refusal_rc "$out")"
+    }
+    mapfile -t names < <(sed -n 's/^name\t//p' <<<"$out")
+    if (( ${#names[@]} )); then
+        profile_preconditions || return 1
+        out=$(users_core get --id "$user" 2>&1) || { users_say_refusal "$out"; return "$(users_refusal_rc "$out")"; }
+        while IFS=$'\t' read -r kind _ state _ _ _ _ _ _ _ _ name; do
+            if [[ $kind == user ]]; then uname=$name; fi
+        done <<<"$out"
+        for name in "${names[@]}"; do
+            client=$(profile_client_name "$uname" "$name")
+            rows=$(client_name_check "$client") || rows=''
+            read -r _ valid in_use used _ <<<"${rows%%$'\n'*}"
+            if [[ ${valid:-} != valid || ${in_use:-} == in-use ]]; then
+                warn "A client is already called \"$(safe_text "$client")\", or it cannot be a client's name. The add-on was not put on the user."
+                rc=$ACT_CONFLICT
+                break
+            fi
+            reused=0
+            if [[ ${used:-} == used ]]; then reused=1; fi
+            CREATED_ID=''
+            ADDON_DEFER=1 act_client_create "$client" "$reused" "$user" "$name" || rc=$?
+            if [[ -n $CREATED_ID ]]; then ids+=("$CREATED_ID"); fi
+            if (( rc )); then break; fi
+        done
+        if (( rc )); then
+            if (( ${#ids[@]} )); then
+                warn "The add-on was not put on the user, and nothing was taken for it. Revoke its new certificates from menu 4 if they are not wanted."
+                record partial addon "$user" "${#ids[@]} certificate(s) issued for the add-on, and it was not put on the user"
+                return "$ACT_PARTIAL"
+            fi
+            return "$rc"
+        fi
+        core_args=(--certs "$(IFS=,; printf '%s' "${ids[*]}")" --names "$(IFS=,; printf '%s' "${names[*]}")" --ledger "$LEDGER_DIR")
+    fi
+    # DARBAN_TEST_FAIL=users_addon makes the store refuse once, as a full disk would.
+    out=''
+    if darban_failpoint users_addon || ! out=$(users_core addon --id "$user" --plan "$plan" "${caller[@]}" "${core_args[@]}" 2>&1); then
+        if (( ${#ids[@]} )); then
+            warn "The certificates of the add-on are issued, but the add-on could not be put on the user, and nothing was taken for it."
+            record partial addon "$user" "${#ids[@]} certificate(s) issued for the add-on, and it was not put on the user"
+            return "$ACT_PARTIAL"
+        fi
+        users_say_refusal "${out:-REFUSED: the users could not be changed}"
+        return "$(users_refusal_rc "${out:-}")"
+    fi
+    while IFS=$'\t' read -r kind entry units; do
+        case $kind in
+            limit) record limit "$user" "$entry" "$units" ;;
+            charge) record charge "$entry" "$units" ;;
+        esac
+    done <<<"$out"
+    for line in "${ids[@]}"; do record member "$user" "$line" added; done
+    audit "add-on $plan put on user $user"
+    backup_auto "add-on put on user $user"
+    ca_unlock
+    backup_hooks_start
 }
 revoke_preconditions() {
     # revoke_preconditions <name>: all that must hold before a certificate is revoked: it is the one valid certificate of

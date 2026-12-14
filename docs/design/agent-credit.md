@@ -182,7 +182,7 @@ changes without that table, and when `lib/common.sh` says another data format (B
 | `agents.set_cap` | owner; root | the agent's cap, or none | `ok`; `not_found`, `invalid` (0 to 100,000) |
 | `agents.set_plans` | owner; root | the plans opened for the agent | `ok`; `not_found`, `invalid` (a plan that is not there, or has no cost) |
 | `users.create` | owner, operator; `sales` for a buyer; agent their own, from a plan opened for them | a user, a certificate, and for an agent one `taken` entry | `ok`; `partial` when the certificate is signed and the user was not made, or the profile file was not written; `failed` only when nothing was signed and nothing taken; `insufficient_credit`, `agent_cap_reached`, `not_found` (a plan not opened), `invalid` |
-| `users.addon` | owner, operator; `sales` for a buyer; agent their own | the user's volume, days or profiles, and for an agent one `taken` entry | as `users.create`; for an add-on of volume or days, `partial` only with `result` |
+| `users.addon` | owner, operator; `sales` for a buyer; agent their own, with an add-on opened for them; root over SSH | the user's volume, days and profiles, and for an agent one `taken` entry | `ok`; `partial` when certificates were issued, or one signed, and the add-on was not put on the user (nothing taken), or the balance could not be read after it; `insufficient_credit`, `not_found` (another's user, an add-on not opened), `invalid` (no limit to add to, not an add-on), `conflict` (`if_version`) |
 | `plans.list`, `plans.get` | as today; an agent sees the plans opened for them, with their cost | nothing | `ok` |
 | `plans.create`, `plans.update` | owner, operator, as today | the plan, and its cost | `ok`; `invalid` |
 
@@ -190,8 +190,14 @@ The credit verbs answer for agents only: a person who is not an agent, or not th
 keeps their balance and ledger, which the owner still reads; they can do nothing, as any disabled person.
 
 `users.addon` on a user with no volume limit, or no time limit, has nothing to add to, as `AddVolume` and `AddDays` say
-today: it is `invalid`, and nothing is taken. An add-on that gives profiles issues them as `profiles.add` does, under the
-CA lock, one certificate each.
+today: it is `invalid`, and nothing is taken. Its volume and days go on the user's as they are under the users' lock.
+An add-on that gives profiles issues them as `profiles.add` does, under the CA lock, one certificate each, for a user
+who is active: `darban user addon` (`act_user_addon`) holds the CA lock from `addon-check`, which also gives the names
+the profiles get (the next of P1, P2...), through every certificate, to `addon`, which puts the whole add-on on the
+user in one write: for an agent the `taken` entry first, marked pending, then the index and the user. A certificate
+that could not be issued, or an `addon` the store then refuses, leaves the certificates issued so far, and the add-on
+not put on the user: `partial` (`what` `addon`), nothing taken; they are the owner's to revoke. A full cap does not
+refuse an add-on: it makes no new user.
 
 For G10: `users.Store.RenewCharge(decision, user, plan)` is the one function a renewal calls, under the users' lock,
 after it read the user and before it changes them; its `Commit(user)` then writes the entry and the user, in the
