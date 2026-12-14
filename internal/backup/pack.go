@@ -27,7 +27,9 @@ type PackOptions struct {
 	Identity string
 	// Users is the users' folder (internal/users): each user's file and the plans; none when empty. The index of the
 	// profiles is not in a backup: the core makes it again from the users.
-	Users                 string
+	Users string
+	// Credit is the agents' credit file (internal/users, G23); none when empty.
+	Credit                string
 	Host, Version         string
 	ServerIDFile, Backups string
 	now                   func() time.Time
@@ -117,6 +119,9 @@ func collect(o PackOptions) ([]source, error) {
 	}
 	if o.Identity != "" {
 		try("darban/identity", o.Identity)
+	}
+	if o.Credit != "" {
+		try("darban/credit", o.Credit)
 	}
 	if o.Users != "" {
 		for _, n := range list(o.Users) {
@@ -261,6 +266,9 @@ func writeBackup(o PackOptions) (*Inner, []byte, error) {
 	}
 	if holdsUsers(members) {
 		inner.Stores.Users = users.FormatVersion
+	}
+	if _, ok := members["darban/credit"]; ok {
+		inner.Stores.Credit = users.CreditFormat
 	}
 	data, err := encode(&inner, false)
 	if err != nil {

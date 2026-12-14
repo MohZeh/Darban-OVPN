@@ -232,13 +232,14 @@ var table = []verb{
 	v("overview.addresses", "G22", ScopeRead, readers),
 	v("overview.attention", "G22", ScopeRead, readers),
 	v("overview.health", "G22", ScopeRead, readers),
-	// G23: agent credit. An add-on to a user is how an agent adds volume or days, for units, once G23 opens it.
+	// G23: agent credit. An add-on to a user is how an agent adds volume or days, for units, once G23 opens it. Root
+	// reaches the credit over SSH (darban-core users credit-get, ...), as it does the users.
 	v("users.addon", "G23", ScopeManage, staff+" sales"),
-	v("agents.credit_get", "G23", ScopeRead, staff+" agent:own"),
-	v("agents.credit_ledger", "G23", ScopeRead, staff+" agent:own"),
-	v("agents.credit_add", "G23", ScopeManage, "owner sales"),
-	v("agents.set_cap", "G23", ScopeManage, "owner"),
-	v("agents.set_plans", "G23", ScopeManage, "owner"),
+	v("agents.credit_get", "G23", ScopeRead, staff+" agent:own", "root"),
+	v("agents.credit_ledger", "G23", ScopeRead, staff+" agent:own", "root"),
+	v("agents.credit_add", "G23", ScopeManage, "owner sales", "root"),
+	v("agents.set_cap", "G23", ScopeManage, "owner", "root"),
+	v("agents.set_plans", "G23", ScopeManage, "owner", "root"),
 	// G24: the bot's channel. Sales creates buyers; a person links their own Telegram account from the panel.
 	v("buyers.create", "G24", ScopeManage, "sales", "bot-only"),
 	v("telegram.link", "G24", ScopeManage, "owner:own operator:own viewer:own agent:own", "no-bot"),
@@ -263,6 +264,9 @@ var built = map[string]bool{
 	"users.set_duration": true, "users.set_start": true, "users.set_reset": true, "profiles.rename": true,
 	"profiles.add": true, "profiles.revoke": true, "profiles.remove": true, "plans.list": true, "plans.get": true,
 	"plans.create": true, "plans.update": true, "plans.remove": true,
+	// G23: the agents' credit. users.addon, and an agent's users.create, come with the sale.
+	"agents.credit_get": true, "agents.credit_ledger": true, "agents.credit_add": true, "agents.set_cap": true,
+	"agents.set_plans": true,
 	// G16 and G17: every setting, the changes of group 3 through plan, apply and confirm; the name lists and the jobs
 	// that refresh the lists.
 	"settings.plan": true, "settings.apply": true, "settings.confirm": true, "settings.pending": true, "cert.get": true,

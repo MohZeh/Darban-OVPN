@@ -88,6 +88,7 @@ func TestCheckLimitsAtTheEdge(t *testing.T) {
 		{"darban/identity", identity.MaxSize},
 		{"users/0123456789abcdef0123456789abcdef.json", users.MaxRecord},
 		{"users/plans.json", users.MaxPlansFile},
+		{"darban/credit", users.MaxCredit},
 	}
 	for _, c := range sizes {
 		t.Run(c.name, func(t *testing.T) {

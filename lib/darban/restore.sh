@@ -186,8 +186,8 @@ restore_stage_trees() {
     sync 2>/dev/null || true
 }
 restore_kept_path() {
-    # restore_kept_path <config|domain|identity>: where that file of the backup's darban folder lives on this server.
-    case $1 in identity) printf '%s' "$IDENTITY_FILE" ;; *) printf '%s' "$CONFIG_DIR/$1" ;; esac
+    # restore_kept_path <config|domain|identity|credit>: where that file of the backup's darban folder lives on this server.
+    case $1 in identity) printf '%s' "$IDENTITY_FILE" ;; credit) printf '%s' "$CREDIT_FILE" ;; *) printf '%s' "$CONFIG_DIR/$1" ;; esac
 }
 restore_locked() {
     # restore_locked <lock file> <command...>: runs it holding the lock a store of darban-core takes around each of its
@@ -211,6 +211,16 @@ restore_end_sessions() {
     restore_locked "$sessions.lock" rm -f -- "$sessions"
 }
 restore_users_locked() { restore_locked "$USERS_DIR.lock" "$@"; }
+restore_merge_credit() {
+    # restore_merge_credit <the backup's credit>: the agents' credit of the backup merged into this server's, as the
+    # users are: an entry, an agent's terms or a cost only the backup has comes back, and what this server has stays,
+    # so a payment credited on either side stays credited once. darban-core takes the users' lock itself. Run again,
+    # it changes nothing more.
+    local out
+    out=$(users_core credit-merge --backup "$1" 2>&1) && return 0
+    RESTORE_WHY="the agents' credit of the backup could not be merged into this server's: $(safe_text "${out#*: }")"
+    return 1
+}
 restore_user_file() { [[ $1 =~ ^([0-9a-f]{32}\.json|plans\.json)$ ]]; }
 restore_put_users() {
     # restore_put_users <the backup's users folder>: the users and the plans, as the records of the clients: one this
@@ -269,9 +279,9 @@ restore_commit() {
     # Forward only: a resume from "starting" does not write an earlier state.
     if (( $(journal_state_rank "$(journal_value state)") < 3 )); then journal_write state=swapped || return 1; fi
     restore_point swapped
-    # The settings, the address and the identity directory of the backup replace this server's; a backup without one
-    # leaves this server's as it is.
-    for file in config domain identity; do
+    # The settings, the address and the identity directory of the backup replace this server's; the agents' credit is
+    # merged into this server's. A backup without one leaves this server's as it is.
+    for file in config domain identity credit; do
         [[ -f $stage/files/darban/$file ]] || continue
         live=$(restore_kept_path "$file")
         if [[ -z $(journal_value "saved_$file") ]]; then
@@ -283,6 +293,8 @@ restore_commit() {
         fi
         if [[ $file == identity ]]; then
             restore_identity_locked restore_put_file "$stage/files/darban/$file" "$live" && restore_end_sessions || return 1
+        elif [[ $file == credit ]]; then
+            restore_merge_credit "$stage/files/darban/$file" || return 1
         else
             restore_put_file "$stage/files/darban/$file" "$live" || return 1
         fi
@@ -394,7 +406,7 @@ restore_cleanup() {
         if [[ -e $dest/$tree ]]; then rm -rf -- "$live.pre-restore"; fi
         rm -f -- "$live/.restore-$id"
     done
-    for file in config domain identity; do
+    for file in config domain identity credit; do
         [[ $(journal_value "kept_$file") != yes ]] || continue
         live=$(restore_kept_path "$file")
         if [[ $(journal_value "saved_$file") == copy && -e $live.pre-restore ]]; then
@@ -495,11 +507,13 @@ act_restore_rollback() {
             critical_end; urgent "The restore could not be undone: look at $live, $live.pre-restore and $live.restore-$id. The journal stays."; return "$ACT_PARTIAL"
         fi
     done
-    for file in config domain identity; do
+    for file in config domain identity credit; do
         live=$(restore_kept_path "$file")
         if [[ $file == identity ]]; then
             restore_identity_locked restore_put_back "$file" "$live" || true
             restore_end_sessions || true
+        elif [[ $file == credit ]]; then
+            restore_users_locked restore_put_back "$file" "$live" || true
         else
             restore_put_back "$file" "$live"
         fi

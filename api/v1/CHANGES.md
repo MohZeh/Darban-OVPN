@@ -107,3 +107,31 @@ why, and that the panel agreed. Additions are written here too. After `v1.1.0` t
   `service:NAME`, or for a job of the command line the user that ran sudo. A job asked for while the tool was being
   updated is refused (`internal`), as the other writers refuse it. No code, name or type changed. These are additions;
   the panel's agreement is asked in the pull request.
+
+## 2026-12-14
+
+- G23 (#133), the agents' credit: `agents.credit_get`, `agents.credit_ledger`, `agents.credit_add`, `agents.set_cap` and
+  `agents.set_plans` have handlers, and so do `plans.list` and `plans.get`. An agent's `plans.list` and `plans.get` show
+  only the plans the owner opened for them; any other plan is `not_found`. `Plan`'s `cost` is filled now: the plan's
+  cost in units, absent for a plan without one; an agent can be opened only plans with a cost. `agents.credit_add` by
+  `sales` must send a `request_id`, the order ID of the payment, which the ledger keeps for ever: the same order again
+  answers the entry already there and adds nothing, also after the frame forgot the request; the same order with another
+  agent or other units is `conflict`. `insufficient_credit` (DRB-CRED-301) and `agent_cap_reached` (DRB-CRED-302) are
+  now raised by the store (`internal/users`); the verbs that sell come next. A credit file that is full answers
+  `unavailable`. `CreditEntry`'s `by` is `root`, `sales` or a person's ID. A person who is not an agent has no credit:
+  `not_found` (DRB-CRED-204). No code, name or type changed. These are additions; the panel's agreement is asked in the
+  pull request.
+
+  ```json
+  {"verb": "agents.credit_add", "request_id": "order-20261214-1", "actor": {"service": "sales"},
+   "params": {"agent": "9d3a7e1f5b2c48d6a0e4f7b1c3d5e826", "units": 40}}
+  ```
+
+  answers, the first time and every time after:
+
+  ```json
+  {"request_id": "order-20261214-1", "status": "ok", "result": {"entry": {"id": "f0e1d2c3b4a5469788796a5b4c3d2e1f",
+   "time": 1796083200, "agent": "9d3a7e1f5b2c48d6a0e4f7b1c3d5e826", "kind": "added", "units": 40, "by": "sales",
+   "order": "order-20261214-1"}, "credit": {"agent": "9d3a7e1f5b2c48d6a0e4f7b1c3d5e826", "balance": 140, "cap": 40,
+   "active_users": 12, "plans": ["3e7b1d9f2a4c46e8b0d5f3a7c9e1b240"]}}}
+  ```

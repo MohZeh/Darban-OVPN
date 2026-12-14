@@ -3590,13 +3590,15 @@ test_a_menu_open_before_an_update_does_not_take_the_lock() {
 }
 
 test_update_warns_before_a_release_that_raises_the_data_format() {
-    local out before
+    local out before format
+    # The format this version keeps: a release of the same format says nothing, one of the next format warns.
+    format=$(bash -c 'source "$E/lib/common.sh"; printf %s "$DARBAN_DATA_FORMAT"')
     fake_release
     cp "$E/get.sh" "$E/lib/get.sh"
     mkdir -p "$E/varlib"
     set_installed_version 1.0.0
     echo 2 > "$E/varlib/data-format"
-    echo 3 > "$RELEASE/DATA-FORMAT"
+    echo "$((format + 1))" > "$RELEASE/DATA-FORMAT"
     out=$(menu '9\n2\n1\n0\n0\n')
     has 'a release with a newer data format says so' 'This update changes how the server keeps its data.' "$out"
     has 'and that going back will not be possible' 'going back to v1.0.0 will not be possible' "$out"
@@ -3604,7 +3606,7 @@ test_update_warns_before_a_release_that_raises_the_data_format() {
     before=${out%%going back to v1.0.0 will not be possible*}
     [[ $before != *'Install v9.9.9 now?'* ]]; rc_is 'it comes before the question' 0 "$?"
     has 'the question is still asked' 'Install v9.9.9 now?' "$out"
-    echo 2 > "$RELEASE/DATA-FORMAT"
+    echo "$format" > "$RELEASE/DATA-FORMAT"
     out=$(menu '9\n2\n1\n0\n0\n')
     lacks 'a release of the same format says nothing' 'will not be possible' "$out"
     echo 'not a number' > "$RELEASE/DATA-FORMAT"

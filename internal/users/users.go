@@ -238,6 +238,8 @@ type Store struct {
 	// Shares is the folder of the profiles kept on the server, whose records give the share IDs users.list searches
 	// (internal/ledger, share); "" searches none.
 	Shares string
+	// Credit is the agents' credit file (G23); "" is credit.json beside Dir.
+	Credit string
 	Now    func() time.Time
 }
 
