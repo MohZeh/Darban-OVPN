@@ -16,6 +16,7 @@ import (
 // certificate signed whose issue then failed is partial, never failed, and nobody pays for it.
 func init() {
 	handlers["users.create"] = usersCreate
+	handlers["users.addon"] = usersAddon
 }
 
 // callerOf is the --caller of a request: who the check saw.
@@ -148,4 +149,58 @@ func createOptions(c *Call, p *v1.UsersCreateParams, first v1.NewProfile) ([]str
 		add("profile-name", first.Name)
 	}
 	return opts, nil
+}
+
+// usersAddon is the verb users.addon: darban user addon, for the caller, under the CA lock. The add-on's volume and days
+// are added to the user's as they are under the users' lock, and each profile it gives is a new certificate; an agent
+// puts only an add-on opened for them on their own user, and pays its cost. if_version is checked before anything is
+// run; the add-on adds to the values as they are when it is written. A certificate issued for an add-on that could not
+// be put on the user is partial, and nothing is taken for it.
+func usersAddon(s *Service, c *Call) (Outcome, error) {
+	h, err := s.host()
+	if err != nil {
+		return Outcome{}, err
+	}
+	p := c.Params.(*v1.UsersAddonParams)
+	if !users.ValidID(p.Plan) {
+		return Outcome{Target: p.User}, fmt.Errorf("%w: not a plan's ID", identity.ErrInvalid)
+	}
+	u, err := h.user(c, p.User)
+	if err != nil {
+		return Outcome{Target: p.User}, err
+	}
+	if p.IfVersion != 0 && p.IfVersion != u.Version {
+		return Outcome{Target: p.User}, fmt.Errorf("%w: the user is at version %d", ErrConflict, u.Version)
+	}
+	if c.Decision.Role == identity.Agent {
+		// plans.get as the agent: an add-on not opened for them is not_found, and darban is not run.
+		if _, err := h.Users.GetPlan(c.Request, p.Plan); err != nil {
+			return Outcome{Target: p.User}, err
+		}
+	}
+	caller, err := callerOf(c.Request)
+	if err != nil {
+		return Outcome{}, err
+	}
+	partial, records, err := h.darban("user", "addon", []string{"--caller", caller}, u.ID, p.Plan)
+	if err != nil {
+		return Outcome{Target: u.ID}, err
+	}
+	var out v1.Addon
+	for _, r := range records {
+		if r.Kind == "charge" && r.Fields["units"] != nil {
+			out.Cost, _ = strconv.Atoi(*r.Fields["units"])
+		}
+	}
+	now, partial := h.userAfter(c, u.ID, partial)
+	out.User = *now
+	if out.Cost > 0 && c.Decision.Person != nil {
+		if credit, err := h.Users.CreditGet(c.Request, c.Decision.Person.ID); err == nil {
+			balance := credit.Balance
+			out.Balance = &balance
+		} else {
+			partial = unread(partial, u.ID, "the add-on is on the user, but the agent's balance could not be read")
+		}
+	}
+	return Outcome{Result: &out, Partial: partial, Target: u.ID}, nil
 }

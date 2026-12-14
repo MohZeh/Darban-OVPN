@@ -123,3 +123,67 @@ func TestUsersCreateThroughTheInterface(t *testing.T) {
 		t.Errorf("a buyer: %+v", resp)
 	}
 }
+
+// users.addon runs darban user addon for the caller; an agent's add-on is one opened for them, on their own user, and
+// the result has its cost and the agent's balance after it.
+func TestUsersAddonThroughTheInterface(t *testing.T) {
+	srv := newServer(t)
+	root := identity.Request{Channel: identity.Root}
+	cost := 3
+	addon, err := srv.Host.Users.CreatePlan(root, users.PlanValues{Name: "More", Kind: users.Addon, Volume: 5, Cost: &cost})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed, err := srv.Host.Users.CreatePlan(root, users.PlanValues{Name: "Closed", Kind: users.Addon, Volume: 5, Cost: &cost})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.Host.Users.SetPlans(root, srv.mine.id, []string{addon.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := srv.Host.Users.CreditAdd(root, srv.mine.id, 20, ""); err != nil {
+		t.Fatal(err)
+	}
+	last := func() []string { return srv.asked[len(srv.asked)-1] }
+
+	srv.answer = doc("user addon", "ok", 0, "null", `{"kind":"charge","fields":{"entry":"0123456789abcdef0123456789abcdef","units":"3"}}`)
+	var got v1.Addon
+	result(t, srv.panel(srv.mine, "users.addon", fmt.Sprintf(`{"user":%q,"plan":%q}`, srv.sara, addon.ID)), &got)
+	if !slices.Equal(last(), []string{"user", "addon", "--json", "--caller", "panel:" + srv.mine.id, "--", srv.sara, addon.ID}) {
+		t.Errorf("what darban was asked: %q", last())
+	}
+	if got.User.ID != srv.sara || got.Cost != 3 || got.Balance == nil || *got.Balance != 20 {
+		t.Errorf("the agent's add-on: %+v", got)
+	}
+
+	// Refused before darban runs: another agent's user, an add-on not opened, a version that is not the user's.
+	for _, c := range []struct{ name, params, code string }{
+		{"another agent's user", fmt.Sprintf(`{"user":%q,"plan":%q}`, srv.omid, addon.ID), "not_found"},
+		{"an add-on not opened", fmt.Sprintf(`{"user":%q,"plan":%q}`, srv.sara, closed.ID), "not_found"},
+		{"not a plan", fmt.Sprintf(`{"user":%q,"plan":"x"}`, srv.sara), "invalid"},
+		{"another version", fmt.Sprintf(`{"user":%q,"plan":%q,"if_version":99}`, srv.sara, addon.ID), "conflict"},
+	} {
+		before := len(srv.asked)
+		if resp := srv.panel(srv.mine, "users.addon", c.params); resp.Error != c.code || len(srv.asked) != before {
+			t.Errorf("%s: %+v, darban asked %d times", c.name, resp, len(srv.asked)-before)
+		}
+	}
+	// What the store refuses under the lock keeps its code.
+	srv.answer = doc("user addon", "failed", 1, "insufficient_credit", "")
+	if resp := srv.panel(srv.mine, "users.addon", fmt.Sprintf(`{"user":%q,"plan":%q}`, srv.sara, addon.ID)); resp.Code != "DRB-CRED-301" {
+		t.Errorf("short of units: %+v", resp)
+	}
+	// Certificates issued for an add-on that was not put on the user: partial, with the user as they are.
+	srv.answer = doc("user addon", "partial", 3, "error", fmt.Sprintf(
+		`{"kind":"partial","fields":{"what":"addon","id":%q,"detail":"1 certificate(s) issued for the add-on, and it was not put on the user"}}`, srv.sara))
+	resp := srv.panel(srv.mine, "users.addon", fmt.Sprintf(`{"user":%q,"plan":%q}`, srv.sara, addon.ID))
+	if resp.Status != v1.StatusPartial || len(resp.Partial) != 1 || resp.Partial[0].What != "addon" {
+		t.Errorf("certificates without the add-on: %+v", resp)
+	}
+	// The owner's add-on, on anyone's user, is run as the owner: no cost, no balance.
+	srv.answer = doc("user addon", "ok", 0, "null", "")
+	result(t, srv.panel(srv.owner, "users.addon", fmt.Sprintf(`{"user":%q,"plan":%q}`, srv.omid, closed.ID)), &got)
+	if got.Cost != 0 || got.Balance != nil || last()[4] != "panel:"+srv.owner.id {
+		t.Errorf("the owner's add-on: %+v, %q", got, last())
+	}
+}

@@ -83,6 +83,7 @@ a plan the owner opened for them (`agents.set_plans`), each with its cost, which
 | --- | --- |
 | `users.list`, `users.get` | owner, operator, viewer; agent and buyer their own |
 | `users.create` | owner, operator; `sales` through the bot, for a buyer; agent their own, from a plan opened for them (G23) |
+| `users.addon` | owner, operator; `sales` for a buyer; agent their own, with an add-on opened for them (G23) |
 | `users.rename`, `users.set_volume`, `users.set_duration`, `users.set_start`, `users.set_reset` | owner, operator |
 | `profiles.rename`, `profiles.revoke` | owner, operator; agent and buyer their own |
 | `profiles.add`, `profiles.remove` | owner, operator |

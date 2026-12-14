@@ -117,6 +117,7 @@ sudo darban user create NAME [--plan ID] [--volume BYTES] [--days N] [--reset ne
 sudo darban user rename USER NAME
 sudo darban user add-days USER DAYS
 sudo darban user add-volume USER BYTES
+sudo darban user addon USER PLAN [--caller CALLER]
 sudo darban profile add USER [NAME]
 sudo darban profile rename PROFILE NAME [--user USER]
 sudo darban profile revoke PROFILE --yes [--user USER]
@@ -128,6 +129,7 @@ sudo darban expiring [--days N]
 - **Choosing a user or a profile.** Give an ID, as menu 2 shows it. A user can also be given by name, found as menu 2 searches; a profile by name only together with `--user`, among that user's profiles. A name that two users, or two profiles, have is an error, never a guess: nothing is changed, and the command lists the IDs.
 - **Limits.** `user create` takes a plan, or the limits themselves (bytes, days, volume reset, when the days start); a value given with a plan wins over the plan's. `add-days` and `add-volume` add to what the user has when the command runs, never to what you last saw. A user with no limit has nothing to add to, and the command refuses.
 - **Owner and caller.** `--owner` gives the user to an agent or a buyer, by ID; `--profile-name` names its first profile. `--caller` is for the machine interface: the person or service that asked (`root`, the default, `sales`, `panel:PERSON` or `telegram:PERSON`), checked again under the lock. An agent sells only their own user, from a plan the owner opened for them, and pays the plan's cost from their units; a balance short of the cost, or a full cap, issues nothing.
+- **Add-ons.** `user addon` puts an add-on plan on a user: its bytes and days are added to the user's limits as they are when the command runs, and each profile it gives is a new certificate. A user with no volume limit, or no time limit, has nothing to add the add-on's bytes or days to, and the command refuses. An agent (`--caller`) puts only an add-on opened for them on their own user, and pays its cost; everything is checked before any certificate is issued.
 - **A certificate signed, and its issue unfinished.** If issuing fails after the CA signed, the result is partial, never failed: the certificate is valid, its user is not made, and no units are taken. Revoke it from menu 4 if it is not wanted.
 - **Nothing is asked.** `revoke` and `remove` are permanent, so they need `--yes`. Without it nothing is changed and the exit status is 2. A profile that is still valid is revoked first by `remove`.
 - **Names.** A name with a line break or any other control character is refused, and no file is made. A name never goes into the profile as a directive of OpenVPN.

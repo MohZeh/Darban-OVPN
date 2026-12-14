@@ -161,3 +161,26 @@ why, and that the panel agreed. Additions are written here too. After `v1.1.0` t
   {"request_id": "r-3c9e", "status": "failed", "error": "insufficient_credit", "code": "DRB-CRED-301",
    "detail": "insufficient_credit: user create"}
   ```
+- G23 (#133), the add-ons: `users.addon` has a handler. It runs `darban user addon` for the caller, so the users'
+  store checks again, under its lock, what that caller may do. An agent puts only an add-on opened for them (any other
+  plan is `not_found`) on one of their own users, and pays its cost; the owner, operators and `sales` pay nothing, and
+  then `cost` is 0 and `balance` null. The add-on's volume and days go on the user's limits as they are when it is
+  written; a user with no volume limit, or no time limit, has nothing to add them to: `invalid`, and nothing is issued
+  or taken. Each profile the add-on gives is a new certificate, named the next of P1, P2.... `if_version` is checked
+  before anything is run. Certificates issued for an add-on that could not then be put on the user are a `partial` with
+  `what` `addon` and the user's ID, and nothing is taken; `result` is then the user as they are. A full cap does not
+  refuse an add-on. `darban user addon --json` writes a record of a new kind, `charge` (`entry`, `units`), when an agent
+  paid. No code, name or type changed. These are additions; the panel's agreement is asked in the pull request.
+
+  ```json
+  {"verb": "users.addon", "request_id": "r-5a1d",
+   "session": {"token": "...", "channel": "local", "address": "127.0.0.1"},
+   "params": {"user": "7c1e9a3f5b2d48e6a0c4f8b2d6e1a3c5", "plan": "5b9d1f3a7c2e48b6a0d4f8c2e6a1b3d7"}}
+  ```
+
+  answers, for an agent with 140 units and an add-on of 3:
+
+  ```json
+  {"request_id": "r-5a1d", "status": "ok", "result": {"user": {"id": "7c1e9a3f5b2d48e6a0c4f8b2d6e1a3c5", "...": "..."},
+   "cost": 3, "balance": 137}}
+  ```

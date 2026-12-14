@@ -235,7 +235,8 @@ var table = []verb{
 	v("overview.health", "G22", ScopeRead, readers),
 	// G23: agent credit. An add-on to a user is how an agent adds volume or days, for units, once G23 opens it. Root
 	// reaches the credit over SSH (darban-core users credit-get, ...), as it does the users.
-	v("users.addon", "G23", ScopeManage, staff+" sales"),
+	// An agent puts an add-on opened for them on their own user, and pays its cost (internal/users).
+	v("users.addon", "G23", ScopeManage, staff+" sales agent:own", "root"),
 	v("agents.credit_get", "G23", ScopeRead, staff+" agent:own", "root"),
 	v("agents.credit_ledger", "G23", ScopeRead, staff+" agent:own", "root"),
 	v("agents.credit_add", "G23", ScopeManage, "owner sales", "root"),
@@ -265,8 +266,8 @@ var built = map[string]bool{
 	"users.set_duration": true, "users.set_start": true, "users.set_reset": true, "profiles.rename": true,
 	"profiles.add": true, "profiles.revoke": true, "profiles.remove": true, "plans.list": true, "plans.get": true,
 	"plans.create": true, "plans.update": true, "plans.remove": true,
-	// G23: the agents' credit, and an agent's sale (users.create, above). users.addon comes with its own change.
-	"agents.credit_get": true, "agents.credit_ledger": true, "agents.credit_add": true, "agents.set_cap": true,
+	// G23: the agents' credit, an agent's sale (users.create, above) and the add-ons.
+	"users.addon": true, "agents.credit_get": true, "agents.credit_ledger": true, "agents.credit_add": true, "agents.set_cap": true,
 	"agents.set_plans": true,
 	// G16 and G17: every setting, the changes of group 3 through plan, apply and confirm; the name lists and the jobs
 	// that refresh the lists.
