@@ -115,7 +115,8 @@ Commands:
   uninstall  remove this tool; OpenVPN, the PKI and the CRL are kept
   remove-all remove this tool, OpenVPN, the CA and all profiles (only after server-setup)
   restore    restore the CA from an opened backup: restore <file.tar> --ca-fingerprint <SHA-256>
-             (or --ca-from <profile.ovpn>); --resume or --rollback a restore that stopped; --acknowledge
+             (or --ca-from <profile.ovpn>); --resume or --rollback a restore that stopped; --acknowledge;
+             restore --check <file.tar> [--ca-fingerprint ... | --ca-from ...] only tries it and changes nothing
   job        long-running jobs: job start KIND | get ID | list (darban job --help); one runs at a time
   settings   a change that stays only when confirmed: settings plan KEY=VALUE | apply PLAN | confirm PLAN
              | pending (darban settings --help); without confirm within 120 seconds it is rolled back

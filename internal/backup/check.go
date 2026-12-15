@@ -31,6 +31,16 @@ type member struct {
 // written into stage, which must be empty, under the names of the closed list. Then it prints the facts restore.sh
 // reads.
 func Check(archive, stage string, stdout io.Writer) error {
+	return checkInto(archive, stage, stdout, true)
+}
+
+// CheckScratch is Check for a staging folder that is thrown away at once (the restore drill): the same checks and the
+// same files, but nothing is synced to disk, because nothing in it has to survive a power cut.
+func CheckScratch(archive, stage string, stdout io.Writer) error {
+	return checkInto(archive, stage, stdout, false)
+}
+
+func checkInto(archive, stage string, stdout io.Writer, durable bool) error {
 	entries, err := os.ReadDir(stage)
 	if err != nil {
 		return err
@@ -49,7 +59,7 @@ func Check(archive, stage string, stdout io.Writer) error {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			return err
 		}
-		if err := writeNew(path, m.data); err != nil {
+		if err := writeFile(path, m.data, durable); err != nil {
 			return err
 		}
 	}

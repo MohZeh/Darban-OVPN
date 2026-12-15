@@ -247,6 +247,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	flags := flag.NewFlagSet("backup "+command, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	opt := map[string]*string{}
+	var scratch *bool
 	str := func(names ...string) {
 		for _, n := range names {
 			opt[n] = flags.String(n, "", "")
@@ -262,6 +263,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 		str("inner", "archive", "encryption")
 	case "check":
 		str("archive", "stage")
+		scratch = flags.Bool("scratch", false, "")
 	case "conf":
 		str("conf", "server-dir")
 	case "value":
@@ -293,6 +295,9 @@ func run(args []string, stdout, stderr io.Writer) error {
 		}
 		return Outer(o("inner"), o("archive"), o("encryption"), stdout)
 	case "check":
+		if *scratch {
+			return CheckScratch(o("archive"), o("stage"), stdout)
+		}
 		return Check(o("archive"), o("stage"), stdout)
 	case "conf":
 		return Conf(o("conf"), o("server-dir"), stdout, stderr)
