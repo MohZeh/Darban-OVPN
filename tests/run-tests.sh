@@ -4538,8 +4538,10 @@ test_next_steps_after_a_new_setup() {
 mgmt_stub() {
     # A management interface that really listens and answers with the file $E/mgmt-reply, as OpenVPN does: a banner,
     # then the reply to the one command, one connection at a time. In the file, @id:NAME@ is the ID of the client
-    # called NAME, found when it answers: a client made in the test has a random ID (#110). It ends by itself when
-    # its socket is gone or replaced.
+    # called NAME, found when it answers: a client made in the test has a random ID (#110). @asked@ is the name that
+    # came after "kill " in the command it was sent (empty for any other command), so that a reply to a kill can name the
+    # client asked about, as OpenVPN does: ERROR: common name '@asked@' not found. It ends by itself when its socket is
+    # gone or replaced.
     cat > "$E/mgmt-stub.py" <<'PY'
 import os, re, socket, subprocess, sys
 path, reply, core, ledger = sys.argv[1:5]
@@ -4574,10 +4576,12 @@ while True:
         conn.settimeout(3)
         try:
             conn.sendall(b">INFO:OpenVPN Management Interface Version 5 -- type 'help' for more info\r\n")
-            if conn.recv(1024).startswith(b'quit'):
+            first = conn.recv(1024)
+            if first.startswith(b'quit'):
                 continue
+            asked = first[5:].decode(errors='replace').strip() if first.startswith(b'kill ') else ''
             with open(reply) as handle:
-                text = re.sub(r'@id:([^@]+)@', client_id, handle.read())
+                text = re.sub(r'@id:([^@]+)@', client_id, handle.read()).replace('@asked@', asked)
             conn.sendall(text.replace('\n', '\r\n').encode())
             conn.recv(1024)
         except OSError:
@@ -7663,6 +7667,7 @@ test_group_actions_on_users() {
 
     # With a management interface that says no session is open, the same suspension is whole: ok for each user.
     mgmt_stub
+    printf "ERROR: common name '@asked@' not found\n" > "$E/mgmt-reply"
     out=$(cli_stdout batch suspend "$a" "$b" --json); rc=$?
     rc_is 'a group is suspended, with nothing open to end' 0 "$rc"
     [[ $(json_at 'd["status"]' <<<"$out") == ok && $(items <<<"$out") == "['${a:0:4}:ok:-', '${b:0:4}:ok:-']" ]]; rc_is 'with a result for each user, ok' 0 "$?"
