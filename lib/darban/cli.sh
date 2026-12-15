@@ -22,6 +22,8 @@ Usage: darban user create NAME [--plan ID] [--volume BYTES] [--days N] [--reset 
        darban user add-days USER DAYS
        darban user add-volume USER BYTES
        darban user addon USER PLAN [--caller CALLER]
+       darban user suspend USER
+       darban user resume USER
        darban profile add USER [NAME]
        darban profile rename PROFILE NAME [--user USER]
        darban profile revoke PROFILE --yes [--user USER]
@@ -33,6 +35,8 @@ Usage: darban user create NAME [--plan ID] [--volume BYTES] [--days N] [--reset 
 Add --json to any of them for one JSON document instead of text (also: darban list --json, darban status --json).
 USER is a user's ID, or its name when exactly one user has it; PROFILE is a profile's ID, or, with --user, its name in that
 user's profiles. Revoking and removing a profile are permanent, so they need --yes.
+Suspending a user refuses all their profiles at connect, ends their sessions and removes their open links, and revokes
+nothing; resuming lets the profiles that are not revoked connect again, and brings no link back.
 PERSON is an agent's or a buyer's ID. CALLER is for the machine interface: who asked, checked again as it checked them:
 root (the default), sales, panel:PERSON or telegram:PERSON. An agent sells their own user from a plan opened for them,
 and puts an add-on opened for them on one of their own users; both cost them the plan's units.
@@ -128,6 +132,10 @@ cli_parse() {
             (( ${#words[@]} == 2 )) || { cli_bad 'user addon takes the user and the add-on plan.'; return 2; }
             [[ ${words[1]} =~ ^[0-9a-f]{32}$ ]] || { cli_bad 'The add-on is a plan ID: 32 hexadecimal digits.'; return 2; }
             CLI_REF=${words[0]} CLI_ADDON=${words[1]} ;;
+        'user suspend'|'user resume')
+            cli_allow || return 2
+            (( ${#words[@]} == 1 )) || { cli_bad "$CLI_COMMAND takes the user."; return 2; }
+            CLI_REF=${words[0]} ;;
         'user add-days'|'user add-volume')
             cli_allow || return 2
             (( ${#words[@]} == 2 )) || { cli_bad "$CLI_COMMAND takes the user and a number."; return 2; }
@@ -260,6 +268,16 @@ cli_do_user_rename() {
     cli_find_user "$CLI_REF" || return
     act_users_change rename --id "$CLI_USER_ID" --name "$CLI_NAME" || return
     ok "The user is now called \"$(safe_text "$CLI_NAME")\"."
+}
+cli_do_user_suspend() {
+    users_ready || true
+    cli_find_user "$CLI_REF" || return
+    act_user_suspend "$CLI_USER_ID" suspend
+}
+cli_do_user_resume() {
+    users_ready || true
+    cli_find_user "$CLI_REF" || return
+    act_user_suspend "$CLI_USER_ID" resume
 }
 cli_do_user_add_days() {
     users_ready || true

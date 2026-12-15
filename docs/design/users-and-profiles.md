@@ -60,6 +60,22 @@ enforces them, and a renewal (G10) resets the counted volume.
   other user can ever take its certificate.
 - Both keep counting usage until the end of the period (G21).
 
+### Suspending a user (G10)
+
+`users.suspend` sets the user's `status` to `suspended`; `users.resume` sets it back to `active`. Nothing is revoked:
+every certificate stays valid, and a revoked or removed profile stays so after a resume. A suspended user still counts
+toward an agent's cap (docs/design/agent-credit.md). Suspending ends the user's open sessions and removes the open
+links of their profiles at that moment; a resume brings no link back (B5-06).
+
+A new connection is refused by `bin/darban-ovpn-event`, which OpenVPN runs at each connection. It reads
+`darban-denied`, beside `server.conf`: a first line `# darban-denied 1`, then the active profiles of the suspended
+users, one for each line. Root writes the file whole, from the users (`darban-core users denied`): at a suspend and a
+resume, in a restore before OpenVPN starts, and by the five-minute check,
+which makes a lost or stale file again and writes nothing when the list is the same. A suspended user gets no new profile (`profiles.add` and an add-on that gives profiles are refused, under the CA lock
+that a suspension takes too), so the list needs no write for one. A file that is missing or does not
+start with that line refuses nothing, so the script never holds up a connection for any other reason. It works only
+while the connection events are on in `server.conf`; a suspension on a server where they are off is `partial`.
+
 A free name, of a user or of a profile, never goes into a line of a profile's file: the file is built from the list
 of allowed directives (G4), and named by the common name, or offered under an ASCII-safe name (G5). A name with a line
 break, a carriage return or any other control character is refused before anything is written.

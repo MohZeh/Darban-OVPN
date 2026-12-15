@@ -124,6 +124,9 @@ GEO_DIR=$CONFIG_DIR/geo
 DIRECT_ROUTES=$DARBAN_SERVER_DIR/darban-direct.routes
 DIRECT_ROUTES_SMALL=$DARBAN_SERVER_DIR/darban-direct-small.routes
 DIRECT_INFO=$CONFIG_DIR/geo/direct.info
+# The profiles of the suspended users, one for each line: bin/darban-ovpn-event refuses their connections, as OpenVPN's
+# user, so it lives beside server.conf too.
+DARBAN_DENIED=$DARBAN_SERVER_DIR/darban-denied
 # Nine tenths of what OpenVPN 3 counts at most, 786432 bytes from 3.11.1 and 262144 before, so the other pushed
 # options still fit.
 DIRECT_BUDGET=707788

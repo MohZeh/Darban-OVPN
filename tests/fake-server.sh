@@ -274,6 +274,6 @@ while read -r _ file; do
 done < <(grep '^source ' "$E/manager.sh")
 # The event script as install.sh places it, writing into this fake server's queue, and giving its routes.
 mkdir -p "$E/libexec"
-sed -e "s#^queue=.*#queue=$E/events#" -e "s#^direct=.*#direct=$E/server/darban-direct.routes#" -e "s#^direct_small=.*#direct_small=$E/server/darban-direct-small.routes#" "$SRC/bin/darban-ovpn-event" > "$E/libexec/darban-ovpn-event"
+sed -e "s#^queue=.*#queue=$E/events#" -e "s#^denied=.*#denied=$E/server/darban-denied#" -e "s#^direct=.*#direct=$E/server/darban-direct.routes#" -e "s#^direct_small=.*#direct_small=$E/server/darban-direct-small.routes#" "$SRC/bin/darban-ovpn-event" > "$E/libexec/darban-ovpn-event"
 chmod 755 "$E/libexec/darban-ovpn-event"
 sed -e "s#^source /usr/local/lib/darban/#source $E/lib/#" "$SRC/bin/darban-crl-maintain" > "$E/crl-maintain"

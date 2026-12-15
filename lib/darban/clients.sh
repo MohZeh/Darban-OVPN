@@ -538,6 +538,8 @@ act_users_change() {
             rename) record user "$user" renamed ;;
             profile-rename) record member "$user" "$profile" renamed ;;
             profile-remove) record member "$user" "$profile" removed ;;
+            suspend) record user "$user" suspended ;;
+            resume) record user "$user" resumed ;;
             add-days|add-volume)
                 line=$(sed -n 's/^limit\t//p' <<<"$out")
                 IFS=$'\t' read -r what value <<<"$line"
@@ -551,6 +553,62 @@ act_users_change() {
         REFUSED:*) return "$ACT_INVALID" ;;
     esac
     return 1
+}
+denied_sync() {
+    # denied_sync: the profiles of the suspended users are the ones OpenVPN refuses at connect: the list is written from the
+    # users, whole, so a connection is never judged by a half-written one. 1: it could not be read or written, and the
+    # list stays as it was.
+    local out
+    darban_failpoint denied_sync && return 1
+    if [[ ! -d $USERS_DIR ]]; then engine_deny_write; return; fi
+    out=$(users_core denied 2>/dev/null) || return 1
+    # shellcheck disable=SC2046 # a profile's ID has no space or glob character
+    engine_deny_write $(sed -n 's/^denied\t//p' <<<"$out")
+}
+act_user_suspend() {
+    # act_user_suspend <user> suspend|resume: suspends the user, or lets them connect again, under the CA lock, without
+    # revoking anything. A suspended user's profiles are refused at connect, their open sessions end, and every open link
+    # of their profiles is removed now, not at the next sweep (B5-06). A resume brings back connect for the profiles that
+    # are not revoked; it does not bring back a link. Records: user <ID> suspended|resumed, open_session <name> when only
+    # a restart of OpenVPN would end its session, and partial <what> <id> <detail> for each step that was not done.
+    # ACT_NOT_FOUND: no such user; 1: nothing was changed; ACT_PARTIAL: the status changed, and a step after it did not.
+    local user=$1 verb=$2 out line kind id state name rc=0 left=0
+    local -a active=()
+    ca_lock || return 1
+    act_users_change "$verb" --id "$user" || return
+    # The status is written: from here on nothing is "failed".
+    if ! denied_sync; then
+        record partial connect "$user" 'the user is marked, but the list of the connections OpenVPN refuses could not be written: run the same command again'
+        left=1
+    elif [[ $verb == suspend ]] && ! engine_deny_ready; then
+        record partial connect "$user" 'the user is suspended, but the connection events are not on in OpenVPN, so a new connection is not refused: turn them on in Settings, then run the same command again'
+        left=1
+    fi
+    if [[ $verb == suspend ]]; then
+        if out=$(users_core get --id "$user" 2>/dev/null); then
+            while IFS=$'\t' read -r kind id state _; do
+                if [[ $kind == profile && $state == active ]]; then active+=("$id"); fi
+            done <<<"$out"
+        else
+            record partial session "$user" 'the user is suspended, but their profiles could not be read, so their links and sessions were not ended: run the same command again'
+            left=1
+        fi
+        for name in "${active[@]}"; do
+            if ! remove_links_for "$name"; then
+                record partial links "$name" 'the user is suspended, but some of its links are still open: sudo darban repair-crl'
+                left=1
+            fi
+            rc=0
+            act_session_end "$name" || rc=$?
+            if (( rc == ACT_PARTIAL )); then record open_session "$name"; fi
+        done
+        audit "user suspended: $user"
+    else
+        audit "user resumed: $user"
+    fi
+    ca_unlock
+    if (( left )); then return "$ACT_PARTIAL"; fi
+    return 0
 }
 act_client_create() {
     # act_client_create <name> <1 when the name was used before, 0 when not, or auto> [<user> <profile name>]: makes the
