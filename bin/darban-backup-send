@@ -5,6 +5,7 @@
 #
 #   darban-backup-send <telegram|email|rclone> <archive> [<manifest>]   a backup hook: the sender, if it is on
 #   darban-backup-send --test <telegram|email|rclone>                   a real test send of a small file
+#   darban-backup-send --try <sender>                                    the same, with settings not saved yet, on stdin
 #   darban-backup-send --list                                            "telegram email" - the senders that are on
 #   darban-backup-send --chats                                           a bot token on stdin: the chats it can write to, "id<TAB>name"
 #
@@ -18,7 +19,8 @@
 CONF=/etc/darban/backup-send.conf
 AGE_MAGIC='age-encryption.org/v1'
 MAX_TELEGRAM=$((50 * 1024 * 1024))
-MAX_EMAIL=$((20 * 1024 * 1024))
+# Base64 makes a file a third bigger, and 25 MB is the usual limit of a mail server.
+MAX_EMAIL=$((18 * 1024 * 1024))
 umask 077
 declare -A S=()
 work=''
@@ -31,16 +33,21 @@ log() { logger -t darban -- "backup send: $*" 2>/dev/null || true; }
 # stop <exit code> <our words>: said on the screen and in the log, then the end.
 stop() { local rc=$1; shift; say "$*"; log "${SENDER:-?}: $*"; exit "$rc"; }
 
-load() {
-    # The settings: KEY=value lines, root's own file with mode 600. Anything else is not read.
+parse() {
+    # The settings: KEY=value lines, read as data. Anything else is skipped.
     local line key
-    [[ -f $CONF && ! -L $CONF && -O $CONF && $(stat -c %a "$CONF" 2>/dev/null) == 600 ]] || return 1
     while IFS= read -r line || [[ -n $line ]]; do
         [[ $line =~ ^([A-Z_]+)=(.*)$ ]] || continue
         key=${BASH_REMATCH[1]}
         [[ ${BASH_REMATCH[2]} != *[[:cntrl:]]* ]] || continue
         S[$key]=${BASH_REMATCH[2]}
-    done <"$CONF"
+    done
+}
+load() {
+    # The settings file: root's own, mode 600. 0: read. 1: there is none. 2: there is one, and it is not as it must be.
+    [[ -e $CONF || -L $CONF ]] || return 1
+    [[ -f $CONF && ! -L $CONF && -O $CONF && $(stat -c %a "$CONF" 2>/dev/null) == 600 ]] || return 2
+    parse <"$CONF"
 }
 on() { [[ ${S[${1^^}_ON]:-} == yes ]]; }
 quote() {
@@ -58,8 +65,9 @@ looks_like_age() {
 }
 server_name() { hostname -s 2>/dev/null | tr -cd 'A-Za-z0-9._-' | cut -c1-63; }
 caption() {
-    # The words that go with the file. No client name, no path of this server.
-    printf 'Darban backup of %s, made %s UTC. SHA-256 %s' "$(server_name)" "$(date -u '+%Y-%m-%d %H:%M')" "$1"
+    # caption <file> <sha256>: the words that go with the file, with the time the file was made, which may be days ago.
+    # No client name, no path of this server.
+    printf 'Darban backup of %s, made %s UTC. SHA-256 %s' "$(server_name)" "$(date -u -d "@$(stat -c %Y -- "$1")" '+%Y-%m-%d %H:%M')" "$2"
 }
 safe_name() { [[ $1 =~ ^[A-Za-z0-9._-]{1,128}$ ]]; }
 
@@ -73,8 +81,9 @@ send_telegram() {
     (( size <= MAX_TELEGRAM )) || stop 2 "The backup is $(( (size + 1048575) / 1048576 )) MB, more than the 50 MB a Telegram bot may send, so it was not sent. Use cloud storage (rclone) for a backup this big."
     code=$(
         { printf 'url = %s\n' "$(quote "https://api.telegram.org/bot$token/sendDocument")"
-          printf 'form = %s\n' "$(quote "chat_id=$chat")"
-          printf 'form = %s\n' "$(quote "caption=$(caption "$2")")"
+          # form-string: a value that begins with @, such as a channel, is text there, and not a file to send.
+          printf 'form-string = %s\n' "$(quote "chat_id=$chat")"
+          printf 'form-string = %s\n' "$(quote "caption=$(caption "$1" "$2")")"
           printf 'form = %s\n' "$(quote "document=@$1;filename=${1##*/}")"
         } | timeout -k 5 100 curl -q --config - --silent --proto '=https' --tlsv1.2 --connect-timeout 20 --max-time 90 \
             --output /dev/null --write-out '%{http_code}' 2>/dev/null
@@ -85,13 +94,13 @@ send_email() {
     local host=${S[EMAIL_HOST]:-} port=${S[EMAIL_PORT]:-} user=${S[EMAIL_USER]:-} pass=${S[EMAIL_PASS]:-}
     local from=${S[EMAIL_FROM]:-} to=${S[EMAIL_TO]:-} msg boundary url size rc=0 name tls=starttls
     local addr='^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,200}\.[A-Za-z]{2,}$'
-    [[ $host =~ ^[A-Za-z0-9.-]{1,253}$ && $port =~ ^[0-9]{1,5}$ && -n $user && -n $pass \
+    [[ $host =~ ^[A-Za-z0-9.-]{1,253}$ && $port =~ ^[0-9]{1,5}$ && -n $user && $user != *:* && -n $pass \
         && $from =~ $addr && $to =~ $addr ]] || stop 2 'Email is not set up: a setting is missing or not in the shape email uses.'
     command -v curl >/dev/null || stop 2 'curl is not installed, so nothing can be sent. Install it: sudo apt install curl'
     # Port 465 is TLS from the start; any other port must start TLS before anything is sent, or nothing is sent.
     if [[ $port == 465 ]]; then tls=tls; fi
     size=$(stat -c %s -- "$1")
-    (( size <= MAX_EMAIL )) || stop 2 "The backup is $(( (size + 1048575) / 1048576 )) MB, more than the 20 MB an email may carry, so it was not sent. Use cloud storage (rclone) for a backup this big."
+    (( size <= MAX_EMAIL )) || stop 2 "The backup is $(( (size + 1048575) / 1048576 )) MB, more than the 18 MB an email may carry, so it was not sent. Use cloud storage (rclone) or Telegram (up to 50 MB) for a backup this big."
     work=$(mktemp -d) || stop 1 'No room for a temporary folder, so nothing was sent.'
     boundary="darban-$(date -u +%s)-$RANDOM$RANDOM"
     name=${1##*/}
@@ -100,7 +109,7 @@ send_email() {
     {
         printf 'From: %s\r\nTo: %s\r\nSubject: Darban backup of %s\r\nDate: %s\r\nMIME-Version: 1.0\r\n' "$from" "$to" "$(server_name)" "$(date -R)"
         printf 'Content-Type: multipart/mixed; boundary="%s"\r\n\r\n--%s\r\n' "$boundary" "$boundary"
-        printf 'Content-Type: text/plain; charset=us-ascii\r\n\r\n%s\r\nThe attachment is encrypted: only your private key opens it.\r\n\r\n--%s\r\n' "$(caption "$2")" "$boundary"
+        printf 'Content-Type: text/plain; charset=us-ascii\r\n\r\n%s\r\nThe attachment is encrypted: only your private key opens it.\r\n\r\n--%s\r\n' "$(caption "$1" "$2")" "$boundary"
         printf 'Content-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename="%s"\r\n\r\n' "$name"
         base64 -w 76 -- "$1" | sed 's/$/\r/'
         printf '\r\n--%s--\r\n' "$boundary"
@@ -185,12 +194,23 @@ case ${1:-} in
         exit 0 ;;
     --test)
         [[ ${2:-} =~ ^(telegram|email|rclone)$ ]] || { say 'usage: darban-backup-send --test <telegram|email|rclone>'; exit 2; }
-        load || stop 2 'No settings are saved yet, or the settings file is not readable by root only.'
+        SENDER=$2
+        load || stop 2 'No settings are saved yet, or the settings file is not root'"'"'s alone with mode 600.'
+        test_send "$2" ;;
+    --try)
+        # A test with settings that are not saved yet: they come on the standard input, as lines of the settings file.
+        [[ ${2:-} =~ ^(telegram|email|rclone)$ ]] || { say 'usage: darban-backup-send --try <telegram|email|rclone>'; exit 2; }
+        SENDER=$2
+        parse
         test_send "$2" ;;
     telegram|email|rclone)
         [[ -n ${2:-} ]] || { say 'usage: darban-backup-send <sender> <archive> [<manifest>]'; exit 2; }
         SENDER=$1
-        load || exit 0
+        # No settings at all: nothing was ever set up, and a stub that is left says nothing. Settings that are not root's
+        # alone with mode 600 are a failure with its reason, so that Diagnostics name the hook.
+        rc=0; load || rc=$?
+        (( rc != 1 )) || exit 0
+        (( rc == 0 )) || stop 2 'The settings file is not root'"'"'s alone with mode 600, so nothing was sent. Set the sender up again: Maintenance 5.'
         # A sender that is off does nothing, quietly: its stub may stay in the hooks folder.
         on "$1" || exit 0
         send_one "$1" "$2" ;;

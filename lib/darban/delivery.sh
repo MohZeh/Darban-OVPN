@@ -48,7 +48,14 @@ delivery_drop() {
     done <"$BACKUP_SEND_CONF" >"$temp" && chmod 600 "$temp" && mv -f -- "$temp" "$BACKUP_SEND_CONF"
 }
 delivery_stub_text() {
-    printf '#!/bin/sh\n# Made by Darban: sends the newest backup to %s. Settings: Maintenance > Send backups elsewhere.\nexec %s %s "$@"\n' "$1" "$BACKUP_SEND" "$1"
+    printf '#!/bin/sh\n%s%s. Settings: Maintenance > Send backups elsewhere.\nexec %s %s "$@"\n' "$DELIVERY_MARK" "$1" "$BACKUP_SEND" "$1"
+}
+delivery_stub_ours() {
+    # delivery_stub_ours <file>: true for a stub this tool made: a plain file whose second line begins with the mark.
+    local line
+    [[ -f $1 && ! -L $1 ]] || return 1
+    line=$(sed -n 2p -- "$1" 2>/dev/null)
+    [[ $line == "$DELIVERY_MARK"* ]]
 }
 delivery_stub_put() {
     # delivery_stub_put <sender>: the stub of the sender in the hooks folder: root's, mode 700, and it only starts the
@@ -59,7 +66,7 @@ delivery_stub_put() {
     if [[ -L $BACKUP_HOOKS || ! -d $BACKUP_HOOKS || ! -O $BACKUP_HOOKS || $(stat -c %a "$BACKUP_HOOKS" 2>/dev/null) != 700 ]]; then
         fail "$BACKUP_HOOKS is not a folder of root's with mode 700, so no hook in it runs. Fix that first, or remove it."; return 1
     fi
-    if [[ -L $stub ]] || [[ -e $stub && $(head -c 40 -- "$stub" 2>/dev/null | sed -n 2p) != '# Made by Darban: sends the newest' ]]; then
+    if [[ -L $stub || -e $stub ]] && ! delivery_stub_ours "$stub"; then
         fail "$stub is not ours, so it was left as it is. Move it away, or choose another name for your own hook."; return 1
     fi
     temp=$(mktemp "$BACKUP_HOOKS/.darban-send.XXXXXXXX") || return 1
@@ -68,8 +75,7 @@ delivery_stub_put() {
 }
 delivery_stub_drop() {
     # Only a stub of ours goes; a hook of the owner's under the same name stays.
-    local stub=$BACKUP_HOOKS/darban-send-$1
-    if [[ -f $stub && ! -L $stub && $(sed -n 2p -- "$stub" 2>/dev/null | head -c 40) == '# Made by Darban: sends the newest' ]]; then rm -f -- "$stub"; fi
+    if delivery_stub_ours "$BACKUP_HOOKS/darban-send-$1"; then rm -f -- "$BACKUP_HOOKS/darban-send-$1"; fi
 }
 delivery_run() {
     # delivery_run <seconds> <args of the sender>: the sender as a hook runs it: no environment, no input.
@@ -78,27 +84,32 @@ delivery_run() {
     [[ -x $BACKUP_SEND ]] || { fail "$BACKUP_SEND is missing. Install the tool again: sudo darban update"; return 1; }
     timeout -k 5 "$seconds" env -i PATH="$BACKUP_HOOK_PATH" "$BACKUP_SEND" "$@" </dev/null 2>&1
 }
-act_delivery_save() {
-    # act_delivery_save <sender> <KEY=value>...: the new settings are tried with a real test send first, and kept, with the
-    # stub, only when it works. When it does not, the settings that were there before are put back as they were, and
-    # nothing else changed. Record: delivery <sender>. 1: nothing was changed.
-    local sender=$1 out snap had=0
+delivery_try() {
+    # delivery_try <sender> <KEY=value>...: a test send with settings that are not saved: they go to the sender on its
+    # standard input, and no file is written.
+    local sender=$1
     shift
-    install -d -o root -g root "$CONFIG_DIR" && chmod 700 "$CONFIG_DIR" || return 1
-    snap=$(mktemp "$CONFIG_DIR/.backup-send.XXXXXXXX") || { fail 'No room for a temporary file.'; return 1; }
-    darban_tmp_register "$snap"
-    if [[ -f $BACKUP_SEND_CONF && ! -L $BACKUP_SEND_CONF ]]; then cp -- "$BACKUP_SEND_CONF" "$snap" && had=1; fi
-    delivery_put "$@" || { rm -f -- "$snap"; fail 'The settings could not be saved.'; return 1; }
+    [[ -x $BACKUP_SEND ]] || { printf '%s is missing. Install the tool again: sudo darban update\n' "$BACKUP_SEND"; return 1; }
+    printf '%s\n' "$@" | timeout -k 5 130 env -i PATH="$BACKUP_HOOK_PATH" "$BACKUP_SEND" --try "$sender" 2>&1
+}
+act_delivery_save() {
+    # act_delivery_save <sender> <KEY=value>...: the new settings are tried with a real test send, before anything is
+    # written. Only when it works are they saved, with the stub, and the sender turned on. When it does not, nothing was
+    # changed: a sender that was on stays on, with the settings and the stub it had. Record: delivery <sender>.
+    # 1: nothing was changed.
+    local sender=$1 out pair
+    shift
+    for pair in "$@"; do
+        [[ $pair =~ ^[A-Z_]+= && $pair != *[[:cntrl:]]* ]] || { fail 'A value holds a character that cannot be saved.'; return 1; }
+    done
     info 'Sending a small test file, to see that it arrives...'
-    if ! out=$(delivery_run 130 --test "$sender"); then
-        if (( had )); then mv -f -- "$snap" "$BACKUP_SEND_CONF"; else rm -f -- "$snap" "$BACKUP_SEND_CONF"; fi
+    if ! out=$(delivery_try "$sender" "$@"); then
         fail "$(safe_text "${out:-The test did not finish.}")"
         info 'Nothing was changed.'
         return 1
     fi
-    rm -f -- "$snap"
-    delivery_stub_put "$sender" || { delivery_drop "$sender"; return 1; }
-    delivery_put "${sender^^}_ON=yes" || return 1
+    delivery_stub_put "$sender" || return 1
+    delivery_put "$@" "${sender^^}_ON=yes" || { fail 'The settings could not be saved.'; return 1; }
     audit "backup delivery on: $sender"
     record delivery "$sender"
     ok "$(delivery_label "$sender") is on. The test file arrived; look for it, and delete it."
@@ -124,7 +135,7 @@ act_delivery_send_now() {
     archive=$PKI_BACKUP_DIR/${archive##*/}
     for sender in "${DELIVERY_SENDERS[@]}"; do
         delivery_on "$sender" || continue
-        if out=$(delivery_run 130 "$sender" "$archive"); then ok "Sent to $(delivery_label "$sender")."; sent=$((sent + 1)); else fail "$(delivery_label "$sender"): $(safe_text "${out:-not sent}")"; failed=$((failed + 1)); fi
+        if out=$(delivery_run 130 "$sender" "$archive") && [[ $out == *'Sent to '* ]]; then ok "Sent to $(delivery_label "$sender")."; sent=$((sent + 1)); else fail "$(delivery_label "$sender"): $(safe_text "${out:-not sent}")"; failed=$((failed + 1)); fi
     done
     if (( sent + failed == 0 )); then info 'No sender is on. Turn one on: Maintenance 5.'; return 1; fi
     record delivery_sent "$sent"
@@ -164,7 +175,8 @@ delivery_valid_telegram_token() { [[ $1 =~ ^[0-9]{5,15}:[A-Za-z0-9_-]{20,80}$ ]]
 delivery_valid_chat() { [[ $1 =~ ^(-?[0-9]{1,20}|@[A-Za-z0-9_]{4,64})$ ]]; }
 delivery_valid_host() { [[ $1 =~ ^[A-Za-z0-9.-]{1,253}$ ]]; }
 delivery_valid_port() { [[ $1 =~ ^[0-9]{1,5}$ ]] && (( 10#$1 >= 1 && 10#$1 <= 65535 )); }
-delivery_valid_user() { [[ $1 =~ ^[^[:cntrl:]]{1,200}$ ]]; }
+# A colon is refused: curl takes everything before the first one as the name, and the rest as the password.
+delivery_valid_user() { [[ $1 =~ ^[^[:cntrl:]:]{1,200}$ ]]; }
 delivery_valid_secret() { [[ $1 =~ ^[^[:cntrl:]]{1,200}$ ]]; }
 delivery_valid_address() { [[ $1 =~ ^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,200}\.[A-Za-z]{2,}$ ]]; }
 delivery_valid_remote() { [[ $1 =~ ^[A-Za-z0-9_.-]{1,64}:[A-Za-z0-9_./-]{0,200}$ ]]; }

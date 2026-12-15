@@ -97,6 +97,10 @@ if (( events_kept )); then
     printf "  To remove them, in this order: sudo sed -i '%s' %s && sudo systemctl restart openvpn-server@server && sudo rm %s\n" \
         "$removal" "$server_conf" "$EVENT_SCRIPT"
 fi
+if [[ -e $CONFIG_DIR/backup-send.conf ]]; then
+    printf '\nKept: %s/backup-send.conf   (the passwords and tokens for sending backups elsewhere; delete it if you no longer use them)\n' "$CONFIG_DIR"
+    printf '  The small files darban-send-* in %s/backup-hooks no longer work. Delete them too.\n' "$CONFIG_DIR"
+fi
 if [[ -e $(dirname -- "$server_conf")/darban-denied ]]; then
     printf '\nKept: %s/darban-denied   (the profiles of suspended users, which the kept script above still refuses)\n' "$(dirname -- "$server_conf")"
     printf '  To let them connect again, empty it: sudo rm %s/darban-denied\n' "$(dirname -- "$server_conf")"

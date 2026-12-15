@@ -161,6 +161,8 @@ BACKUP_HOOKS=$CONFIG_DIR/backup-hooks
 BACKUP_SEND=/usr/local/libexec/darban-backup-send
 BACKUP_SEND_CONF=$CONFIG_DIR/backup-send.conf
 DELIVERY_SENDERS=(telegram email rclone)
+# The second line of each stub of ours in the hooks folder begins so; it is how a stub of ours is told from a hook of the owner's.
+DELIVERY_MARK='# Made by Darban: sends the newest backup to '
 TLS_KEY=$DARBAN_SERVER_DIR/tls-crypt.key
 DEFAULT_DATA_CIPHERS=AES-256-GCM:AES-128-GCM
 PORT_BACKUPS_KEPT=5
