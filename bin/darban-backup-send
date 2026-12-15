@@ -6,6 +6,7 @@
 #   darban-backup-send <telegram|email|rclone> <archive> [<manifest>]   a backup hook: the sender, if it is on
 #   darban-backup-send --test <telegram|email|rclone>                   a real test send of a small file
 #   darban-backup-send --list                                            "telegram email" - the senders that are on
+#   darban-backup-send --chats                                           a bot token on stdin: the chats it can write to, "id<TAB>name"
 #
 # Only a file that really begins as an age file leaves the server, and only that file: the message holds the name of
 # this server, the time and the SHA-256 of the file, and no client name. The settings are in a file of their own,
@@ -69,7 +70,7 @@ send_telegram() {
         || stop 2 'Telegram is not set up: the bot token or the chat id is missing or not in the shape Telegram uses.'
     command -v curl >/dev/null || stop 2 'curl is not installed, so nothing can be sent. Install it: sudo apt install curl'
     size=$(stat -c %s -- "$1")
-    (( size <= MAX_TELEGRAM )) || stop 2 'The backup is larger than the 50 MB a Telegram bot may send, so it was not sent.'
+    (( size <= MAX_TELEGRAM )) || stop 2 "The backup is $(( (size + 1048575) / 1048576 )) MB, more than the 50 MB a Telegram bot may send, so it was not sent. Use cloud storage (rclone) for a backup this big."
     code=$(
         { printf 'url = %s\n' "$(quote "https://api.telegram.org/bot$token/sendDocument")"
           printf 'form = %s\n' "$(quote "chat_id=$chat")"
@@ -81,14 +82,16 @@ send_telegram() {
     [[ $code == 200 ]] || stop 1 "Telegram did not take the backup (answer $code). Check the token, and that the bot may write to the chat."
 }
 send_email() {
-    local host=${S[EMAIL_HOST]:-} port=${S[EMAIL_PORT]:-} tls=${S[EMAIL_TLS]:-} user=${S[EMAIL_USER]:-} pass=${S[EMAIL_PASS]:-}
-    local from=${S[EMAIL_FROM]:-} to=${S[EMAIL_TO]:-} msg boundary url size rc=0 name
+    local host=${S[EMAIL_HOST]:-} port=${S[EMAIL_PORT]:-} user=${S[EMAIL_USER]:-} pass=${S[EMAIL_PASS]:-}
+    local from=${S[EMAIL_FROM]:-} to=${S[EMAIL_TO]:-} msg boundary url size rc=0 name tls=starttls
     local addr='^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,200}\.[A-Za-z]{2,}$'
-    [[ $host =~ ^[A-Za-z0-9.-]{1,253}$ && $port =~ ^[0-9]{1,5}$ && $tls =~ ^(tls|starttls)$ && -n $user && -n $pass \
+    [[ $host =~ ^[A-Za-z0-9.-]{1,253}$ && $port =~ ^[0-9]{1,5}$ && -n $user && -n $pass \
         && $from =~ $addr && $to =~ $addr ]] || stop 2 'Email is not set up: a setting is missing or not in the shape email uses.'
     command -v curl >/dev/null || stop 2 'curl is not installed, so nothing can be sent. Install it: sudo apt install curl'
+    # Port 465 is TLS from the start; any other port must start TLS before anything is sent, or nothing is sent.
+    if [[ $port == 465 ]]; then tls=tls; fi
     size=$(stat -c %s -- "$1")
-    (( size <= MAX_EMAIL )) || stop 2 'The backup is larger than the 20 MB an email may carry, so it was not sent.'
+    (( size <= MAX_EMAIL )) || stop 2 "The backup is $(( (size + 1048575) / 1048576 )) MB, more than the 20 MB an email may carry, so it was not sent. Use cloud storage (rclone) for a backup this big."
     work=$(mktemp -d) || stop 1 'No room for a temporary folder, so nothing was sent.'
     boundary="darban-$(date -u +%s)-$RANDOM$RANDOM"
     name=${1##*/}
@@ -154,7 +157,28 @@ test_send() {
     fi
 }
 
+chats() {
+    # The chats a bot has been written to lately, from its updates. The token is the first line of the standard input.
+    local token body chat id name
+    IFS= read -r token || exit 2
+    [[ $token =~ ^[0-9]{5,15}:[A-Za-z0-9_-]{20,80}$ ]] || { say 'That is not a bot token.'; exit 2; }
+    command -v curl >/dev/null || { say 'curl is not installed. Install it: sudo apt install curl'; exit 2; }
+    body=$(printf 'url = %s\n' "$(quote "https://api.telegram.org/bot$token/getUpdates")" \
+        | timeout -k 5 40 curl -q --config - --silent --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 30 2>/dev/null) \
+        || { say 'Telegram could not be reached.'; exit 1; }
+    [[ $body == *'"ok":true'* ]] || { say 'Telegram did not accept this token.'; exit 1; }
+    while IFS= read -r chat; do
+        id=$(sed -n 's/.*"id":\(-\{0,1\}[0-9]\{1,20\}\).*/\1/p' <<<"$chat")
+        name=$(sed -n 's/.*"title":"\([^"]*\)".*/\1/p' <<<"$chat")
+        [[ -n $name ]] || name=$(sed -n 's/.*"first_name":"\([^"]*\)".*/\1/p' <<<"$chat")
+        [[ -n $name ]] || name=$(sed -n 's/.*"username":"\([^"]*\)".*/@\1/p' <<<"$chat")
+        name=$(printf '%s' "$name" | tr -d '[:cntrl:]' | cut -c1-60)
+        [[ -n $id ]] && printf '%s\t%s\n' "$id" "${name:-unnamed}"
+    done < <(grep -o '"chat":{[^}]*}' <<<"$body") | sort -u -t "$(printf '\t')" -k1,1
+}
+
 case ${1:-} in
+    --chats) chats ;;
     --list)
         load || exit 0
         for sender in telegram email rclone; do if on "$sender"; then printf '%s\n' "$sender"; fi; done

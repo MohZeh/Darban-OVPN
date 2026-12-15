@@ -10,7 +10,7 @@ draw_maintenance() {
     menu_item 2 'Fix the blocklist (CRL), or finish a revocation'
     menu_item 3 'Restart OpenVPN'
     menu_item 4 'Back up the CA now (encrypted)'
-    menu_item 5 'Send backups elsewhere'
+    menu_item 5 "$(printf '%-24s %s' 'Send backups elsewhere' "$(delivery_summary)")"
     menu_item 0 'Back'
     hr
 }

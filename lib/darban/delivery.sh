@@ -79,18 +79,24 @@ delivery_run() {
     timeout -k 5 "$seconds" env -i PATH="$BACKUP_HOOK_PATH" "$BACKUP_SEND" "$@" </dev/null 2>&1
 }
 act_delivery_save() {
-    # act_delivery_save <sender> <KEY=value>...: the sender's settings, its stub, and a real test send. A sender that fails
-    # the test stays off, and its settings are deleted. Record: delivery <sender>. 1: it was not turned on.
-    local sender=$1 out
+    # act_delivery_save <sender> <KEY=value>...: the new settings are tried with a real test send first, and kept, with the
+    # stub, only when it works. When it does not, the settings that were there before are put back as they were, and
+    # nothing else changed. Record: delivery <sender>. 1: nothing was changed.
+    local sender=$1 out snap had=0
     shift
-    delivery_put "$@" "${sender^^}_ON=no" || { fail 'The settings could not be saved.'; return 1; }
+    install -d -o root -g root "$CONFIG_DIR" && chmod 700 "$CONFIG_DIR" || return 1
+    snap=$(mktemp "$CONFIG_DIR/.backup-send.XXXXXXXX") || { fail 'No room for a temporary file.'; return 1; }
+    darban_tmp_register "$snap"
+    if [[ -f $BACKUP_SEND_CONF && ! -L $BACKUP_SEND_CONF ]]; then cp -- "$BACKUP_SEND_CONF" "$snap" && had=1; fi
+    delivery_put "$@" || { rm -f -- "$snap"; fail 'The settings could not be saved.'; return 1; }
     info 'Sending a small test file, to see that it arrives...'
     if ! out=$(delivery_run 130 --test "$sender"); then
+        if (( had )); then mv -f -- "$snap" "$BACKUP_SEND_CONF"; else rm -f -- "$snap" "$BACKUP_SEND_CONF"; fi
         fail "$(safe_text "${out:-The test did not finish.}")"
-        delivery_stub_drop "$sender"; delivery_drop "$sender"
-        info 'Nothing was kept. Check the values, and try again.'
+        info 'Nothing was changed.'
         return 1
     fi
+    rm -f -- "$snap"
     delivery_stub_put "$sender" || { delivery_drop "$sender"; return 1; }
     delivery_put "${sender^^}_ON=yes" || return 1
     audit "backup delivery on: $sender"
@@ -138,61 +144,156 @@ delivery_ask_secret() {
     if [[ -z $value ]]; then cancelled; return 1; fi
     REPLY=$value
 }
+delivery_ask() {
+    # delivery_ask <prompt> <validator> <hint> [default]: re-asks until valid. Enter takes the default, and cancels when
+    # there is none. 1: cancelled.
+    local prompt=$1 validator=$2 hint=$3 default=${4:-}
+    while :; do
+        if ! ask "$prompt"; then cancelled; return 1; fi
+        if [[ -z $REPLY ]]; then
+            if [[ -z $default ]]; then cancelled; return 1; fi
+            REPLY=$default
+        fi
+        if "$validator" "$REPLY"; then return 0; fi
+        warn "$hint"
+    done
+}
+# What goes into the settings file or an email header holds no control character and no new line: each validator below
+# refuses one.
 delivery_valid_telegram_token() { [[ $1 =~ ^[0-9]{5,15}:[A-Za-z0-9_-]{20,80}$ ]]; }
 delivery_valid_chat() { [[ $1 =~ ^(-?[0-9]{1,20}|@[A-Za-z0-9_]{4,64})$ ]]; }
 delivery_valid_host() { [[ $1 =~ ^[A-Za-z0-9.-]{1,253}$ ]]; }
 delivery_valid_port() { [[ $1 =~ ^[0-9]{1,5}$ ]] && (( 10#$1 >= 1 && 10#$1 <= 65535 )); }
 delivery_valid_user() { [[ $1 =~ ^[^[:cntrl:]]{1,200}$ ]]; }
+delivery_valid_secret() { [[ $1 =~ ^[^[:cntrl:]]{1,200}$ ]]; }
 delivery_valid_address() { [[ $1 =~ ^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,200}\.[A-Za-z]{2,}$ ]]; }
 delivery_valid_remote() { [[ $1 =~ ^[A-Za-z0-9_.-]{1,64}:[A-Za-z0-9_./-]{0,200}$ ]]; }
+delivery_valid_folder() { [[ $1 =~ ^[A-Za-z0-9_./-]{1,200}$ && $1 != *..* ]]; }
 delivery_valid_path() { [[ $1 =~ ^/[A-Za-z0-9_./-]{1,200}$ ]]; }
+delivery_state() {
+    # delivery_state <sender>: off, on, or on with the word that its last send failed.
+    if ! delivery_on "$1"; then printf 'off'; return; fi
+    if grep -qw -- "darban-send-$1" "$PKI_BACKUP_DIR/.hooks-failed" 2>/dev/null; then printf 'on, last send failed'; else printf 'on'; fi
+}
+delivery_summary() {
+    # The senders that are on, by name, or off: what Maintenance shows beside the item.
+    local sender names=''
+    for sender in "${DELIVERY_SENDERS[@]}"; do
+        if delivery_on "$sender"; then names+="${names:+, }$(delivery_label "$sender")"; fi
+    done
+    printf '%s' "${names:-off}"
+}
+delivery_chats() {
+    # delivery_chats <bot token>: "id<TAB>name" for each chat the bot can write to; or one line that says why not.
+    printf '%s\n' "$1" | timeout -k 5 60 env -i PATH="$BACKUP_HOOK_PATH" "$BACKUP_SEND" --chats 2>&1
+}
+delivery_chat_pick() {
+    # delivery_chat_pick <token>: sets CHAT to the chat the backups go to, found from the bot's own messages, or typed.
+    # 1: cancelled.
+    local chats id name n
+    local -a ids=() opts=()
+    CHAT=''
+    while :; do
+        say '  Now send any message to your bot, in Telegram. For a channel: make the bot an admin of it, and post a message there.'
+        ask 'Press Enter when you have sent it (0 = type the chat id myself): ' || { cancelled; return 1; }
+        if [[ $REPLY == 0 ]]; then
+            delivery_ask 'Chat id, a number or @channel (Enter = cancel): ' delivery_valid_chat 'A number such as 123456789 or -1001234567890, or the @name of a channel.' || return 1
+            CHAT=$REPLY; return 0
+        fi
+        chats=$(delivery_chats "$1") || { warn "$(safe_text "$chats")"; chats=''; }
+        ids=() opts=()
+        while IFS=$'\t' read -r id name; do
+            [[ $id =~ ^-?[0-9]{1,20}$ ]] || continue
+            ids+=("$id"); opts+=("$(safe_text "${name:-unnamed}") ($id)")
+        done <<<"$chats"
+        n=${#ids[@]}
+        if (( n )); then
+            opts+=('None of these: I will type the chat id' 'Look again')
+            choose_one 'Which chat gets the backups?' "${opts[@]}" || { cancelled; return 1; }
+            if (( CHOSEN <= n )); then CHAT=${ids[CHOSEN - 1]}; return 0; fi
+            if (( CHOSEN == n + 1 )); then
+                delivery_ask 'Chat id, a number or @channel (Enter = cancel): ' delivery_valid_chat 'A number such as 123456789 or -1001234567890, or the @name of a channel.' || return 1
+                CHAT=$REPLY; return 0
+            fi
+        else
+            choose_one 'No chat was found yet.' 'Look again, after sending the message' 'I will type the chat id' || { cancelled; return 1; }
+            if (( CHOSEN == 2 )); then
+                delivery_ask 'Chat id, a number or @channel (Enter = cancel): ' delivery_valid_chat 'A number such as 123456789 or -1001234567890, or the @name of a channel.' || return 1
+                CHAT=$REPLY; return 0
+            fi
+        fi
+    done
+}
+# The three screens below end 0 when the sender is on, 1 when its test did not work, 2 when the owner cancelled.
 scr_delivery_telegram() {
-    local token chat
-    say '  1. In Telegram, talk to @BotFather, send /newbot, and follow it. It gives you a token like 123456789:ABC...'
-    say '  2. Open your new bot and press Start, or add it to a group or channel and make it an admin.'
-    say '  3. Your chat id: send any message to the bot, then open https://api.telegram.org/bot<token>/getUpdates on your own computer and read "chat":{"id":...}. A channel can be @name.'
-    delivery_ask_secret 'Bot token (not shown; Enter = cancel): ' || return 0
+    local token
+    say '  1. In Telegram, talk to @BotFather, send /newbot, and follow what it says. It gives you a token like 123456789:ABC...'
+    say '  2. Open your new bot and press Start.'
+    delivery_ask_secret 'Bot token (not shown; Enter = cancel): ' || return 2
     token=$REPLY
-    delivery_valid_telegram_token "$token" || { warn 'That is not a bot token: digits, a colon, then letters and digits.'; return 0; }
-    prompt_valid 'Chat id (a number, or @channel; Enter = cancel): ' delivery_valid_chat 'A number such as 123456789 or -1001234567890, or @name of a channel.' || return 0
-    chat=$REPLY
-    act_delivery_save telegram "TELEGRAM_TOKEN=$token" "TELEGRAM_CHAT=$chat" || true
+    delivery_valid_telegram_token "$token" || { warn 'That is not a bot token: digits, a colon, then letters and digits.'; return 1; }
+    delivery_chat_pick "$token" || return 2
+    act_delivery_save telegram "TELEGRAM_TOKEN=$token" "TELEGRAM_CHAT=$CHAT" || return 1
 }
 scr_delivery_email() {
-    local host port tls user pass from to
+    local host port user pass from to default=''
     warn 'Use an email account made only for this, not your main one: its password is kept on this server.'
-    info 'Ask your email provider for the SMTP settings; many want an "app password", not your usual one.'
-    prompt_valid 'SMTP server, such as smtp.example.com (Enter = cancel): ' delivery_valid_host 'A server name: letters, digits, dots and dashes.' || return 0
+    info 'Gmail and some others need an "app password" (Google Account, Security, App passwords), not your usual password.'
+    delivery_ask 'SMTP server, such as smtp.example.com (Enter = cancel): ' delivery_valid_host 'A server name: letters, digits, dots and dashes.' || return 2
     host=$REPLY
-    choose_one 'How does the server want the connection protected?' 'TLS from the start, usually port 465' 'STARTTLS, usually port 587' || { cancelled; return 0; }
-    if (( CHOSEN == 1 )); then tls=tls port=465; else tls=starttls port=587; fi
-    prompt_valid "Port (Enter = cancel; the usual one is $port): " delivery_valid_port 'A number from 1 to 65535.' || return 0
+    info 'Port 465 protects the connection from the start; any other port starts TLS first (STARTTLS). Nothing is sent without it.'
+    delivery_ask 'Port (Enter = 587): ' delivery_valid_port 'A number from 1 to 65535.' 587 || return 2
     port=$((10#$REPLY))
-    prompt_valid 'User name, often the whole address (Enter = cancel): ' delivery_valid_user 'The user name your provider gave.' || return 0
+    delivery_ask 'User name, often the whole address (Enter = cancel): ' delivery_valid_user 'The user name your provider gave.' || return 2
     user=$REPLY
-    delivery_ask_secret 'Password (not shown; Enter = cancel): ' || return 0
+    delivery_ask_secret 'Password (not shown; Enter = cancel): ' || return 2
     pass=$REPLY
-    prompt_valid 'Send from this address (Enter = cancel): ' delivery_valid_address 'An address such as backups@example.com.' || return 0
+    delivery_valid_secret "$pass" || { warn 'The password holds a character that cannot be saved.'; return 1; }
+    if delivery_valid_address "$user"; then default=$user; fi
+    delivery_ask "Send from this address${default:+ (Enter = $default)}: " delivery_valid_address 'An address such as backups@example.com.' "$default" || return 2
     from=$REPLY
-    prompt_valid 'Send to this address (Enter = cancel): ' delivery_valid_address 'An address such as me@example.com.' || return 0
+    delivery_ask "Send to this address (Enter = $from): " delivery_valid_address 'An address such as me@example.com.' "$from" || return 2
     to=$REPLY
-    act_delivery_save email "EMAIL_HOST=$host" "EMAIL_PORT=$port" "EMAIL_TLS=$tls" "EMAIL_USER=$user" "EMAIL_PASS=$pass" "EMAIL_FROM=$from" "EMAIL_TO=$to" || true
+    act_delivery_save email "EMAIL_HOST=$host" "EMAIL_PORT=$port" "EMAIL_USER=$user" "EMAIL_PASS=$pass" "EMAIL_FROM=$from" "EMAIL_TO=$to" || return 1
 }
 scr_delivery_rclone() {
-    local remote conf
+    local conf=/root/.config/rclone/rclone.conf line folder
+    local -a remotes=()
     if ! command -v rclone >/dev/null; then
         warn 'rclone is not installed, and this tool does not install it for you.'
         info 'Install it: sudo apt install rclone'
-        info 'Then connect a storage service, on this server: sudo rclone config. It names the connection, for example "drive".'
-        return 0
+        info 'Then connect a storage service, on this server: sudo rclone config. It gives the connection a name, such as "drive".'
+        return 2
     fi
-    info 'rclone is installed. Name a connection you made with: sudo rclone config'
-    prompt_valid 'Where to put the backups, as connection:folder, such as drive:darban (Enter = cancel): ' delivery_valid_remote 'The connection name, a colon, then a folder, such as drive:darban.' || return 0
-    remote=$REPLY
-    info 'rclone keeps its connections in a file. As root it is usually /root/.config/rclone/rclone.conf'
-    prompt_valid 'That file (Enter = cancel): ' delivery_valid_path 'A full path that starts with /.' || return 0
-    conf=$REPLY
-    act_delivery_save rclone "RCLONE_REMOTE=$remote" "RCLONE_CONF=$conf" || true
+    if [[ ! -f $conf ]]; then
+        info 'rclone keeps its connections in a settings file, and this server has none in the usual place. Make one with: sudo rclone config'
+        delivery_ask 'The rclone settings file, a full path (Enter = cancel): ' delivery_valid_path 'A full path that starts with /.' || return 2
+        conf=$REPLY
+        [[ -f $conf ]] || { warn "$conf is not a file."; return 2; }
+    fi
+    while IFS= read -r line; do
+        [[ $line =~ ^[A-Za-z0-9_.-]{1,64}:$ ]] && remotes+=("$line")
+    done < <(timeout 20 rclone --config "$conf" listremotes 2>/dev/null)
+    if (( ${#remotes[@]} == 0 )); then
+        warn 'rclone has no connection yet. Make one on this server: sudo rclone config'
+        return 2
+    fi
+    choose_one 'Which connection gets the backups?' "${remotes[@]}" || { cancelled; return 2; }
+    line=${remotes[CHOSEN - 1]}
+    delivery_ask 'Folder in it (Enter = darban): ' delivery_valid_folder 'Letters, digits, dots, dashes and slashes; no "..".' darban || return 2
+    folder=$REPLY
+    act_delivery_save rclone "RCLONE_REMOTE=$line$folder" "RCLONE_CONF=$conf" || return 1
+}
+delivery_setup() {
+    # delivery_setup <sender>: its screen; when the test did not work, the owner may enter the values again, or cancel.
+    local rc
+    while :; do
+        rc=0
+        "scr_delivery_$1" || rc=$?
+        if (( rc != 1 )); then return 0; fi
+        choose_one 'The test did not work.' 'Enter the values again' 'Cancel' || { cancelled; return 0; }
+        if (( CHOSEN != 1 )); then info 'Cancelled. Nothing was changed.'; return 0; fi
+    done
 }
 scr_delivery_one() {
     # scr_delivery_one <sender>
@@ -201,26 +302,24 @@ scr_delivery_one() {
         choose_one "$(delivery_label "$sender") is on." 'Send a test file' 'Change the settings' 'Turn it off' || { cancelled; return 0; }
         case $CHOSEN in
             1) act_delivery_test "$sender" || true ;;
-            2) "scr_delivery_$sender" ;;
+            2) delivery_setup "$sender" ;;
             3) confirm_choice "Turn off $(delivery_label "$sender") and delete its settings?" 'No, keep it' 'Turn it off' normal || { cancelled; return 0; }
                act_delivery_off "$sender" || true ;;
         esac
     else
-        "scr_delivery_$sender"
+        delivery_setup "$sender"
     fi
 }
 draw_delivery() {
-    local sender state
     clear_screen
     title_bar 'Send backups elsewhere'
     printf ' %sEach new backup is sent after it is made. Only the encrypted file leaves this server; the message holds the server name, the time and a checksum, no client names.%s\n' "$C_DIM" "$C_RESET" || true
-    for sender in "${DELIVERY_SENDERS[@]}"; do
-        if delivery_on "$sender"; then state=on; else state=off; fi
-        say "    $(printf '%-24s %s' "$(delivery_label "$sender")" "$state")"
-    done
-    menu_item 1 'Telegram'
-    menu_item 2 'Email'
-    menu_item 3 'Cloud storage (rclone)'
+    if ! backup_recipient >/dev/null 2>&1; then
+        printf ' %s%s No backup key is set, so no backup is made by itself, and nothing is sent by itself. Set one first: Maintenance %s 4%s\n' "$C_YELLOW" "$S_WARN" "$S_CRUMB" "$C_RESET" || true
+    fi
+    menu_item 1 "$(printf '%-24s %s' 'Telegram' "$(delivery_state telegram)")"
+    menu_item 2 "$(printf '%-24s %s' 'Email' "$(delivery_state email)")"
+    menu_item 3 "$(printf '%-24s %s' 'Cloud storage (rclone)' "$(delivery_state rclone)")"
     menu_item 4 'Send the newest backup now'
     menu_item 0 'Back'
     hr
