@@ -7641,8 +7641,11 @@ test_group_actions_on_users() {
     items() { json_at '[r["fields"]["user"][:4] + ":" + r["fields"]["status"] + ":" + r["fields"]["reason"] for r in d["records"] if r["kind"] == "item"]'; }
 
     out=$(cli_stdout batch suspend "$a" "$b" --json); rc=$?
-    rc_is 'a group is suspended' 0 "$rc"
-    [[ $(json_at 'd["status"]' <<<"$out") == ok && $(items <<<"$out") == "['${a:0:4}:ok:-', '${b:0:4}:ok:-']" ]]; rc_is 'with a result for each user, ok' 0 "$?"
+    # This server has no management interface, so a session that is open could not be ended: that is partial, for each user,
+    # with what is left said; the suspension itself is done.
+    rc_is 'a group is suspended, and its sessions could not be ended: partial, exit 3' 3 "$rc"
+    [[ $(json_at 'd["status"]' <<<"$out") == partial && $(items <<<"$out") == "['${a:0:4}:partial:-', '${b:0:4}:partial:-']" ]]; rc_is 'with a result for each user, partial' 0 "$?"
+    has 'and the record that says what is left' '"what":"session"' "$out"
     rc_is 'the first is refused at connect' 1 "$(event connect "$ida" >/dev/null; echo $?)"
     rc_is 'and the second' 1 "$(event connect "$idb" >/dev/null; echo $?)"
     rc_is 'and the third, who was not in it, connects' 0 "$(event connect "$idc" >/dev/null; echo $?)"
