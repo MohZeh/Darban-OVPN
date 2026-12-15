@@ -7562,10 +7562,10 @@ test_an_addon_on_a_user() {
 test_suspend_and_resume_a_user() {
     # G10: darban user suspend refuses every active profile of the user at connect, ends their open links at once, and
     # revokes nothing; resume lets the profiles that are not revoked connect again, and brings no link back.
-    local out rc id user second third key denied=$E/server/darban-denied
+    local out rc id user second third fourth plan key denied=$E/server/darban-denied
     template_server
     events_here
-    mgr user create Kian >/dev/null
+    mgr user create Kian --volume 1000 --days 30 >/dev/null
     id=$(cn_of Kian)
     user=$(user_id Kian)
     mgr profile add "$user" Tablet >/dev/null
@@ -7607,6 +7607,43 @@ test_suspend_and_resume_a_user() {
     [[ $(json_at 'd["status"]' <<<"$out") == ok ]]; rc_is 'the same command again finishes it, and says ok' 0 "$?"
     rc_is 'and the profile is refused' 1 "$(event connect "$id" >/dev/null; echo $?)"
     out=$(mgr user suspend ffffffffffffffffffffffffffffffff); rc_is 'a user that is not there is refused' 1 "$?"
+
+    # A profile put on a suspended user is refused too, at once; so is one an add-on gives.
+    mgr profile add "$user" Watch >/dev/null; rc_is 'a profile is added to the suspended user' 0 "$?"
+    fourth=$(users_of get --id "$user" | awk -F '\t' '$1 == "profile" && $5 == "Watch" {print $2}')
+    grep -qx "$fourth" "$denied"; rc_is 'the new profile is on the list' 0 "$?"
+    rc_is 'and refused at connect' 1 "$(event connect "$fourth" >/dev/null; echo $?)"
+    plan=$(users_of plan-create --name 'One more' --kind addon --bytes 500 --days 7 --profiles 1 | awk -F '\t' 'NR == 1 {print $2}')
+    mgr user addon "$user" "$plan" >/dev/null 2>&1
+    users_of get --id "$user" | awk -F '\t' '$1 == "profile" && $3 == "active" {print $2}' | while read -r each; do grep -qx "$each" "$denied" || exit 1; done
+    rc_is 'every active profile of the suspended user is on the list after an add-on' 0 "$?"
+
+    # A list that was lost, or is stale, is made again by the five-minute check; the same list is not written again.
+    rm -f "$denied"
+    mgr sweep >/dev/null 2>&1
+    grep -qx "$id" "$denied"; rc_is 'the five-minute check makes the lost list again' 0 "$?"
+    touch -d '2001-01-01' "$denied"
+    mgr sweep >/dev/null 2>&1
+    [[ $(stat -c %Y "$denied") == "$(date -d 2001-01-01 +%s)" ]]; rc_is 'and does not write the same list again' 0 "$?"
+}
+test_a_restore_keeps_a_suspended_user_refused() {
+    # G10: the list of the refused connections is not part of a backup, so a restore makes it from the users it puts back,
+    # before OpenVPN starts.
+    local out fp user id
+    template_server
+    events_here
+    backup_key_set
+    menu '1\nbob\n0\n' >/dev/null
+    id=$(cn_of bob)
+    user=$(user_id bob)
+    mgr user suspend "$user" >/dev/null; rc_is 'a user is suspended' 0 "$?"
+    menu '1\ncarol\n0\n' >/dev/null
+    (cd "$E" && opened_backup "$E/backup.tar")
+    fp=$(ca_fp)
+    rm -f "$E/server/darban-denied"
+    out=$(printf '2\n' | bash "$E/manager.sh" restore "$E/backup.tar" --ca-fingerprint "$fp" 2>&1); rc_is 'the restore succeeds' 0 "$?"
+    grep -qx "$id" "$E/server/darban-denied"; rc_is 'the suspended user is refused after it' 0 "$?"
+    rc_is 'at connect' 1 "$(event connect "$id" >/dev/null; echo $?)"
 }
 test_a_certificate_signed_whose_issue_failed_is_partial() {
     # G23: signing is not the last step of an issue. A certificate the CA signed whose issue then failed is partial,

@@ -97,6 +97,10 @@ if (( events_kept )); then
     printf "  To remove them, in this order: sudo sed -i '%s' %s && sudo systemctl restart openvpn-server@server && sudo rm %s\n" \
         "$removal" "$server_conf" "$EVENT_SCRIPT"
 fi
+if [[ -e $(dirname -- "$server_conf")/darban-denied ]]; then
+    printf '\nKept: %s/darban-denied   (the profiles of suspended users, which the kept script above still refuses)\n' "$(dirname -- "$server_conf")"
+    printf '  To let them connect again, empty it: sudo rm %s/darban-denied\n' "$(dirname -- "$server_conf")"
+fi
 for name in "${hook_left[@]}"; do
     printf 'WARNING: could not remove this tool'"'"'s hook from %s/renewal/%s.conf. Delete the line "renew_hook = %s" there yourself.\n' "$LE_DIR" "$name" "$RENEW_HOOK" >&2
 done

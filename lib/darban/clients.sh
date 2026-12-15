@@ -560,6 +560,7 @@ denied_sync() {
     # list stays as it was.
     local out
     darban_failpoint denied_sync && return 1
+    if [[ ! -d $USERS_DIR ]]; then engine_deny_write; return; fi
     out=$(users_core denied 2>/dev/null) || return 1
     # shellcheck disable=SC2046 # a profile's ID has no space or glob character
     engine_deny_write $(sed -n 's/^denied\t//p' <<<"$out")
@@ -683,6 +684,11 @@ act_client_create() {
     elif [[ -n $user ]]; then
         if users_core profile-add --id "$user" --profile "$id" --ledger "$LEDGER_DIR" --name "$profile" >/dev/null 2>&1; then
             record member "$user" "$id" added
+            # A user who is suspended must not have the new profile connect.
+            if ! denied_sync; then
+                unfinished=1
+                record partial connect "$id" 'the profile is added, but the list of the connections OpenVPN refuses could not be written, so it may connect although its user is suspended: run sudo darban user suspend again'
+            fi
         else
             warn "The certificate of $name is issued, but it could not be added to its user. It connects all the same; revoke it from menu 4 if it is not wanted."
             if (( CREATE_USER_STRICT )); then unfinished=1; record partial user "$id" 'the certificate is issued, but it was not added to its user'; fi
@@ -730,7 +736,7 @@ act_user_addon() {
     # its cost. Records: client <ID> created, member <user> <ID> added, limit <user> volume|duration <value>, charge
     # <entry> <units>, partial. ACT_NOT_FOUND, ACT_INVALID, ACT_SHORT, ACT_CONFLICT, 1: nothing was changed;
     # ACT_PARTIAL: certificates were issued, or one was signed, and the add-on was not put on the user.
-    local user=$1 plan=$2 out name uname='' kind state rows valid in_use used reused client rc=0 line entry units
+    local user=$1 plan=$2 out name uname='' kind state rows valid in_use used reused client rc=0 line entry units connect_left=0
     local -a caller=() names=() ids=() core_args=()
     if [[ -n ${ADDON_CALLER:-} ]]; then caller=(--caller "$ADDON_CALLER"); fi
     ca_lock || return 1
@@ -790,9 +796,14 @@ act_user_addon() {
     done <<<"$out"
     for line in "${ids[@]}"; do record member "$user" "$line" added; done
     audit "add-on $plan put on user $user"
+    if ! denied_sync; then
+        connect_left=1
+        record partial connect "$user" 'the add-on is on the user, but the list of the connections OpenVPN refuses could not be written, so a new profile may connect although its user is suspended: run sudo darban user suspend again'
+    fi
     backup_auto "add-on put on user $user"
     ca_unlock
     backup_hooks_start
+    if (( connect_left )); then return "$ACT_PARTIAL"; fi
 }
 revoke_preconditions() {
     # revoke_preconditions <name>: all that must hold before a certificate is revoked: it is the one valid certificate of

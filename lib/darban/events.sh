@@ -454,6 +454,9 @@ sweep_unservable() {
     # The links and the files kept on the server of a profile whose user is suspended or past their time, or that is no
     # longer active (H4), under the CA lock. The link service never reads the users, so this is what ends them.
     local meta file name
+    # The list of the connections OpenVPN refuses is made again from the users: a restore, or a lost file, never leaves a
+    # suspended user connecting for long.
+    if [[ -d $USERS_DIR ]]; then denied_sync || true; fi
     for meta in "$LINK_DIR"/*.meta; do
         [[ -e $meta ]] || continue
         link_meta "$meta" && [[ -n $LM_NAME ]] || continue

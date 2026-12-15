@@ -78,7 +78,10 @@ engine_deny_write() {
     {
         printf '# darban-denied 1\n'
         if (( $# )); then printf '%s\n' "$@"; fi
-    } >"$new" && chmod 644 -- "$new" && mv -f -- "$new" "$DARBAN_DENIED" || { rm -f -- "$new"; return 1; }
+    } >"$new" && chmod 644 -- "$new" || { rm -f -- "$new"; return 1; }
+    # The same list again is not written again.
+    if cmp -s -- "$new" "$DARBAN_DENIED"; then rm -f -- "$new"; return 0; fi
+    mv -f -- "$new" "$DARBAN_DENIED" || { rm -f -- "$new"; return 1; }
 }
 engine_deny_ready() {
     # engine_deny_ready: OpenVPN runs the connection script, and the script is one that reads the list.
