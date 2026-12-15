@@ -269,8 +269,9 @@ var built = map[string]bool{
 	// G23: the agents' credit, an agent's sale (users.create, above) and the add-ons.
 	"users.addon": true, "agents.credit_get": true, "agents.credit_ledger": true, "agents.credit_add": true, "agents.set_cap": true,
 	"agents.set_plans": true,
-	// G10, part 1: suspend and resume.
-	"users.suspend": true, "users.resume": true,
+	// G10: suspend and resume, and the group actions.
+	"users.suspend": true, "users.resume": true, "groups.suspend": true, "groups.resume": true,
+	"groups.add_days": true, "groups.add_volume": true,
 	// G16 and G17: every setting, the changes of group 3 through plan, apply and confirm; the name lists and the jobs
 	// that refresh the lists.
 	"settings.plan": true, "settings.apply": true, "settings.confirm": true, "settings.pending": true, "cert.get": true,

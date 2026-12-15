@@ -4538,8 +4538,10 @@ test_next_steps_after_a_new_setup() {
 mgmt_stub() {
     # A management interface that really listens and answers with the file $E/mgmt-reply, as OpenVPN does: a banner,
     # then the reply to the one command, one connection at a time. In the file, @id:NAME@ is the ID of the client
-    # called NAME, found when it answers: a client made in the test has a random ID (#110). It ends by itself when
-    # its socket is gone or replaced.
+    # called NAME, found when it answers: a client made in the test has a random ID (#110). @asked@ is the name that
+    # came after "kill " in the command it was sent (empty for any other command), so that a reply to a kill can name the
+    # client asked about, as OpenVPN does: ERROR: common name '@asked@' not found. It ends by itself when its socket is
+    # gone or replaced.
     cat > "$E/mgmt-stub.py" <<'PY'
 import os, re, socket, subprocess, sys
 path, reply, core, ledger = sys.argv[1:5]
@@ -4574,10 +4576,12 @@ while True:
         conn.settimeout(3)
         try:
             conn.sendall(b">INFO:OpenVPN Management Interface Version 5 -- type 'help' for more info\r\n")
-            if conn.recv(1024).startswith(b'quit'):
+            first = conn.recv(1024)
+            if first.startswith(b'quit'):
                 continue
+            asked = first[5:].decode(errors='replace').strip() if first.startswith(b'kill ') else ''
             with open(reply) as handle:
-                text = re.sub(r'@id:([^@]+)@', client_id, handle.read())
+                text = re.sub(r'@id:([^@]+)@', client_id, handle.read()).replace('@asked@', asked)
             conn.sendall(text.replace('\n', '\r\n').encode())
             conn.recv(1024)
         except OSError:
@@ -7627,6 +7631,82 @@ test_suspend_and_resume_a_user() {
     touch -d '2001-01-01' "$denied"
     mgr sweep >/dev/null 2>&1
     [[ $(stat -c %Y "$denied") == "$(date -d 2001-01-01 +%s)" ]]; rc_is 'and does not write the same list again' 0 "$?"
+}
+test_group_actions_on_users() {
+    # G10: darban batch suspend|resume|add-days|add-volume, 1 to 50 users by ID, once each, under one lock, with a result for
+    # each user in the order asked. A user that fails does not stop the others; the exit status is 3 when any is not done.
+    local out rc a b c ghost=ffffffffffffffffffffffffffffffff ids i ida idb idc
+    template_server
+    events_here
+    mgr user create Ann --volume 1000 --days 30 >/dev/null; mgr user create Ben --volume 1000 --days 30 >/dev/null
+    mgr user create Cyd >/dev/null
+    a=$(user_id Ann); b=$(user_id Ben); c=$(user_id Cyd)
+    ida=$(cn_of Ann); idb=$(cn_of Ben); idc=$(cn_of Cyd)
+    items() { json_at '[r["fields"]["user"][:4] + ":" + r["fields"]["status"] + ":" + r["fields"]["reason"] for r in d["records"] if r["kind"] == "item"]'; }
+
+    out=$(cli_stdout batch suspend "$a" "$b" --json); rc=$?
+    # Without a management interface a session that is open cannot be ended, or known to be absent: that is partial, for each
+    # user, with what is left said (docs/en/usage.md); the suspension itself is done, and both are refused at connect.
+    rc_is 'a group is suspended, and its sessions could not be ended: partial, exit 3' 3 "$rc"
+    [[ $(json_at 'd["status"]' <<<"$out") == partial && $(items <<<"$out") == "['${a:0:4}:partial:-', '${b:0:4}:partial:-']" ]]; rc_is 'with a result for each user, partial' 0 "$?"
+    has 'and the record that says what is left' '"what":"session"' "$out"
+    rc_is 'the first is refused at connect all the same' 1 "$(event connect "$ida" >/dev/null; echo $?)"
+    rc_is 'and the second' 1 "$(event connect "$idb" >/dev/null; echo $?)"
+    rc_is 'and the third, who was not in it, connects' 0 "$(event connect "$idc" >/dev/null; echo $?)"
+    has 'both are suspended in the store' 'suspended' "$(users_of get --id "$a")$(users_of get --id "$b")"
+    rc_is 'a certificate of the group is not revoked' V "$(state_row "$ida")"
+
+    grep -q "user suspended: $a" "$STUB_LOG" && grep -q "user suspended: $b" "$STUB_LOG"; rc_is 'the audit names each user that was suspended' 0 "$?"
+    out=$(cli_stdout batch resume "$a" "$ghost" "$b" --json); rc=$?
+    rc_is 'a group with a user that is not there is partial, exit 3' 3 "$rc"
+    [[ $(json_at 'd["status"]' <<<"$out") == partial && $(items <<<"$out") == "['${a:0:4}:ok:-', 'ffff:failed:not_found', '${b:0:4}:ok:-']" ]]; rc_is 'each user has its own result, in the order asked' 0 "$?"
+    rc_is 'the others are resumed all the same' 0 "$(event connect "$ida" >/dev/null; echo $?)"
+    rc_is 'and the last one too' 0 "$(event connect "$idb" >/dev/null; echo $?)"
+    grep -q "user resumed: $a" "$STUB_LOG"; rc_is 'the audit names a user that was resumed' 0 "$?"
+    if grep -q "user resumed: $ghost" "$STUB_LOG"; then result 0 'and not the one that is not there'; else result 1 'and not the one that is not there'; fi
+
+    # With a management interface that says no session is open, the same suspension is whole: ok for each user.
+    mgmt_stub
+    printf "ERROR: common name '@asked@' not found\n" > "$E/mgmt-reply"
+    out=$(cli_stdout batch suspend "$a" "$b" --json); rc=$?
+    rc_is 'a group is suspended, with nothing open to end' 0 "$rc"
+    [[ $(json_at 'd["status"]' <<<"$out") == ok && $(items <<<"$out") == "['${a:0:4}:ok:-', '${b:0:4}:ok:-']" ]]; rc_is 'with a result for each user, ok' 0 "$?"
+    rc_is 'and both are refused at connect' 2 "$(( $(event connect "$ida" >/dev/null; echo $?) + $(event connect "$idb" >/dev/null; echo $?) ))"
+    cli_stdout batch resume "$a" "$b" >/dev/null
+
+    out=$(cli_stdout batch add-days "$a" "$c" "$b" --days 7 --json); rc=$?
+    rc_is 'days added to a group where one user has no time limit are partial' 3 "$rc"
+    [[ $(items <<<"$out") == "['${a:0:4}:ok:-', '${c:0:4}:failed:invalid', '${b:0:4}:ok:-']" ]]; rc_is 'the one without a limit failed, as invalid' 0 "$?"
+    has 'the first has the days' $'\tnever\t37\t' "$(users_of get --id "$a")"
+    has 'and the last one too' $'\tnever\t37\t' "$(users_of get --id "$b")"
+    grep -q "days added to user $a: 7" "$STUB_LOG"; rc_is 'the audit says whose days and how many' 0 "$?"
+    if grep -q "days added to user $c" "$STUB_LOG"; then result 0 'and does not name the user that failed'; else result 1 'and does not name the user that failed'; fi
+    out=$(cli_stdout batch add-volume "$a" "$b" --volume 500 --json); rc=$?
+    rc_is 'volume is added to a group' 0 "$rc"
+    has 'it is on the user' $'\t1500\tnever\t' "$(users_of get --id "$a")"
+
+    # Refused before anything is changed: too many users, the same user twice, a bad ID, a missing value, an option of another command.
+    ids=()
+    for i in $(seq 1 51); do ids+=("$(printf '%032x' "$i")"); done
+    out=$(mgr batch suspend "${ids[@]}"); rc_is '51 users are refused' 2 "$?"
+    out=$(mgr batch suspend "$a" "$a"); rc_is 'a user twice is refused' 2 "$?"
+    out=$(mgr batch suspend Ann); rc_is 'a name is not an ID' 2 "$?"
+    out=$(mgr batch add-days "$a"); rc_is 'add-days without --days is refused' 2 "$?"
+    out=$(mgr batch suspend "$a" --days 3); rc_is 'and --days with suspend' 2 "$?"
+    lacks 'and nothing was suspended by them' 'suspended' "$(users_of get --id "$a")"
+    ids=()
+    for i in $(seq 1 50); do ids+=("$(printf '%032x' "$i")"); done
+    out=$(cli_stdout batch resume "${ids[@]}" --json); rc=$?
+    rc_is '50 users are allowed (here none is there, so each fails and the group is partial)' 3 "$rc"
+    [[ $(json_at 'len([r for r in d["records"] if r["kind"] == "item"])' <<<"$out") == 50 ]]; rc_is 'with 50 results' 0 "$?"
+
+    # A server that cannot be managed is said in the JSON, as for user and profile, and nothing runs.
+    mv "$E/server/tls-crypt.key" "$E/tls.keep"
+    out=$(cli_stdout batch suspend "$a" --json); rc=$?
+    rc_is 'on a server with a problem nothing runs' 1 "$rc"
+    [[ $(json_at 'd["status"] + " " + d["reason"]' <<<"$out") == 'failed unavailable' ]]; rc_is 'and the JSON says so' 0 "$?"
+    mv "$E/tls.keep" "$E/server/tls-crypt.key"
+    lacks 'and the user was not suspended' 'suspended' "$(users_of get --id "$a")"
 }
 test_a_restore_keeps_a_suspended_user_refused() {
     # G10: the list of the refused connections is not part of a backup, so a restore makes it from the users it puts back,

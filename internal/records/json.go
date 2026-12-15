@@ -53,9 +53,11 @@ var Kinds = map[string][]string{
 	// The commands of users and profiles without the menu (darban user, darban profile): a user made, renamed or
 	// given a limit; a profile added to a user, renamed or removed; and what a command that stopped half way did
 	// and did not do.
-	"user":    {"id", "event"},
-	"member":  {"user", "profile", "event"},
-	"limit":   {"user", "what", "value"},
+	"user":   {"id", "event"},
+	"member": {"user", "profile", "event"},
+	"limit":  {"user", "what", "value"},
+	// darban batch (G10): one for each user asked, in the order asked: ok, partial or failed, and the reason ("-" for none).
+	"item":    {"user", "status", "reason"},
 	"partial": {"what", "id", "detail"},
 	// darban user addon (G23): the entry of the agents' credit an agent paid the add-on with, and its units.
 	"charge": {"entry", "units"},
