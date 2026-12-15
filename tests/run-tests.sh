@@ -7562,7 +7562,7 @@ test_an_addon_on_a_user() {
 test_suspend_and_resume_a_user() {
     # G10: darban user suspend refuses every active profile of the user at connect, ends their open links at once, and
     # revokes nothing; resume lets the profiles that are not revoked connect again, and brings no link back.
-    local out rc id user second third plan key denied=$E/server/darban-denied
+    local out rc id user second third plan count limits key denied=$E/server/darban-denied
     template_server
     events_here
     mgr user create Kian --volume 1000 --days 30 >/dev/null
@@ -7608,13 +7608,17 @@ test_suspend_and_resume_a_user() {
     rc_is 'and the profile is refused' 1 "$(event connect "$id" >/dev/null; echo $?)"
     out=$(mgr user suspend ffffffffffffffffffffffffffffffff); rc_is 'a user that is not there is refused' 1 "$?"
 
-    # A profile cannot be added to a suspended user at all (the action refuses), and one an add-on gives is on the list.
+    # A suspended user gets no new profile: neither by profile add, nor by an add-on that gives one. The add-on is refused
+    # with its reason, no certificate is issued, and its volume and days are not put on the user.
     out=$(mgr profile add "$user" Watch); rc_is 'a profile is not added to a suspended user' 1 "$?"
     has 'and it says why' 'is not active' "$out"
     plan=$(users_of plan-create --name 'One more' --kind addon --bytes 500 --days 7 --profiles 1 | awk -F '\t' 'NR == 1 {print $2}')
-    mgr user addon "$user" "$plan" >/dev/null 2>&1
-    users_of get --id "$user" | awk -F '\t' '$1 == "profile" && $3 == "active" {print $2}' | while read -r each; do grep -qx "$each" "$denied" || exit 1; done
-    rc_is 'every active profile of the suspended user is on the list after an add-on' 0 "$?"
+    count=$(wc -l <"$PKI/index.txt")
+    limits=$(users_of get --id "$user")
+    out=$(mgr user addon "$user" "$plan"); rc_is 'an add-on that gives a profile is refused for a suspended user' 1 "$?"
+    has 'and it says why' 'so no profile is added' "$out"
+    [[ $(wc -l <"$PKI/index.txt") == "$count" ]]; rc_is 'no certificate is issued for it' 0 "$?"
+    [[ $(users_of get --id "$user") == "$limits" ]]; rc_is 'and the user keeps their volume, days and profiles' 0 "$?"
 
     # A list that was lost, or is stale, is made again by the five-minute check; the same list is not written again.
     rm -f "$denied"
