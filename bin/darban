@@ -219,10 +219,10 @@ main() {
         SERVER_CHECK_LATER=0
     fi
     # Diagnostics, updates and removal must work on a broken server; these two cannot.
-    if [[ -n $SERVER_PROBLEM ]] && [[ $cmd == list || $cmd == repair-crl || $cmd == connected || $cmd == welcome || $cmd == enable-events || $cmd == user || $cmd == profile || $cmd == expiring ]]; then
+    if [[ -n $SERVER_PROBLEM ]] && [[ $cmd == list || $cmd == repair-crl || $cmd == connected || $cmd == welcome || $cmd == enable-events || $cmd == user || $cmd == profile || $cmd == batch || $cmd == expiring ]]; then
         # With --json, the standard output is the one document, which says that nothing was done: a program that got none
         # would have to take the command for one that stopped half way.
-        if [[ $cmd == user || $cmd == profile ]] && (( CLI_JSON )); then
+        if [[ $cmd == user || $cmd == profile || $cmd == batch ]] && (( CLI_JSON )); then
             fail "$SERVER_PROBLEM"
             cli_report "$ACT_UNAVAILABLE" '' 5>&1
             exit 1
@@ -234,7 +234,7 @@ main() {
     case $cmd in
         list) if (( LIST_JSON )); then run_action cli_list_json; else run_action scr_list; fi; exit "$ACTION_RC" ;;
         status) if (( LIST_JSON )); then run_action cli_status_json; else run_action act_health; fi; exit "$ACTION_RC" ;;
-        user|profile) cli_command || exit $?; exit 0 ;;
+        user|profile|batch) cli_command || exit $?; exit 0 ;;
         expiring) run_action cli_expiring_run; exit "$ACTION_RC" ;;
         repair-crl) run_action scr_repair_crl; exit "$ACTION_RC" ;;
         connected) run_action scr_connected; exit "$ACTION_RC" ;;
