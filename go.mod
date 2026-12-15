@@ -4,4 +4,4 @@ module github.com/MohZeh/Darban-OVPN
 // the same bytes (scripts/build-core.sh checks it).
 go 1.27.0
 
-toolchain go1.27.4
+toolchain go1.27.5
