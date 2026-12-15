@@ -90,6 +90,8 @@ func groupAction(cmd string) Handler {
 				item.Error = *reason
 				if def, ok := v1.ErrorByName(*reason); ok {
 					item.Code = def.Code
+				} else if *reason == v1.NotFound {
+					item.Code = v1.NotFoundIn(v1.AreaUser)
 				}
 			}
 			items[*user] = item

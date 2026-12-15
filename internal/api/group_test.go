@@ -112,7 +112,7 @@ func TestAGroupWithMixedResultsIsPartial(t *testing.T) {
 	if resp.Status != v1.StatusPartial || len(resp.Partial) != 2 || len(got.Users) != 4 {
 		t.Fatalf("a mixed group: %+v", resp)
 	}
-	want := []v1.GroupItem{{User: ids[0], Status: v1.StatusOK}, {User: ids[1], Status: v1.StatusFailed, Error: "not_found"},
+	want := []v1.GroupItem{{User: ids[0], Status: v1.StatusOK}, {User: ids[1], Status: v1.StatusFailed, Error: "not_found", Code: v1.NotFoundIn(v1.AreaUser)},
 		{User: ids[2], Status: v1.StatusPartial}, {User: ids[3], Status: v1.StatusFailed, Error: "invalid", Code: code(t, "invalid")}}
 	if !slices.Equal(got.Users, want) {
 		t.Errorf("the entries: %+v, want %+v", got.Users, want)

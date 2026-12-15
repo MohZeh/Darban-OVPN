@@ -7649,17 +7649,22 @@ test_group_actions_on_users() {
     has 'both are suspended in the store' 'suspended' "$(users_of get --id "$a")$(users_of get --id "$b")"
     rc_is 'a certificate of the group is not revoked' V "$(state_row "$ida")"
 
+    grep -q "user suspended: $a" "$STUB_LOG" && grep -q "user suspended: $b" "$STUB_LOG"; rc_is 'the audit names each user that was suspended' 0 "$?"
     out=$(cli_stdout batch resume "$a" "$ghost" "$b" --json); rc=$?
     rc_is 'a group with a user that is not there is partial, exit 3' 3 "$rc"
     [[ $(json_at 'd["status"]' <<<"$out") == partial && $(items <<<"$out") == "['${a:0:4}:ok:-', 'ffff:failed:not_found', '${b:0:4}:ok:-']" ]]; rc_is 'each user has its own result, in the order asked' 0 "$?"
     rc_is 'the others are resumed all the same' 0 "$(event connect "$ida" >/dev/null; echo $?)"
     rc_is 'and the last one too' 0 "$(event connect "$idb" >/dev/null; echo $?)"
+    grep -q "user resumed: $a" "$STUB_LOG"; rc_is 'the audit names a user that was resumed' 0 "$?"
+    if grep -q "user resumed: $ghost" "$STUB_LOG"; then result 0 'and not the one that is not there'; else result 1 'and not the one that is not there'; fi
 
     out=$(cli_stdout batch add-days "$a" "$c" "$b" --days 7 --json); rc=$?
     rc_is 'days added to a group where one user has no time limit are partial' 3 "$rc"
     [[ $(items <<<"$out") == "['${a:0:4}:ok:-', '${c:0:4}:failed:invalid', '${b:0:4}:ok:-']" ]]; rc_is 'the one without a limit failed, as invalid' 0 "$?"
     has 'the first has the days' $'\tnever\t37\t' "$(users_of get --id "$a")"
     has 'and the last one too' $'\tnever\t37\t' "$(users_of get --id "$b")"
+    grep -q "days added to user $a: 7" "$STUB_LOG"; rc_is 'the audit says whose days and how many' 0 "$?"
+    if grep -q "days added to user $c" "$STUB_LOG"; then result 0 'and does not name the user that failed'; else result 1 'and does not name the user that failed'; fi
     out=$(cli_stdout batch add-volume "$a" "$b" --volume 500 --json); rc=$?
     rc_is 'volume is added to a group' 0 "$rc"
     has 'it is on the user' $'\t1500\tnever\t' "$(users_of get --id "$a")"

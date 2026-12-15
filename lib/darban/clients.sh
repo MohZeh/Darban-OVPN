@@ -632,6 +632,13 @@ act_batch() {
         if (( rc == 0 )); then
             status[$id]=ok why[$id]=-
             changed+=("$id")
+            # One line for each user that was changed, so the owner can see who, as a single command writes it.
+            case $verb in
+                suspend) audit "user suspended: $id" ;;
+                resume) audit "user resumed: $id" ;;
+                add-days) audit "days added to user $id: $number" ;;
+                add-volume) audit "bytes added to user $id: $number" ;;
+            esac
             continue
         fi
         status[$id]=failed
@@ -688,7 +695,6 @@ act_batch() {
         done
     fi
     for id in "$@"; do record item "$id" "${status[$id]}" "${why[$id]:--}"; done
-    audit "group $verb: $# user(s)"
     ca_unlock
     if (( behind )); then return "$ACT_PARTIAL"; fi
     return 0
