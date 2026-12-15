@@ -331,6 +331,55 @@ func TestCheckRefuses(t *testing.T) {
 	}
 }
 
+// CheckScratch writes the same files and prints the same facts as Check, and refuses a bad archive the same way.
+func TestCheckScratchIsCheckWithoutTheSync(t *testing.T) {
+	o := fakeServer(t)
+	good, _, _ := packed(t, o)
+	wantOut, wantStage, err := check(t, good)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stage := t.TempDir()
+	var out bytes.Buffer
+	if err := CheckScratch(good, stage, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != wantOut {
+		t.Errorf("facts differ:\n%s\n%s", out.String(), wantOut)
+	}
+	files := func(root string) map[string]string {
+		got := map[string]string{}
+		filepath.Walk(root, func(p string, fi os.FileInfo, err error) error {
+			if err == nil && fi.Mode().IsRegular() {
+				b, _ := os.ReadFile(p)
+				rel, _ := filepath.Rel(root, p)
+				got[filepath.ToSlash(rel)] = string(b)
+			}
+			return nil
+		})
+		return got
+	}
+	a, b := files(stage), files(wantStage)
+	if len(a) == 0 || len(a) != len(b) {
+		t.Fatalf("%d files, want %d", len(a), len(b))
+	}
+	for n, v := range b {
+		if a[n] != v {
+			t.Errorf("%s differs", n)
+		}
+	}
+	bad := changed(t, good, false, func(ms []tarMember) []tarMember {
+		return append(ms, tarMember{&tar.Header{Name: "pki/evil.sh", Mode: 0o600, Typeflag: tar.TypeReg}, []byte("x")})
+	})
+	badStage := t.TempDir()
+	if err := CheckScratch(bad, badStage, io.Discard); err == nil || !strings.Contains(err.Error(), "not one a backup holds") {
+		t.Fatalf("got %v", err)
+	}
+	if entries, _ := os.ReadDir(badStage); len(entries) != 0 {
+		t.Errorf("a refused archive wrote %d entries", len(entries))
+	}
+}
+
 // certOf is a certificate of another CA, so the manifest's fingerprint no longer matches pki/ca.crt.
 func certOf(t *testing.T) string {
 	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

@@ -652,7 +652,7 @@ restore_preflight() {
     # CA, the server certificate to that CA and its key, the index is whole and names no certificate twice, the CRL is
     # of this CA, and the settings are ones this tool restores. Sets RESTORE_WHY when it refuses, and RESTORE_NEW_CRL
     # and RESTORE_CRL_STATE for what a restore would do about the CRL. Writes only the two files it is given. 1: refused.
-    local files=$1 conf=$2 notes=$3 now next
+    local files=$1 conf=$2 notes=$3 now next rows
     RESTORE_WHY='' RESTORE_NEW_CRL=0 RESTORE_CRL_STATE=''
     if [[ $(darban_cert_key_state "$files/pki/ca.crt" "$files/pki/private/ca.key" 2>/dev/null) != match ]]; then
         RESTORE_WHY='the CA private key in the backup does not belong to its CA certificate.'; return 1
@@ -661,9 +661,9 @@ restore_preflight() {
         || [[ $(darban_cert_key_state "$files/server/server.crt" "$files/server/server.key" 2>/dev/null) != match ]]; then
         RESTORE_WHY='the server certificate in the backup is not valid from its CA, or does not match its key.'; return 1
     fi
-    ( DARBAN_PKI=$files/pki; darban_index_rows ) >/dev/null 2>&1 || { RESTORE_WHY='the CA index in the backup cannot be read.'; return 1; }
+    rows=$( DARBAN_PKI=$files/pki; darban_index_rows 2>/dev/null ) || { RESTORE_WHY='the CA index in the backup cannot be read.'; return 1; }
     # An index that names one certificate twice says two things of it; such a backup is not restored.
-    restore_index_unique "$( DARBAN_PKI=$files/pki; darban_index_rows 2>/dev/null )" || { RESTORE_WHY='the CA index in the backup names a certificate twice.'; return 1; }
+    restore_index_unique "$rows" || { RESTORE_WHY='the CA index in the backup names a certificate twice.'; return 1; }
     # The CRL of the backup: missing, unreadable, signed by another CA, or expired; each is said apart.
     now=$(date -u +%s)
     if [[ ! -s $files/pki/crl.pem ]]; then
@@ -739,7 +739,7 @@ restore_drill() {
 }
 restore_drill_in() {
     local tar=$1 want=$2 work=$3 files=$3/files facts got
-    facts=$("$DARBAN_CORE" backup check --archive "$tar" --stage "$files" 2>&1) || { RESTORE_WHY=${facts##*REFUSED: }; return 1; }
+    facts=$("$DARBAN_CORE" backup check --scratch --archive "$tar" --stage "$files" 2>&1) || { RESTORE_WHY=${facts##*REFUSED: }; return 1; }
     got=$(sed -n 's/^ca_fingerprint=//p' <<<"$facts")
     DRILL_CREATED=$(sed -n 's/^created=//p' <<<"$facts"); DRILL_HOST=$(sed -n 's/^host=//p' <<<"$facts")
     DRILL_VERSION=$(sed -n 's/^version=//p' <<<"$facts"); DRILL_VALID=$(sed -n 's/^valid=//p' <<<"$facts")
