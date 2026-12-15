@@ -544,6 +544,7 @@ measure backup-pack "darban-core backup pack, of the whole server" 1 \
     "python3 $WORK/peak.py $WORK/pack.kib $CORE backup pack --out $out/archive.tar --inner $out/inner.json --pki $PKI --server /etc/openvpn/server --config /etc/darban --ledger $LEDGER --host scale --version scale --server-id $store/server-id --backups $store"
 measure backup-check "darban-core backup check, of that backup" 1 \
     "python3 $WORK/peak.py $WORK/check.kib $CORE backup check --archive $out/archive.tar --stage $WORK/stage"
+measure restore-check "darban restore --check, the drill of that backup" 1 "darban restore --check $out/archive.tar"
 counts=$(awk -F '\t' '$6 ~ /\/CN=/ && $1 == "V" {v++} $6 ~ /\/CN=/ && $1 == "R" {r++} END {printf "valid=%d revoked=%d", v, r}' "$PKI/index.txt")
 got=$(grep -E '^(valid|revoked)=' "$WORK/backup-check.1.log" | paste -sd ' ')
 [[ $got == "$counts" ]] || { cat "$WORK/backup-check.1.log"; echo "FAIL: the check of the backup counts $got, not $counts."; exit 1; }

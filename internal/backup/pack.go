@@ -340,6 +340,11 @@ func writeArchive(f *os.File, manifest []byte, sources []source, now time.Time) 
 
 // writeNew writes a file that is not there yet, readable by root only, and syncs it.
 func writeNew(path string, data []byte) error {
+	return writeFile(path, data, true)
+}
+
+// writeFile is writeNew, with the sync optional.
+func writeFile(path string, data []byte, durable bool) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
@@ -348,9 +353,11 @@ func writeNew(path string, data []byte) error {
 		f.Close()
 		return err
 	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		return err
+	if durable {
+		if err := f.Sync(); err != nil {
+			f.Close()
+			return err
+		}
 	}
 	return f.Close()
 }

@@ -317,6 +317,8 @@ The tool offers to install the small `age` package the first time.
 
 **Write the CA fingerprint down.** **Back up the CA now** and **Diagnostics** show it. A restore asks for it, or for a profile from one of your devices, because it must know the right CA from something outside the backup.
 
+**The restore drill.** Before a backup is locked, the tool restores its tar into a temporary folder and checks it as a restore would: the CA key belongs to its CA, the server certificate is of that CA and matches its key, the CA index is whole, the CRL is signed by the CA, and no profile is held by two users. The folder is readable by root only and is removed afterwards, even when the drill stops half way. A backup that passed says so. A backup whose drill failed is **kept anyway**, since a doubtful backup is better than none; the reason is shown and written to the audit log, **Diagnostics** warn until a later backup passes, and that time the older backups are **not** deleted, so a good one is never pushed out by a bad one. The server cannot open a locked backup, so the drill can only run at this moment.
+
 **Hooks.** After each backup, every program in `/etc/darban/backup-hooks/` gets the paths of the archive and its manifest, and nothing else. Only root's own files with mode 700 run, in a folder with mode 700, two minutes at most each; one that does not stop then is killed. A hook that fails never fails the backup; **Diagnostics** name it. Ready-made hooks for Telegram, email or cloud storage come in v1.1.
 
 ### Restore
@@ -332,6 +334,14 @@ sudo darban restore darban-pki.tar --ca-fingerprint <the SHA-256 fingerprint you
 ```
 
 Instead of the fingerprint, `--ca-from client.ovpn` takes the CA from a profile of one of your devices. On a new server, set the server up first as usual; the restore then replaces its new CA.
+
+**Try a backup first.** After you open a backup on your computer, you can try it without restoring anything:
+
+```bash
+sudo darban restore --check darban-pki.tar --ca-fingerprint <the SHA-256 fingerprint you wrote down>
+```
+
+It runs the same checks as a restore, in a temporary folder that is removed afterwards, and prints what it checked. It changes nothing on the server, takes no journal, and works while OpenVPN is running. `--ca-from client.ovpn` works too, and without either the CA is not compared with one from outside the backup. The exit status is 0 for a good backup, 1 for a bad one, and 2 for a wrong command. It does not look at what only a restore can know: whether this server has issued or revoked clients after the backup, and whether its users clash with the backup's.
 
 **The server address.** A backup holds the settings of the server it was made on, its address among them. When that address is not one of this server's own, the restore says so before it asks, and **Diagnostics** warn until you change it under **Settings › Server address**. Then send each profile again: one made with the old address connects to the old server. Behind NAT, where the public address of this server is on none of its interfaces, the tool cannot tell, and says nothing.
 

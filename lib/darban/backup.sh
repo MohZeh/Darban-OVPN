@@ -48,12 +48,15 @@ backup_make() {
     # backup_make <auto|now> <reason>: one backup, locked with the backup key, under the CA lock the caller holds, so
     # the index, the serial, the CRL and the certificates are of one moment. An automatic one is skipped when nothing
     # changed since the newest. Sets BACKUP_MADE to the archive, empty when skipped; BACKUP_WHY when it fails.
-    # A backup locked with a passphrase is backup_make_passphrase: age asks for it on the terminal.
+    # A backup locked with a passphrase is backup_make_passphrase: age asks for it on the terminal. Before it is
+    # locked, a drill restores its tar into a temporary folder (backup_drill); a drill that fails does not stop the
+    # backup, backup_place says so.
     local mode=$1 reason=$2 recipient tmp
-    BACKUP_MADE='' BACKUP_WHY=''
+    BACKUP_MADE='' BACKUP_WHY='' BACKUP_DRILL='' BACKUP_DRILL_WHY=''
     recipient=$(backup_recipient) || { BACKUP_WHY='no backup key is set'; return 1; }
     backup_pack "$mode" tmp || return 1
     [[ -n $tmp ]] || return 0
+    backup_drill "$tmp"
     if ! age -r "$recipient" -o "$tmp/archive.tar.age" "$tmp/archive.tar" </dev/null; then
         rm -rf -- "$tmp"; BACKUP_WHY='age did not encrypt it'; return 1
     fi
@@ -62,10 +65,22 @@ backup_make() {
 backup_make_passphrase() {
     # backup_make_passphrase <reason>: backup_make now, locked with a passphrase that age asks for on the terminal.
     local reason=$1 tmp
-    BACKUP_MADE='' BACKUP_WHY=''
+    BACKUP_MADE='' BACKUP_WHY='' BACKUP_DRILL='' BACKUP_DRILL_WHY=''
     backup_pack now tmp || return 1
+    backup_drill "$tmp"
     if ! age -p -o "$tmp/archive.tar.age" "$tmp/archive.tar" </dev/tty; then rm -rf -- "$tmp"; BACKUP_WHY='age did not encrypt it'; return 1; fi
     backup_place "$tmp" passphrase "$reason"
+}
+backup_drill() {
+    # backup_drill <folder of backup_pack>: the restore drill on the tar, before age locks it: the server has no key to
+    # open a locked archive, so this is the one moment it can be read. It writes only in a folder of its own, which it
+    # removes. Sets BACKUP_DRILL to ok or failed, and BACKUP_DRILL_WHY, on one line, when it failed.
+    BACKUP_DRILL=ok BACKUP_DRILL_WHY=''
+    if ! restore_drill "$1/archive.tar" '' "$1"; then
+        BACKUP_DRILL=failed
+        BACKUP_DRILL_WHY=${RESTORE_WHY//[$'\n\r']/ }
+        BACKUP_DRILL_WHY=${BACKUP_DRILL_WHY%.}
+    fi
 }
 backup_pack() {
     # backup_pack <auto|now> <variable>: the archive of a backup, not yet locked, as archive.tar in a new folder of
@@ -112,9 +127,18 @@ backup_place() {
     for link in tar.age manifest.json; do
         ln -sfn -- "$name.$link" "$PKI_BACKUP_DIR/.latest.$link" && mv -T -f -- "$PKI_BACKUP_DIR/.latest.$link" "$PKI_BACKUP_DIR/latest.$link"
     done
-    backup_prune "$name.tar.age"
     BACKUP_MADE=$PKI_BACKUP_DIR/$name.tar.age
     audit "CA backup made: $name.tar.age ($reason)"
+    if [[ ${BACKUP_DRILL:-} == failed ]]; then
+        # A doubtful backup is better than none: it is kept, and nothing older is pruned, so a good one is never pushed
+        # out by it. The mark stays until a drill passes.
+        printf '%s %s\n' "$(date -u +%s)" "$BACKUP_DRILL_WHY" >"$PKI_BACKUP_DIR/.drill-failed" 2>/dev/null || true
+        audit "CA backup drill failed: $name.tar.age: $BACKUP_DRILL_WHY"
+        warn "The restore drill of the new backup failed: $BACKUP_DRILL_WHY. The backup is kept, and the older ones are not deleted. See: sudo darban status"
+    else
+        rm -f -- "$PKI_BACKUP_DIR/.drill-failed"
+        backup_prune "$name.tar.age"
+    fi
 }
 backup_prune() {
     # backup_prune <the archive just made>: only after a new backup worked. The newest PKI_BACKUPS_KEPT stay, by the
@@ -235,6 +259,11 @@ backup_report() {
     local file=$1 manifest home name
     manifest=${file%.tar.age}.manifest.json
     ok "Backup made: $file"
+    if [[ ${BACKUP_DRILL:-} == ok ]]; then
+        ok 'Restore drill passed: a restore of this backup, tried in a temporary folder before it was locked, would not stumble.'
+    elif [[ ${BACKUP_DRILL:-} == failed ]]; then
+        warn "Restore drill failed: $BACKUP_DRILL_WHY. The backup is kept, and the older ones are not deleted. Do not rely on it alone."
+    fi
     kv Manifest "$manifest"
     kv 'CA fingerprint' "$(ca_fingerprint_label)"
     info 'Write the fingerprint down: a restore asks for it, or for a profile from one of your devices.'
@@ -293,6 +322,10 @@ backup_health() {
     if [[ -f $PKI_BACKUP_DIR/.failed ]]; then
         read -r _ value <"$PKI_BACKUP_DIR/.failed" || value=''
         check warn "The last automatic backup failed: $(safe_text "${value:-unknown}") $S_ARROW Maintenance $S_CRUMB 4"
+    fi
+    if [[ -f $PKI_BACKUP_DIR/.drill-failed ]]; then
+        read -r _ value <"$PKI_BACKUP_DIR/.drill-failed" || value=''
+        check warn "The restore drill of the newest backup failed: $(safe_text "${value:-unknown}"). It is kept, and the older backups are not deleted until a drill passes $S_ARROW Maintenance $S_CRUMB 4"
     fi
     if [[ -f $PKI_BACKUP_DIR/.hooks-failed ]]; then
         read -r _ value <"$PKI_BACKUP_DIR/.hooks-failed" || value=''
