@@ -116,7 +116,10 @@ func (f *rateFile) Validate() error {
 
 // take takes one token from key's bucket of rate r, or refuses with ErrQuota until the bucket has one again. The
 // file is small, and held under its lock only for one read and one write.
-func (s *Service) take(key string, r rate) error {
+func (s *Service) take(key string, r rate) error { return s.takeN(key, r, 1) }
+
+// takeN takes n tokens at once, or none: a request that counts for several (a group action) is refused whole.
+func (s *Service) takeN(key string, r rate, n float64) error {
 	if key == "" {
 		return nil
 	}
@@ -168,9 +171,9 @@ func (s *Service) take(key string, r rate) error {
 	elapsed := float64(max(now-mine.At, 0)) / 1000
 	mine.Tokens = math.Min(r.Burst, mine.Tokens+elapsed*r.PerSecond)
 	mine.At = now
-	refused := mine.Tokens < 1
+	refused := mine.Tokens < n
 	if !refused {
-		mine.Tokens--
+		mine.Tokens -= n
 	}
 	out, err := json.Marshal(f)
 	if err != nil {
@@ -180,7 +183,7 @@ func (s *Service) take(key string, r rate) error {
 		return err
 	}
 	if refused {
-		wait := math.Ceil((1 - mine.Tokens) / r.PerSecond)
+		wait := math.Ceil((n - mine.Tokens) / r.PerSecond)
 		return &limited{err: fmt.Errorf("%w: ask again in %.0f seconds", ErrQuota, wait), until: now/1000 + int64(wait)}
 	}
 	return nil

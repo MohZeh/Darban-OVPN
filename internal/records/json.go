@@ -56,6 +56,8 @@ var Kinds = map[string][]string{
 	"user":    {"id", "event"},
 	"member":  {"user", "profile", "event"},
 	"limit":   {"user", "what", "value"},
+	// darban group (G10): one for each user asked, in the order asked: ok, partial or failed, and the reason ("-" for none).
+	"item":    {"user", "status", "reason"},
 	"partial": {"what", "id", "detail"},
 	// darban user addon (G23): the entry of the agents' credit an agent paid the add-on with, and its units.
 	"charge": {"entry", "units"},

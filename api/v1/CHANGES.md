@@ -197,3 +197,13 @@ why, and that the panel agreed. Additions are written here too. After `v1.1.0` t
   removed (`links`), or whose refused-connection list could not be written, or is not read by a server whose
   connection events are off (`connect`), is `partial` with that `what`, never `ok` and never `failed`; the same
   request again finishes it. This is an addition; the panel's agreement is asked in the pull request.
+
+- G10 part 2 (#114), the group actions `groups.suspend`, `groups.resume`, `groups.add_days` and `groups.add_volume` are
+  verbs, for the owner and operators only (an agent, a viewer and a buyer get `role_forbidden`). No type changed. A group
+  is 1 to 50 users, each by ID and once; 51, none, a repeated or malformed ID, or a value out of range is `invalid`
+  before anything changes. They run under one lock, and `result.users` has an entry for each user in the order asked:
+  `ok`, `partial` (done, with something left: a session, a link or the list of refused connections) or `failed` with its
+  `error` and `code`. A user that fails does not stop the others. The whole response is `ok` when every user is `ok`,
+  and `partial` when some are not, with `partial` naming what is left. A group counts against the person's rate limit as
+  one request for each user, and is refused whole with `quota_exhausted` when the bucket is short. There is no group
+  revoke and no group renew. This is an addition; the panel's agreement is asked in the pull request.

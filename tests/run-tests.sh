@@ -7628,6 +7628,57 @@ test_suspend_and_resume_a_user() {
     mgr sweep >/dev/null 2>&1
     [[ $(stat -c %Y "$denied") == "$(date -d 2001-01-01 +%s)" ]]; rc_is 'and does not write the same list again' 0 "$?"
 }
+test_group_actions_on_users() {
+    # G10: darban group suspend|resume|add-days|add-volume, 1 to 50 users by ID, once each, under one lock, with a result for
+    # each user in the order asked. A user that fails does not stop the others; the exit status is 3 when any is not done.
+    local out rc a b c ghost=ffffffffffffffffffffffffffffffff ids i ida idb idc
+    template_server
+    events_here
+    mgr user create Ann --volume 1000 --days 30 >/dev/null; mgr user create Ben --volume 1000 --days 30 >/dev/null
+    mgr user create Cyd >/dev/null
+    a=$(user_id Ann); b=$(user_id Ben); c=$(user_id Cyd)
+    ida=$(cn_of Ann); idb=$(cn_of Ben); idc=$(cn_of Cyd)
+    items() { json_at '[r["fields"]["user"][:4] + ":" + r["fields"]["status"] + ":" + r["fields"]["reason"] for r in d["records"] if r["kind"] == "item"]'; }
+
+    out=$(cli_stdout group suspend "$a" "$b" --json); rc=$?
+    rc_is 'a group is suspended' 0 "$rc"
+    [[ $(json_at 'd["status"]' <<<"$out") == ok && $(items <<<"$out") == "['${a:0:4}:ok:-', '${b:0:4}:ok:-']" ]]; rc_is 'with a result for each user, ok' 0 "$?"
+    rc_is 'the first is refused at connect' 1 "$(event connect "$ida" >/dev/null; echo $?)"
+    rc_is 'and the second' 1 "$(event connect "$idb" >/dev/null; echo $?)"
+    rc_is 'and the third, who was not in it, connects' 0 "$(event connect "$idc" >/dev/null; echo $?)"
+    has 'both are suspended in the store' 'suspended' "$(users_of get --id "$a")$(users_of get --id "$b")"
+    rc_is 'a certificate of the group is not revoked' V "$(state_row "$ida")"
+
+    out=$(cli_stdout group resume "$a" "$ghost" "$b" --json); rc=$?
+    rc_is 'a group with a user that is not there is partial, exit 3' 3 "$rc"
+    [[ $(json_at 'd["status"]' <<<"$out") == partial && $(items <<<"$out") == "['${a:0:4}:ok:-', 'ffff:failed:not_found', '${b:0:4}:ok:-']" ]]; rc_is 'each user has its own result, in the order asked' 0 "$?"
+    rc_is 'the others are resumed all the same' 0 "$(event connect "$ida" >/dev/null; echo $?)"
+    rc_is 'and the last one too' 0 "$(event connect "$idb" >/dev/null; echo $?)"
+
+    out=$(cli_stdout group add-days "$a" "$c" "$b" --days 7 --json); rc=$?
+    rc_is 'days added to a group where one user has no time limit are partial' 3 "$rc"
+    [[ $(items <<<"$out") == "['${a:0:4}:ok:-', '${c:0:4}:failed:invalid', '${b:0:4}:ok:-']" ]]; rc_is 'the one without a limit failed, as invalid' 0 "$?"
+    has 'the first has the days' $'\tnever\t37\t' "$(users_of get --id "$a")"
+    has 'and the last one too' $'\tnever\t37\t' "$(users_of get --id "$b")"
+    out=$(cli_stdout group add-volume "$a" "$b" --volume 500 --json); rc=$?
+    rc_is 'volume is added to a group' 0 "$rc"
+    has 'it is on the user' $'\t1500\tnever\t' "$(users_of get --id "$a")"
+
+    # Refused before anything is changed: too many users, the same user twice, a bad ID, a missing value, an option of another command.
+    ids=()
+    for i in $(seq 1 51); do ids+=("$(printf '%032x' "$i")"); done
+    out=$(mgr group suspend "${ids[@]}"); rc_is '51 users are refused' 2 "$?"
+    out=$(mgr group suspend "$a" "$a"); rc_is 'a user twice is refused' 2 "$?"
+    out=$(mgr group suspend Ann); rc_is 'a name is not an ID' 2 "$?"
+    out=$(mgr group add-days "$a"); rc_is 'add-days without --days is refused' 2 "$?"
+    out=$(mgr group suspend "$a" --days 3); rc_is 'and --days with suspend' 2 "$?"
+    lacks 'and nothing was suspended by them' 'suspended' "$(users_of get --id "$a")"
+    ids=()
+    for i in $(seq 1 50); do ids+=("$(printf '%032x' "$i")"); done
+    out=$(cli_stdout group resume "${ids[@]}" --json); rc=$?
+    rc_is '50 users are allowed (here none is there, so each fails and the group is partial)' 3 "$rc"
+    [[ $(json_at 'len([r for r in d["records"] if r["kind"] == "item"])' <<<"$out") == 50 ]]; rc_is 'with 50 results' 0 "$?"
+}
 test_a_restore_keeps_a_suspended_user_refused() {
     # G10: the list of the refused connections is not part of a backup, so a restore makes it from the users it puts back,
     # before OpenVPN starts.

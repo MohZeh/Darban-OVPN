@@ -610,6 +610,89 @@ act_user_suspend() {
     if (( left )); then return "$ACT_PARTIAL"; fi
     return 0
 }
+act_group() {
+    # act_group <suspend|resume|add-days|add-volume> <the number to add, or ''> <user ID>...: one action on each user, under
+    # one CA lock, and a result for each, in the order asked (record item <user> ok|partial|failed <reason or ->). A user
+    # that fails does not stop the others. A suspension writes the list of refused connections once for the group, then
+    # ends the sessions and removes the links of every user it suspended; a resume writes it once. Whatever is not done
+    # for a user is partial <what> <user> <detail>, and the status is ACT_PARTIAL as soon as one user is not ok.
+    # 1: nothing was done (the lock).
+    local verb=$1 number=$2 id out rc line kind state p behind=0
+    local -A status=() why=()
+    local -a changed=() active=()
+    shift 2
+    ca_lock || return 1
+    for id in "$@"; do
+        rc=0
+        case $verb in
+            add-days) out=$(users_core add-days --id "$id" --days "$number" 2>&1) || rc=$? ;;
+            add-volume) out=$(users_core add-volume --id "$id" --bytes "$number" 2>&1) || rc=$? ;;
+            *) out=$(users_core "$verb" --id "$id" 2>&1) || rc=$? ;;
+        esac
+        if (( rc == 0 )); then
+            status[$id]=ok why[$id]=-
+            changed+=("$id")
+            continue
+        fi
+        status[$id]=failed
+        case $out in
+            'REFUSED: not_found'*) why[$id]=not_found ;;
+            REFUSED:*) why[$id]=invalid ;;
+            *) why[$id]=internal ;;
+        esac
+        record partial user "$id" "not done: ${why[$id]}"
+        behind=1
+    done
+    if [[ $verb == suspend || $verb == resume ]] && (( ${#changed[@]} )); then
+        # Once for the group, and before any session is ended.
+        p=''
+        if ! denied_sync; then
+            p='the list of the connections OpenVPN refuses could not be written: run the same command again'
+        elif [[ $verb == suspend ]] && ! engine_deny_ready; then
+            p='the connection events are not on in OpenVPN, so a new connection is not refused: turn them on in Settings, then run the same command again'
+        fi
+        if [[ -n $p ]]; then
+            for id in "${changed[@]}"; do
+                status[$id]=partial
+                record partial connect "$id" "$p"
+            done
+            behind=1
+        fi
+    fi
+    if [[ $verb == suspend ]]; then
+        for id in "${changed[@]}"; do
+            active=()
+            if out=$(users_core get --id "$id" 2>/dev/null); then
+                while IFS=$'\t' read -r kind line state _; do
+                    if [[ $kind == profile && $state == active ]]; then active+=("$line"); fi
+                done <<<"$out"
+            else
+                status[$id]=partial
+                record partial session "$id" 'the user is suspended, but their profiles could not be read, so their links and sessions were not ended: run the same command again'
+                behind=1
+            fi
+            for line in "${active[@]}"; do
+                if ! remove_links_for "$line"; then
+                    status[$id]=partial
+                    record partial links "$line" 'the user is suspended, but some of its links are still open: sudo darban repair-crl'
+                    behind=1
+                fi
+                rc=0
+                act_session_end "$line" || rc=$?
+                if (( rc == ACT_PARTIAL )); then
+                    status[$id]=partial
+                    record partial session "$line" 'the user is suspended, but a connection of this profile could not be ended, and may last until OpenVPN restarts'
+                    behind=1
+                fi
+            done
+        done
+    fi
+    for id in "$@"; do record item "$id" "${status[$id]}" "${why[$id]:--}"; done
+    audit "group $verb: $# user(s)"
+    ca_unlock
+    if (( behind )); then return "$ACT_PARTIAL"; fi
+    return 0
+}
 act_client_create() {
     # act_client_create <name> <1 when the name was used before, 0 when not, or auto> [<user> <profile name>]: makes the
     # record of a new client under a random ID, with its name and the CA that issues it, then the certificate and the

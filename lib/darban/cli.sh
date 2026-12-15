@@ -24,6 +24,10 @@ Usage: darban user create NAME [--plan ID] [--volume BYTES] [--days N] [--reset 
        darban user addon USER PLAN [--caller CALLER]
        darban user suspend USER
        darban user resume USER
+       darban group suspend USER...
+       darban group resume USER...
+       darban group add-days --days N USER...
+       darban group add-volume --volume BYTES USER...
        darban profile add USER [NAME]
        darban profile rename PROFILE NAME [--user USER]
        darban profile revoke PROFILE --yes [--user USER]
@@ -37,6 +41,8 @@ USER is a user's ID, or its name when exactly one user has it; PROFILE is a prof
 user's profiles. Revoking and removing a profile are permanent, so they need --yes.
 Suspending a user refuses all their profiles at connect, ends their sessions and removes their open links, and revokes
 nothing; resuming lets the profiles that are not revoked connect again, and brings no link back.
+A group is 1 to 50 users, each by ID and once, under one lock; each user has a result of its own, and the exit status is 3 when
+any of them is not done.
 PERSON is an agent's or a buyer's ID. CALLER is for the machine interface: who asked, checked again as it checked them:
 root (the default), sales, panel:PERSON or telegram:PERSON. An agent sells their own user from a plan opened for them,
 and puts an add-on opened for them on one of their own users; both cost them the plan's units.
@@ -67,7 +73,7 @@ cli_parse() {
     case ${1:-} in -h|--help|help) cli_usage; exit 0 ;; esac
     CLI_JSON=0 CLI_YES=0 CLI_PLAN='' CLI_VOLUME='' CLI_DAYS='' CLI_RESET='' CLI_START='' CLI_PROTOCOL=auto CLI_USER_REF=''
     CLI_LIFETIME='' CLI_OWNER='' CLI_PROFILE_NAME='' CLI_CALLER='' CLI_ADDON=''
-    CLI_REF='' CLI_NAME='' CLI_NUMBER='' CLI_GIVEN='' CLI_COMMAND=$group
+    CLI_REF='' CLI_NAME='' CLI_NUMBER='' CLI_GIVEN='' CLI_COMMAND=$group CLI_IDS=()
     if [[ $group != expiring ]]; then
         verb=${1:-}
         if (( $# )); then shift; fi
@@ -136,6 +142,22 @@ cli_parse() {
             cli_allow || return 2
             (( ${#words[@]} == 1 )) || { cli_bad "$CLI_COMMAND takes the user."; return 2; }
             CLI_REF=${words[0]} ;;
+        'group suspend'|'group resume'|'group add-days'|'group add-volume')
+            case $CLI_COMMAND in
+                'group add-days') cli_allow days || return 2
+                    if [[ -z $CLI_DAYS ]] || (( 10#$CLI_DAYS < 1 || 10#$CLI_DAYS > 36500 )); then cli_bad 'group add-days needs --days, from 1 to 36500.'; return 2; fi
+                    CLI_NUMBER=$(( 10#$CLI_DAYS )) ;;
+                'group add-volume') cli_allow volume || return 2
+                    if [[ -z $CLI_VOLUME ]] || [[ $CLI_VOLUME =~ ^0+$ ]]; then cli_bad 'group add-volume needs --volume, a number of bytes above 0.'; return 2; fi
+                    CLI_NUMBER=$CLI_VOLUME ;;
+                *) cli_allow || return 2 ;;
+            esac
+            if (( ${#words[@]} < 1 || ${#words[@]} > 50 )); then cli_bad "$CLI_COMMAND takes 1 to 50 users."; return 2; fi
+            for arg in "${words[@]}"; do
+                [[ $arg =~ ^[0-9a-f]{32}$ ]] || { cli_bad "$CLI_COMMAND takes users by ID: 32 hexadecimal digits."; return 2; }
+            done
+            if (( $(printf '%s\n' "${words[@]}" | sort -u | wc -l) != ${#words[@]} )); then cli_bad "$CLI_COMMAND takes each user once."; return 2; fi
+            CLI_IDS=("${words[@]}") ;;
         'user add-days'|'user add-volume')
             cli_allow || return 2
             (( ${#words[@]} == 2 )) || { cli_bad "$CLI_COMMAND takes the user and a number."; return 2; }
@@ -279,6 +301,10 @@ cli_do_user_resume() {
     cli_find_user "$CLI_REF" || return
     act_user_suspend "$CLI_USER_ID" resume
 }
+cli_do_group_suspend() { users_ready || true; act_group suspend '' "${CLI_IDS[@]}"; }
+cli_do_group_resume() { users_ready || true; act_group resume '' "${CLI_IDS[@]}"; }
+cli_do_group_add_days() { users_ready || true; act_group add-days "$CLI_NUMBER" "${CLI_IDS[@]}"; }
+cli_do_group_add_volume() { users_ready || true; act_group add-volume "$CLI_NUMBER" "${CLI_IDS[@]}"; }
 cli_do_user_add_days() {
     users_ready || true
     cli_find_user "$CLI_REF" || return
@@ -416,6 +442,7 @@ cli_report() {
             client) ok "Certificate $a: $b." ;;
             member) ok "Profile $b of user $a: $c." ;;
             limit) ok "User $a: $b is now $c." ;;
+            item) if [[ $c == - ]]; then ok "User $a: $b."; else warn "User $a: $b ($c)."; fi ;;
             charge) ok "$b units taken from the agent's credit (entry $a)." ;;
             revoked) ok "Revoked: $(safe_text "$(client_label "$a")")." ;;
             share) ok "Link $a, until $(date -u -d "@$b" '+%Y-%m-%d %H:%M UTC' 2>/dev/null || printf '%s' "$b"): $c" ;;
