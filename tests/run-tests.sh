@@ -8424,6 +8424,13 @@ test_restore_check_tries_a_backup_and_changes_nothing() {
     [[ $(drill_leftovers) == 0 ]]; rc_is 'the temporary folder is gone after each' 0 "$?"
     lacks 'OpenVPN was not touched' 'systemctl' "$(cat "$STUB_LOG")"
     out=$(restore_run --check "$E/backup.tar" --accept-unverified); rc_is 'an option of a job is wrong usage' 2 "$?"
+    # A drill that was killed leaves its folder; the next --check removes an old one and not a new one.
+    mkdir -m 700 "$E/varlib/.drill.OLDOLD01" "$E/varlib/.drill.NEWNEW01"
+    touch -d '2 hours ago' "$E/varlib/.drill.OLDOLD01"
+    out=$(restore_run --check "$E/backup.tar"); rc_is 'a check after a killed one passes' 0 "$?"
+    ok_if 'an old leftover is removed' test ! -e "$E/varlib/.drill.OLDOLD01"
+    ok_if 'a new one is left alone' test -d "$E/varlib/.drill.NEWNEW01"
+    rm -rf "$E/varlib/.drill.NEWNEW01"
 }
 
 test_each_backup_is_tried_before_it_is_locked() {

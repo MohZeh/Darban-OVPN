@@ -758,6 +758,9 @@ restore_check_command() {
     restore_anchor "$2" "$3" no || return $?
     base=${DARBAN_RESTORE_JOURNAL%/*}
     install -d -m 700 "$base" || { fail "$base cannot be made."; return 1; }
+    # A drill that was killed leaves its folder, with the CA key in the clear, and nothing else removes it. One of root's
+    # own, more than an hour old, so that a drill running at the same time is not touched.
+    find "$base" -maxdepth 1 -type d -name '.drill.????????' -user root -mmin +60 -exec rm -rf -- {} + 2>/dev/null || true
     if ! restore_drill "$file" "$RESTORE_ANCHOR" "$base"; then
         fail "This backup would not restore: $RESTORE_WHY"
         info 'Nothing on this server was changed.'
