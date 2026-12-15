@@ -22,8 +22,12 @@ func TestSuspendAndResume(t *testing.T) {
 		t.Fatalf("nobody is suspended: %v %v", denied, err)
 	}
 
+	before, err := s.Read(u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	got, err := s.Suspend(root, u.ID)
-	if err != nil || got.Status != Suspended || got.Version != u.Version+1 {
+	if err != nil || got.Status != Suspended || got.Version != before.Version+1 {
 		t.Fatalf("suspend: %+v %v", got, err)
 	}
 	for _, p := range []string{a, b} {
