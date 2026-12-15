@@ -7562,7 +7562,7 @@ test_an_addon_on_a_user() {
 test_suspend_and_resume_a_user() {
     # G10: darban user suspend refuses every active profile of the user at connect, ends their open links at once, and
     # revokes nothing; resume lets the profiles that are not revoked connect again, and brings no link back.
-    local out rc id user second third fourth plan key denied=$E/server/darban-denied
+    local out rc id user second third plan key denied=$E/server/darban-denied
     template_server
     events_here
     mgr user create Kian --volume 1000 --days 30 >/dev/null
@@ -7608,11 +7608,9 @@ test_suspend_and_resume_a_user() {
     rc_is 'and the profile is refused' 1 "$(event connect "$id" >/dev/null; echo $?)"
     out=$(mgr user suspend ffffffffffffffffffffffffffffffff); rc_is 'a user that is not there is refused' 1 "$?"
 
-    # A profile put on a suspended user is refused too, at once; so is one an add-on gives.
-    mgr profile add "$user" Watch >/dev/null; rc_is 'a profile is added to the suspended user' 0 "$?"
-    fourth=$(users_of get --id "$user" | awk -F '\t' '$1 == "profile" && $5 == "Watch" {print $2}')
-    grep -qx "$fourth" "$denied"; rc_is 'the new profile is on the list' 0 "$?"
-    rc_is 'and refused at connect' 1 "$(event connect "$fourth" >/dev/null; echo $?)"
+    # A profile cannot be added to a suspended user at all (the action refuses), and one an add-on gives is on the list.
+    out=$(mgr profile add "$user" Watch); rc_is 'a profile is not added to a suspended user' 1 "$?"
+    has 'and it says why' 'is not active' "$out"
     plan=$(users_of plan-create --name 'One more' --kind addon --bytes 500 --days 7 --profiles 1 | awk -F '\t' 'NR == 1 {print $2}')
     mgr user addon "$user" "$plan" >/dev/null 2>&1
     users_of get --id "$user" | awk -F '\t' '$1 == "profile" && $3 == "active" {print $2}' | while read -r each; do grep -qx "$each" "$denied" || exit 1; done
