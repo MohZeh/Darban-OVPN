@@ -122,7 +122,7 @@ Commands:
   persons    the persons of the web panel: persons list | add-owner [--setup-link] | reset-password ID
              | reset-2fa ID
   user       users without the menu: user create | rename | add-days | add-volume | addon | suspend | resume (darban user --help)
-  group      one action on up to 50 users at once: group suspend | resume | add-days | add-volume (darban group --help)
+  batch      one action on up to 50 users at once: batch suspend | resume | add-days | add-volume (darban batch --help)
   profile    their profiles without the menu: profile add | rename | revoke | remove | share (darban profile --help)
   expiring   what expires soon: certificates, and the time limits of users; --days N
   (the commands above that change something, and expiring, print JSON with --json; exit status 0 done, 1 failed,
@@ -189,7 +189,7 @@ main() {
                 exit "$ACTION_RC" ;;
             # The commands without the menu (lib/darban/cli.sh). They take the rest of the line as their own, and read it
             # before anything else is: a mistake in it is exit status 2, whatever the server is.
-            user|profile|group|expiring)
+            user|profile|batch|expiring)
                 cmd=$1
                 shift
                 cli_parse "$cmd" "$@" || exit $?

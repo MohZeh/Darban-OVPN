@@ -610,8 +610,8 @@ act_user_suspend() {
     if (( left )); then return "$ACT_PARTIAL"; fi
     return 0
 }
-act_group() {
-    # act_group <suspend|resume|add-days|add-volume> <the number to add, or ''> <user ID>...: one action on each user, under
+act_batch() {
+    # act_batch <suspend|resume|add-days|add-volume> <the number to add, or ''> <user ID>...: one action on each user, under
     # one CA lock, and a result for each, in the order asked (record item <user> ok|partial|failed <reason or ->). A user
     # that fails does not stop the others. A suspension writes the list of refused connections once for the group, then
     # ends the sessions and removes the links of every user it suspended; a resume writes it once. Whatever is not done

@@ -11,7 +11,7 @@ import (
 )
 
 // The group actions (G10): groups.suspend, groups.resume, groups.add_days and groups.add_volume, for the owner and
-// operators only. At most MaxGroup users, each once, by ID; darban group runs them all under one CA lock, and gives a
+// operators only. At most MaxGroup users, each once, by ID; darban batch runs them all under one CA lock, and gives a
 // result for each user in the order asked. A user that fails does not stop the others. The whole call is ok when every
 // user is ok, and partial when some are not; each user's own entry says why. A suspension writes the list of refused
 // connections once for the whole group, before any session is ended. A group counts against the person's rate limit as
@@ -71,7 +71,7 @@ func groupAction(cmd string) Handler {
 				return Outcome{}, err
 			}
 		}
-		partial, records, err := h.darban("group", cmd, opts, ids...)
+		partial, records, err := h.darban("batch", cmd, opts, ids...)
 		if err != nil {
 			return Outcome{}, err
 		}
@@ -106,7 +106,7 @@ func groupAction(cmd string) Handler {
 			out.Users = append(out.Users, item)
 		}
 		if notOK && len(partial) == 0 {
-			partial = unknownEffect("darban group did not say what it did for every user")
+			partial = unknownEffect("darban batch did not say what it did for every user")
 		}
 		return Outcome{Result: &out, Partial: partial}, nil
 	}

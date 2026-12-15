@@ -24,10 +24,10 @@ Usage: darban user create NAME [--plan ID] [--volume BYTES] [--days N] [--reset 
        darban user addon USER PLAN [--caller CALLER]
        darban user suspend USER
        darban user resume USER
-       darban group suspend USER...
-       darban group resume USER...
-       darban group add-days --days N USER...
-       darban group add-volume --volume BYTES USER...
+       darban batch suspend USER...
+       darban batch resume USER...
+       darban batch add-days --days N USER...
+       darban batch add-volume --volume BYTES USER...
        darban profile add USER [NAME]
        darban profile rename PROFILE NAME [--user USER]
        darban profile revoke PROFILE --yes [--user USER]
@@ -142,13 +142,13 @@ cli_parse() {
             cli_allow || return 2
             (( ${#words[@]} == 1 )) || { cli_bad "$CLI_COMMAND takes the user."; return 2; }
             CLI_REF=${words[0]} ;;
-        'group suspend'|'group resume'|'group add-days'|'group add-volume')
+        'batch suspend'|'batch resume'|'batch add-days'|'batch add-volume')
             case $CLI_COMMAND in
-                'group add-days') cli_allow days || return 2
-                    if [[ -z $CLI_DAYS ]] || (( 10#$CLI_DAYS < 1 || 10#$CLI_DAYS > 36500 )); then cli_bad 'group add-days needs --days, from 1 to 36500.'; return 2; fi
+                'batch add-days') cli_allow days || return 2
+                    if [[ -z $CLI_DAYS ]] || (( 10#$CLI_DAYS < 1 || 10#$CLI_DAYS > 36500 )); then cli_bad 'batch add-days needs --days, from 1 to 36500.'; return 2; fi
                     CLI_NUMBER=$(( 10#$CLI_DAYS )) ;;
-                'group add-volume') cli_allow volume || return 2
-                    if [[ -z $CLI_VOLUME ]] || [[ $CLI_VOLUME =~ ^0+$ ]]; then cli_bad 'group add-volume needs --volume, a number of bytes above 0.'; return 2; fi
+                'batch add-volume') cli_allow volume || return 2
+                    if [[ -z $CLI_VOLUME ]] || [[ $CLI_VOLUME =~ ^0+$ ]]; then cli_bad 'batch add-volume needs --volume, a number of bytes above 0.'; return 2; fi
                     CLI_NUMBER=$CLI_VOLUME ;;
                 *) cli_allow || return 2 ;;
             esac
@@ -301,10 +301,10 @@ cli_do_user_resume() {
     cli_find_user "$CLI_REF" || return
     act_user_suspend "$CLI_USER_ID" resume
 }
-cli_do_group_suspend() { users_ready || true; act_group suspend '' "${CLI_IDS[@]}"; }
-cli_do_group_resume() { users_ready || true; act_group resume '' "${CLI_IDS[@]}"; }
-cli_do_group_add_days() { users_ready || true; act_group add-days "$CLI_NUMBER" "${CLI_IDS[@]}"; }
-cli_do_group_add_volume() { users_ready || true; act_group add-volume "$CLI_NUMBER" "${CLI_IDS[@]}"; }
+cli_do_batch_suspend() { users_ready || true; act_batch suspend '' "${CLI_IDS[@]}"; }
+cli_do_batch_resume() { users_ready || true; act_batch resume '' "${CLI_IDS[@]}"; }
+cli_do_batch_add_days() { users_ready || true; act_batch add-days "$CLI_NUMBER" "${CLI_IDS[@]}"; }
+cli_do_batch_add_volume() { users_ready || true; act_batch add-volume "$CLI_NUMBER" "${CLI_IDS[@]}"; }
 cli_do_user_add_days() {
     users_ready || true
     cli_find_user "$CLI_REF" || return
