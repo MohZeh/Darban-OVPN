@@ -50,7 +50,7 @@ var classes = map[string][]string{
 // rootUsers are the verbs of users, profiles, plans and the agents' credit that root uses over SSH (G20, G23):
 // darban-core users, as the menu does. profiles.download is not one: it hands out a file, and comes with G7 and G8.
 var rootUsers = map[string]bool{"agents.credit_get": true, "agents.credit_ledger": true, "agents.credit_add": true,
-	"agents.set_cap": true, "agents.set_plans": true, "users.addon": true, "users.list": true, "users.get": true, "users.create": true, "users.rename": true,
+	"agents.set_cap": true, "agents.set_plans": true, "users.addon": true, "users.suspend": true, "users.resume": true, "users.list": true, "users.get": true, "users.create": true, "users.rename": true,
 	"users.set_volume": true, "users.set_duration": true, "users.set_start": true, "users.set_reset": true,
 	"profiles.rename": true, "profiles.add": true, "profiles.revoke": true, "profiles.remove": true,
 	"plans.list": true, "plans.get": true, "plans.create": true, "plans.update": true, "plans.remove": true}
