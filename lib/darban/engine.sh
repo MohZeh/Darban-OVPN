@@ -69,6 +69,22 @@ engine_end_session() {
     mgmt_kill_client "$1"
 }
 
+# ---------- connections that are refused ----------
+engine_deny_write() {
+    # engine_deny_write <profile>...: the profiles OpenVPN refuses at connect: the list the connection script reads
+    # (bin/darban-ovpn-event), written whole under a temporary name, then renamed. None given: it refuses none.
+    local new=$DARBAN_DENIED.new
+    darban_tmp_register "$new"
+    {
+        printf '# darban-denied 1\n'
+        if (( $# )); then printf '%s\n' "$@"; fi
+    } >"$new" && chmod 644 -- "$new" && mv -f -- "$new" "$DARBAN_DENIED" || { rm -f -- "$new"; return 1; }
+}
+engine_deny_ready() {
+    # engine_deny_ready: OpenVPN runs the connection script, and the script is one that reads the list.
+    events_lines_on && grep -q 'darban-denied' "$EVENT_SCRIPT" 2>/dev/null
+}
+
 # ---------- connection events ----------
 # OpenVPN runs $EVENT_SCRIPT at each connection and at the end of each session, through these lines of server.conf.
 # The queue the script fills is lib/darban/events.sh's.

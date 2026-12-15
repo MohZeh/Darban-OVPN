@@ -7559,6 +7559,55 @@ test_an_addon_on_a_user() {
     out=$(mgr user addon "$user" ffffffffffffffffffffffffffffffff); rc_is 'a plan that is not there is refused' 1 "$?"
     out=$(mgr user addon "$user" "$plan" --bogus x); rc_is 'an unknown option is a usage error' 2 "$?"
 }
+test_suspend_and_resume_a_user() {
+    # G10: darban user suspend refuses every active profile of the user at connect, ends their open links at once, and
+    # revokes nothing; resume lets the profiles that are not revoked connect again, and brings no link back.
+    local out rc id user second third key denied=$E/server/darban-denied
+    template_server
+    events_here
+    mgr user create Kian >/dev/null
+    id=$(cn_of Kian)
+    user=$(user_id Kian)
+    mgr profile add "$user" Tablet >/dev/null
+    mgr profile add "$user" Laptop >/dev/null
+    second=$(users_of get --id "$user" | awk -F '\t' -v id="$id" '$1 == "profile" && $2 != id && $5 == "Tablet" {print $2}')
+    third=$(users_of get --id "$user" | awk -F '\t' -v id="$id" '$1 == "profile" && $2 != id && $5 == "Laptop" {print $2}')
+    mgr profile revoke "$third" --yes >/dev/null; rc_is 'a profile of the user is revoked first' 0 "$?"
+    key=$(plant_link "$id")
+    plant_link "$second" >/dev/null
+    event connect "$id"; rc_is 'before the suspension a profile connects' 0 "$?"
+
+    out=$(mgr user suspend "$user"); rc=$?
+    rc_is 'a user is suspended' 0 "$rc"
+    has 'and it says so' 'suspended' "$out"
+    has 'the user is suspended in the store' 'suspended' "$(users_of get --id "$user")"
+    rc_is 'a profile of the user is refused at connect' 1 "$(event connect "$id" >/dev/null; echo $?)"
+    rc_is 'so is the other one that is active' 1 "$(event connect "$second" >/dev/null; echo $?)"
+    event connect somebody; rc_is 'another name still connects' 0 "$?"
+    grep -qx "$id" "$denied" && grep -qx "$second" "$denied"; rc_is 'the list names the active profiles' 0 "$?"
+    if grep -qx "$third" "$denied"; then result 0 'and not the revoked one'; else result 1 'and not the revoked one'; fi
+    ok_if 'its open link is removed at once' test ! -e "$E/links/$key.meta"
+    [[ -z $(find "$E/links" -name '*.meta' 2>/dev/null) ]]; rc_is 'and every link of its profiles' 0 "$?"
+    rc_is 'nothing is revoked: the certificate is valid' V "$(state_row "$id")"
+    out=$(mgr user suspend "$user"); rc_is 'suspending again changes nothing' 0 "$?"
+
+    out=$(mgr user resume "$user"); rc=$?
+    rc_is 'the user is resumed' 0 "$rc"
+    has 'and it says so' 'resumed' "$out"
+    event connect "$id"; rc_is 'their profile connects again' 0 "$?"
+    [[ -z $(sed 1d "$denied") ]]; rc_is 'the list is empty' 0 "$?"
+    rc_is 'a revoked profile stays revoked' R "$(state_row "$third")"
+    has 'and listed as revoked' $'profile\t'"$third"$'\trevoked' "$(users_of get --id "$user")"
+    [[ -z $(find "$E/links" -name '*.meta' 2>/dev/null) ]]; rc_is 'and no link came back' 0 "$?"
+
+    out=$(DARBAN_TEST_FAIL=denied_sync mgr user suspend "$user"); rc=$?
+    rc_is 'a suspension whose connect list was not written is partial, exit 3' 3 "$rc"
+    has 'its status is suspended all the same' 'suspended' "$(users_of get --id "$user")"
+    out=$(cli_stdout user suspend "$user" --json); rc=$?
+    [[ $(json_at 'd["status"]' <<<"$out") == ok ]]; rc_is 'the same command again finishes it, and says ok' 0 "$?"
+    rc_is 'and the profile is refused' 1 "$(event connect "$id" >/dev/null; echo $?)"
+    out=$(mgr user suspend ffffffffffffffffffffffffffffffff); rc_is 'a user that is not there is refused' 1 "$?"
+}
 test_a_certificate_signed_whose_issue_failed_is_partial() {
     # G23: signing is not the last step of an issue. A certificate the CA signed whose issue then failed is partial,
     # never failed: it is valid, its record stays, and no user is made for it, so no agent pays for it.

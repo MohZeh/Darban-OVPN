@@ -645,6 +645,72 @@ func (s *Store) AddVolume(req identity.Request, id string, bytes uint64) (UserVi
 	})
 }
 
+// Suspend is the verb users.suspend: the user may not connect, and no link or file of theirs is handed out, until
+// Resume; nothing is revoked, so every certificate stays valid. A suspended user still counts toward an agent's cap.
+// Suspending a user that is suspended already changes nothing.
+func (s *Store) Suspend(req identity.Request, id string) (UserView, error) {
+	return s.setStatus(req, "users.suspend", id, Suspended)
+}
+
+// Resume is the verb users.resume: the user's active profiles may connect again, as far as their time and volume allow
+// it. A profile revoked or removed stays so. Resuming a user that is active already changes nothing.
+func (s *Store) Resume(req identity.Request, id string) (UserView, error) {
+	return s.setStatus(req, "users.resume", id, Active)
+}
+
+// setStatus is Suspend and Resume: the version moves only when the status does.
+func (s *Store) setStatus(req identity.Request, verb, id, status string) (UserView, error) {
+	var out UserView
+	err := s.write(req, verb, func(d identity.Decision) error {
+		u, err := s.user(d, id)
+		if err != nil {
+			return err
+		}
+		if u.Status != status {
+			u.Status = status
+			changed(u)
+			if err := s.writeUser(u); err != nil {
+				return err
+			}
+		}
+		out = u.view()
+		return nil
+	})
+	return out, err
+}
+
+// Denied lists the profiles that may not connect now because their user is suspended: the active ones, sorted. The
+// connection script reads them from a file that darban writes from this list. It reads the store as it is, under its
+// lock, and writes nothing; like Servable, it checks nothing of who asks.
+func (s *Store) Denied() ([]string, error) {
+	unlock, err := lock(s.lockPath())
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	made, err := s.exists()
+	if err != nil || !made {
+		return nil, err
+	}
+	all, _, err := s.all()
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, u := range all {
+		if u.Status != Suspended {
+			continue
+		}
+		for _, p := range u.Profiles {
+			if p.Status == ProfileActive {
+				out = append(out, p.ID)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
 // StartCreated is the start SetStart and a plan give as "from the creation".
 const StartCreated = "created"
 

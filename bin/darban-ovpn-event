@@ -3,8 +3,10 @@
 # (client-connect) and when the server ends a session (client-disconnect). It writes one line into a queue in a
 # tmpfs of its own, and a root job, "darban events", reads it there.
 #
-# It always exits 0, so it never refuses or holds up a connection: no lock, no network, no waiting, and one
-# program besides bash, the mv. Whatever it cannot check or write is dropped: the queue missing or not mounted,
+# It never holds up a connection: no lock, no network, no waiting, and one program besides bash, the mv. It refuses
+# one thing, a connection of a profile whose user is suspended: the list of those profiles is a file root writes
+# whole, and a file that is missing or not as expected refuses nothing. Everything else exits 0. Whatever it cannot
+# check or write is dropped: the queue missing or not mounted,
 # full, read-only, or a value from OpenVPN that does not look right. Installed as /usr/local/libexec/darban-ovpn-event,
 # outside the tool's own folder, so removing the tool never leaves server.conf naming a script that is gone.
 #
@@ -14,6 +16,7 @@
 queue=/run/darban-events
 direct=/etc/openvpn/server/darban-direct.routes
 direct_small=/etc/openvpn/server/darban-direct-small.routes
+denied=/etc/openvpn/server/darban-denied
 direct_routes() {
     # direct_routes <file OpenVPN reads>: the routes, to a client that can take them. Only root can write the lists,
     # and still only lines shaped as one route each are passed on, so nothing else ever reaches a client.
@@ -33,6 +36,19 @@ direct_routes() {
     done
     printf '%s' "$out" 2>/dev/null >>"$1"
 }
+deny_check() {
+    # deny_check <common name>: 1 only when the list says the profile may not connect now.
+    local lines line
+    mapfile -t lines 2>/dev/null <"$denied" || return 0
+    [[ ${lines[0]-} == '# darban-denied 1' ]] || return 0
+    for line in "${lines[@]:1}"; do
+        if [[ $line == "$1" ]]; then return 1; fi
+    done
+    return 0
+}
+if [[ ${script_type-} == client-connect && ${common_name-} =~ ^[A-Za-z0-9][A-Za-z0-9._@+-]{0,127}$ ]]; then
+    deny_check "$common_name" || exit 1
+fi
 if [[ ${script_type-} == client-connect && -n ${1-} ]]; then direct_routes "$1"; fi
 # Written last by the job that makes the folders inside the tmpfs: without it, nothing lands on /run itself.
 [[ -e $queue/.mounted ]] || exit 0

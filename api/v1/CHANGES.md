@@ -184,3 +184,16 @@ why, and that the panel agreed. Additions are written here too. After `v1.1.0` t
   {"request_id": "r-5a1d", "status": "ok", "result": {"user": {"id": "7c1e9a3f5b2d48e6a0c4f8b2d6e1a3c5", "...": "..."},
    "cost": 3, "balance": 137}}
   ```
+
+## 2026-12-15
+
+- G10 part 1 (#114), `users.suspend` and `users.resume` are verbs, for the owner and operators as the policy table
+  says; an agent gets `role_forbidden`. No type changed: both take a `UserRef` (with `if_version`) and answer a `User`.
+  A suspension refuses every active profile of the user at connect, ends their open sessions, and removes their open
+  share links at that moment (not at the next sweep), and revokes nothing. A resume lets the profiles that are not
+  revoked connect again, within their time and volume, and brings no link back. A suspended user still counts toward
+  an agent's cap. Suspending a user already suspended, or resuming one already active, changes nothing. A request
+  whose status changed but whose session could not be ended (`what: "session"`), whose links could not all be
+  removed (`links`), or whose refused-connection list could not be written, or is not read by a server whose
+  connection events are off (`connect`), is `partial` with that `what`, never `ok` and never `failed`; the same
+  request again finishes it. This is an addition; the panel's agreement is asked in the pull request.

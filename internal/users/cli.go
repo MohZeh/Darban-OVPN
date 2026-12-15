@@ -59,7 +59,9 @@ this server. DIR is the users' folder, FILE the identity directory. "-" stands f
   profile-rename [--id USER] --profile CN --name NAME
   profile-revoke [--id USER] --profile CN    after the engine revoked its certificate
   profile-remove [--id USER] --profile CN
-           each prints "user ID VERSION"
+  suspend --id USER, resume --id USER
+           each prints "user ID VERSION"; a user's change of status is the same again, and changes nothing
+  denied   one "denied CN" for each active profile of a suspended user: what the connection script refuses
   servable --profile CN
            whether the profile may be handed out now (H4): refused when its user holds it suspended, past their
            time, or the profile is not active; a certificate no user holds is the CA's to decide. Prints nothing
@@ -145,6 +147,9 @@ var commands = map[string][2][]string{
 	"profile-revoke": {{"profile"}, {"id"}},
 	"profile-remove": {{"profile"}, {"id"}},
 	"servable":       {{"profile"}, nil},
+	"suspend":        {{"id"}, nil},
+	"resume":         {{"id"}, nil},
+	"denied":         {nil, nil},
 	"plan-list":      {nil, nil},
 	"plan-get":       {{"plan"}, nil},
 	"plan-create":    {{"name", "kind"}, {"bytes", "days", "reset", "start", "profiles", "cost"}},
@@ -421,6 +426,18 @@ func run(args []string, stdout io.Writer) error {
 		err = changedUser(store.RemoveProfile(root, o("id"), o("profile")))
 	case "servable":
 		_, err = store.Servable(o("profile"))
+	case "suspend":
+		err = changedUser(store.Suspend(root, o("id")))
+	case "resume":
+		err = changedUser(store.Resume(root, o("id")))
+	case "denied":
+		var denied []string
+		if denied, err = store.Denied(); err != nil {
+			return err
+		}
+		for _, cn := range denied {
+			w.Write("denied", cn)
+		}
 	case "plan-list":
 		var plans []Plan
 		if plans, err = store.Plans(root); err != nil {
