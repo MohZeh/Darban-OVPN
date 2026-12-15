@@ -31,6 +31,7 @@ DARBAN_DATA_FORMAT=3
 # The format of this server's data, written by every install and raised by whatever raises it. It never goes down.
 DARBAN_DATA_FORMAT_FILE=/var/lib/darban/data-format
 DARBAN_TMP_FILES=()
+DARBAN_TMP_DIRS=()
 # Only 'darban-crl-maintain --renew --allow-crl-shrink' sets this; it is never read from the environment.
 DARBAN_ALLOW_CRL_SHRINK=0
 
@@ -82,10 +83,13 @@ darban_lock() {
 }
 # Temp files registered here are removed by an EXIT trap even after Ctrl+C or an aborted step.
 darban_tmp_register() { DARBAN_TMP_FILES+=("$1"); }
+darban_tmp_register_dir() { DARBAN_TMP_DIRS+=("$1"); }
 darban_tmp_cleanup() {
     local file
     for file in "${DARBAN_TMP_FILES[@]}"; do rm -f -- "$file" || true; done
     DARBAN_TMP_FILES=()
+    for file in "${DARBAN_TMP_DIRS[@]}"; do rm -rf -- "$file" || true; done
+    DARBAN_TMP_DIRS=()
 }
 darban_core_stage() {
     # darban_core_stage <new darban-core> <target> [version]: copies the new binary to a temp file beside the

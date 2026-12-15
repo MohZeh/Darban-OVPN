@@ -646,22 +646,153 @@ pre_restore_health() {
         fi
     done
 }
+restore_preflight() {
+    # restore_preflight <the backup's files folder> <server.conf out> <conf notes out>: every check of a backup that
+    # depends on the backup alone, the restore's and the drill's (restore_drill) the same one. The CA key belongs to its
+    # CA, the server certificate to that CA and its key, the index is whole and names no certificate twice, the CRL is
+    # of this CA, and the settings are ones this tool restores. Sets RESTORE_WHY when it refuses, and RESTORE_NEW_CRL
+    # and RESTORE_CRL_STATE for what a restore would do about the CRL. Writes only the two files it is given. 1: refused.
+    local files=$1 conf=$2 notes=$3 now next
+    RESTORE_WHY='' RESTORE_NEW_CRL=0 RESTORE_CRL_STATE=''
+    if [[ $(darban_cert_key_state "$files/pki/ca.crt" "$files/pki/private/ca.key" 2>/dev/null) != match ]]; then
+        RESTORE_WHY='the CA private key in the backup does not belong to its CA certificate.'; return 1
+    fi
+    if ! darban_cert_facts "$files/server/server.crt" --ca "$files/pki/ca.crt" || [[ $DCF_CHAIN != yes ]] \
+        || [[ $(darban_cert_key_state "$files/server/server.crt" "$files/server/server.key" 2>/dev/null) != match ]]; then
+        RESTORE_WHY='the server certificate in the backup is not valid from its CA, or does not match its key.'; return 1
+    fi
+    ( DARBAN_PKI=$files/pki; darban_index_rows ) >/dev/null 2>&1 || { RESTORE_WHY='the CA index in the backup cannot be read.'; return 1; }
+    # An index that names one certificate twice says two things of it; such a backup is not restored.
+    restore_index_unique "$( DARBAN_PKI=$files/pki; darban_index_rows 2>/dev/null )" || { RESTORE_WHY='the CA index in the backup names a certificate twice.'; return 1; }
+    # The CRL of the backup: missing, unreadable, signed by another CA, or expired; each is said apart.
+    now=$(date -u +%s)
+    if [[ ! -s $files/pki/crl.pem ]]; then
+        RESTORE_CRL_STATE='The backup has no CRL; a new one is made with the restored CA.'; RESTORE_NEW_CRL=1
+    elif ! darban_crl_facts "$files/pki/crl.pem"; then
+        RESTORE_CRL_STATE='The CRL in the backup cannot be read; a new one is made with the restored CA.'; RESTORE_NEW_CRL=1
+    elif ! ( DARBAN_PKI=$files/pki; darban_crl_signature_ok "$files/pki/crl.pem" ); then
+        RESTORE_WHY='the CRL in the backup is not signed by its CA.'; return 1
+    else
+        next=$(darban_crl_expiry_epoch "$files/pki/crl.pem" 2>/dev/null) || next=0
+        if (( next <= now )); then RESTORE_CRL_STATE='The CRL in the backup has expired; a new one is made with the restored CA.'; RESTORE_NEW_CRL=1; fi
+        if ! ( DARBAN_PKI=$files/pki DARBAN_SERVER_DIR=$files/server DARBAN_SERVER_CONF=$files/server/server.conf; darban_verify_crl "$files/pki/crl.pem" ) >/dev/null 2>&1; then
+            RESTORE_CRL_STATE=${RESTORE_CRL_STATE:-'The CRL in the backup does not list every revocation of its index; a new one is made.'}; RESTORE_NEW_CRL=1
+        fi
+    fi
+    # The archive as a whole first: a server.conf with a line this tool does not restore refuses it.
+    if ! "$DARBAN_CORE" backup conf --conf "$files/server/server.conf" --server-dir "$DARBAN_SERVER_DIR" >"$conf" 2>"$notes"; then
+        RESTORE_WHY=$(sed -n 's/^REFUSED: //p' "$notes"); return 1
+    fi
+}
+restore_anchor() {
+    # restore_anchor <fingerprint> <profile> <yes|no>: the SHA-256 of the CA a backup must hold, from outside the
+    # backup, in RESTORE_ANCHOR: the fingerprint as given, or the one in the <ca> block of a profile. With "no" the
+    # anchor may be left out, and RESTORE_ANCHOR is then empty. 1: a profile cannot be read; 2: wrong usage.
+    local want=$1 from=$2 need=$3
+    RESTORE_ANCHOR=''
+    if [[ -n $from ]]; then
+        [[ -f $from ]] || { fail "$from is not a file."; return 1; }
+        want=$(awk '/^<ca>\r?$/ {f=1; next} /^<\/ca>\r?$/ {f=0} f' "$from" | cert_fingerprint - 2>/dev/null) || want=''
+        [[ -n $want ]] || { fail "$from has no <ca> block this tool can read."; return 1; }
+    fi
+    if [[ -z $want && $need == no ]]; then return 0; fi
+    if ! want=$(fingerprint_hex "$want"); then
+        fail 'Say which CA the backup must hold, from outside the backup: --ca-fingerprint <the SHA-256 fingerprint the backup message and Diagnostics showed>, or --ca-from <a profile from one of your devices>.'
+        return 2
+    fi
+    RESTORE_ANCHOR=$want
+}
+restore_backup_users_agree() {
+    # restore_backup_users_agree <the backup's files folder>: the users of the backup among themselves, the part of
+    # restore_users_clash that needs no live server: no profile held by two of them. Sets RESTORE_WHY; true when none is.
+    local out kind profile here there empty rc=0
+    [[ -d $1/users ]] || return 0
+    empty=$(mktemp -d "$1/.no-users.XXXXXXXX") || { RESTORE_WHY='no room to compare the users of the backup'; return 1; }
+    out=$("$DARBAN_CORE" users merge-check --backup "$1/users" --dir "$empty" --identity "$1/darban/identity" 2>&1) || rc=$?
+    rmdir -- "$empty" 2>/dev/null || true
+    if (( rc )); then RESTORE_WHY="the users of the backup cannot be read: ${out#ERROR: }"; return 1; fi
+    while IFS=$'\t' read -r kind profile here there; do
+        [[ $kind == clash ]] || continue
+        RESTORE_WHY="the profile $(safe_text "$profile") is held by two users of the backup, $(safe_text "$here") and $(safe_text "$there")."
+        return 1
+    done <<<"$out"
+    return 0
+}
+restore_drill() {
+    # restore_drill <opened tar> <CA fingerprint it must hold, or empty> <folder to work in>: a restore of the tar into
+    # a temporary folder of its own (mode 700, in the given one) up to the point where it would change the server:
+    # the archive read as a restore reads it, the same checks of restore_preflight, and the users among themselves.
+    # Nothing else is written, and the folder holds the CA key in the clear, so it is removed on every path and
+    # registered for the exit trap, which a signal runs. What a restore compares with this server is not looked at.
+    # Sets DRILL_* to what it read and RESTORE_WHY when it fails. 0: it would restore; 1: it would not.
+    local tar=$1 want=${2:-} work rc=0
+    DRILL_CREATED='' DRILL_HOST='' DRILL_VERSION='' DRILL_VALID='' DRILL_REVOKED='' DRILL_CA='' DRILL_CRL=''
+    work=$(mktemp -d "$3/.drill.XXXXXXXX") || { RESTORE_WHY='there is no room for the drill'; return 1; }
+    darban_tmp_register_dir "$work"
+    if chmod 700 "$work" && mkdir -m 700 "$work/files"; then
+        restore_drill_in "$tar" "$want" "$work" || rc=$?
+    else
+        RESTORE_WHY='there is no room for the drill'; rc=1
+    fi
+    rm -rf -- "$work"
+    return "$rc"
+}
+restore_drill_in() {
+    local tar=$1 want=$2 work=$3 files=$3/files facts got
+    facts=$("$DARBAN_CORE" backup check --archive "$tar" --stage "$files" 2>&1) || { RESTORE_WHY=${facts##*REFUSED: }; return 1; }
+    got=$(sed -n 's/^ca_fingerprint=//p' <<<"$facts")
+    DRILL_CREATED=$(sed -n 's/^created=//p' <<<"$facts"); DRILL_HOST=$(sed -n 's/^host=//p' <<<"$facts")
+    DRILL_VERSION=$(sed -n 's/^version=//p' <<<"$facts"); DRILL_VALID=$(sed -n 's/^valid=//p' <<<"$facts")
+    DRILL_REVOKED=$(sed -n 's/^revoked=//p' <<<"$facts"); DRILL_CA=$got
+    if [[ -n $want && $got != "$want" ]]; then
+        RESTORE_WHY='the CA in the backup is not the CA you named. A backup of another CA, or one changed by someone, is never restored.'; return 1
+    fi
+    restore_preflight "$files" "$work/server.conf" "$work/conf.notes" || return 1
+    DRILL_CRL=$RESTORE_CRL_STATE
+    restore_backup_users_agree "$files" || return 1
+}
+restore_check_command() {
+    # restore_check_command <opened tar> <fingerprint> <profile>: darban restore --check. 0: the backup would restore;
+    # 1: it would not; 2: wrong usage. Nothing on this server is written or taken: no journal, no lock.
+    local file=$1 base
+    restore_anchor "$2" "$3" no || return $?
+    base=${DARBAN_RESTORE_JOURNAL%/*}
+    install -d -m 700 "$base" || { fail "$base cannot be made."; return 1; }
+    if ! restore_drill "$file" "$RESTORE_ANCHOR" "$base"; then
+        fail "This backup would not restore: $RESTORE_WHY"
+        info 'Nothing on this server was changed.'
+        return 1
+    fi
+    ok "This backup would restore."
+    kv Backup "${DRILL_CREATED:-unknown time}"
+    kv Server "${DRILL_HOST:-unknown}"
+    kv Version "${DRILL_VERSION:-unknown}"
+    kv 'CA fingerprint' "$DRILL_CA"
+    kv Clients "$DRILL_VALID valid $S_SEP $DRILL_REVOKED revoked"
+    info 'Checked: every file of the archive and its checksum; the CA key belongs to its CA; the server certificate is of that CA and matches its key; the CA index is whole and names no certificate twice; the CRL is signed by the CA; server.conf holds only lines a restore writes; no profile is held by two users.'
+    if [[ -n $RESTORE_ANCHOR ]]; then info 'The CA is the one you named.'; else info 'No CA was named, so the CA was not compared with one from outside the backup: add --ca-fingerprint or --ca-from.'; fi
+    if [[ -n $DRILL_CRL ]]; then info "$DRILL_CRL"; fi
+    info 'Not looked at here: whether this server knows clients issued after the backup, or has users that clash. A restore checks both.'
+    info 'Nothing on this server was changed.'
+}
 restore_refuse() {
     # restore_refuse <why>: a restore stops before anything changed; its staging folder, $stage of the caller, goes.
     rm -rf -- "$stage"; fail "Not restored: $1"; info 'Nothing on this server was changed.'; return 1
 }
 scr_restore_from() {
-    # darban restore <tar> --ca-fingerprint <sha256> | --ca-from <profile.ovpn>
+    # darban restore <tar> --ca-fingerprint <sha256> | --ca-from <profile.ovpn>; with --check, the drill of restore_drill
+    # alone, which changes nothing and takes the anchor as an option.
     # --confirmed and --accept-unverified are a job's (darban job start restore.run, lib/darban/jobs.sh): it asks nobody,
     # so the one who started it has said yes to the restore, and to an unverified one with --accept-unverified. The
     # checks, the journal and the steps are these. Nothing else takes them.
-    local file='' want='' from='' stage id facts got created host version valid revoked crl_state='' unverified=no confirmed=0 accepted=0
-    local now next line tree history restored_host mine
+    local file='' want='' from='' check=0 stage id facts got created host version valid revoked crl_state='' unverified=no confirmed=0 accepted=0
+    local line tree history restored_host mine
     local -a stale=()
     while (( $# )); do
         case $1 in
             --ca-fingerprint) want=${2:-}; shift 2 || shift ;;
             --ca-from) from=${2:-}; shift 2 || shift ;;
+            --check) check=1; shift ;;
             --confirmed|--accept-unverified)
                 if [[ -z ${DARBAN_JOB_ID:-} ]]; then fail "$1 is for a job: sudo darban job start restore.run"; return 2; fi
                 if [[ $1 == --confirmed ]]; then confirmed=1; else accepted=1; fi
@@ -676,18 +807,16 @@ scr_restore_from() {
         return 2
     fi
     [[ -f $file && ! -L $file ]] || { fail "$file is not a file."; return 1; }
+    if (( check )); then
+        (( ! confirmed && ! accepted )) || { fail '--check takes no other option than --ca-fingerprint and --ca-from.'; return 2; }
+        restore_check_command "$file" "$want" "$from"
+        return
+    fi
     job_step 1 4
     [[ ! -e $DARBAN_RESTORE_JOURNAL ]] || { fail 'A restore is unfinished. Finish it: sudo darban restore --resume, or undo it: sudo darban restore --rollback'; return 1; }
     # The CA the backup must hold comes from outside the backup: a profile on a device, or the fingerprint noted.
-    if [[ -n $from ]]; then
-        [[ -f $from ]] || { fail "$from is not a file."; return 1; }
-        want=$(awk '/^<ca>\r?$/ {f=1; next} /^<\/ca>\r?$/ {f=0} f' "$from" | cert_fingerprint - 2>/dev/null) || want=''
-        [[ -n $want ]] || { fail "$from has no <ca> block this tool can read."; return 1; }
-    fi
-    if ! want=$(fingerprint_hex "$want"); then
-        fail 'Say which CA the backup must hold, from outside the backup: --ca-fingerprint <the SHA-256 fingerprint the backup message and Diagnostics showed>, or --ca-from <a profile from one of your devices>.'
-        return 2
-    fi
+    restore_anchor "$want" "$from" yes || return $?
+    want=$RESTORE_ANCHOR
     if [[ $(head -n 1 "$DARBAN_SERVER_CONF" 2>/dev/null) != '# Created by Darban OVPN server-setup.' ]]; then
         fail "This server was not set up by this tool's setup. Set it up first; a restore then replaces its new CA, clients and server files."
         return 1
@@ -701,36 +830,8 @@ scr_restore_from() {
     valid=$(sed -n 's/^valid=//p' <<<"$facts"); revoked=$(sed -n 's/^revoked=//p' <<<"$facts")
     [[ $got == "$want" ]] || { restore_refuse 'the CA in the backup is not the CA you named. A backup of another CA, or one changed by someone, is never restored.'; return 1; }
     local files=$stage/files
-    if [[ $(darban_cert_key_state "$files/pki/ca.crt" "$files/pki/private/ca.key" 2>/dev/null) != match ]]; then
-        restore_refuse 'the CA private key in the backup does not belong to its CA certificate.'; return 1
-    fi
-    if ! darban_cert_facts "$files/server/server.crt" --ca "$files/pki/ca.crt" || [[ $DCF_CHAIN != yes ]] \
-        || [[ $(darban_cert_key_state "$files/server/server.crt" "$files/server/server.key" 2>/dev/null) != match ]]; then
-        restore_refuse 'the server certificate in the backup is not valid from its CA, or does not match its key.'; return 1
-    fi
-    ( DARBAN_PKI=$files/pki; darban_index_rows ) >/dev/null 2>&1 || { restore_refuse 'the CA index in the backup cannot be read.'; return 1; }
-    # An index that names one certificate twice says two things of it; such a backup is not restored.
-    restore_index_unique "$( DARBAN_PKI=$files/pki; darban_index_rows 2>/dev/null )" || { restore_refuse 'the CA index in the backup names a certificate twice.'; return 1; }
-    # The CRL of the backup: missing, unreadable, signed by another CA, or expired; each is said apart.
-    RESTORE_NEW_CRL=0
-    now=$(date -u +%s)
-    if [[ ! -s $files/pki/crl.pem ]]; then
-        crl_state='The backup has no CRL; a new one is made with the restored CA.'; RESTORE_NEW_CRL=1
-    elif ! darban_crl_facts "$files/pki/crl.pem"; then
-        crl_state='The CRL in the backup cannot be read; a new one is made with the restored CA.'; RESTORE_NEW_CRL=1
-    elif ! ( DARBAN_PKI=$files/pki; darban_crl_signature_ok "$files/pki/crl.pem" ); then
-        restore_refuse 'the CRL in the backup is not signed by its CA.'; return 1
-    else
-        next=$(darban_crl_expiry_epoch "$files/pki/crl.pem" 2>/dev/null) || next=0
-        if (( next <= now )); then crl_state='The CRL in the backup has expired; a new one is made with the restored CA.'; RESTORE_NEW_CRL=1; fi
-        if ! ( DARBAN_PKI=$files/pki DARBAN_SERVER_DIR=$files/server DARBAN_SERVER_CONF=$files/server/server.conf; darban_verify_crl "$files/pki/crl.pem" ) >/dev/null 2>&1; then
-            crl_state=${crl_state:-'The CRL in the backup does not list every revocation of its index; a new one is made.'}; RESTORE_NEW_CRL=1
-        fi
-    fi
-    # The archive as a whole first: a server.conf with a line this tool does not restore refuses it.
-    if ! "$DARBAN_CORE" backup conf --conf "$files/server/server.conf" --server-dir "$DARBAN_SERVER_DIR" >"$stage/server.conf" 2>"$stage/conf.notes"; then
-        restore_refuse "$(sed -n 's/^REFUSED: //p' "$stage/conf.notes")"; return 1
-    fi
+    restore_preflight "$files" "$stage/server.conf" "$stage/conf.notes" || { restore_refuse "$RESTORE_WHY"; return 1; }
+    crl_state=$RESTORE_CRL_STATE
     # C.16.1: on this CA, a backup that does not know a certificate issued, or a revocation made, after it is never
     # restored. Checked now, to say so before asking, and again under the lock, which decides.
     restore_history "$files" || { restore_refuse 'the CA index in the backup cannot be read.'; return 1; }

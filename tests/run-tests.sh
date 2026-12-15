@@ -7343,6 +7343,12 @@ elif case == 'badcrl':
 elif case == 'crl':
     data = open(extra, 'rb').read()
     result = [(m, data) if m.name == 'pki/crl.pem' else (m, d) for m, d in result]
+elif case == 'cakey':
+    data = open(extra, 'rb').read()
+    result = [(m, data) if m.name == 'pki/private/ca.key' else (m, d) for m, d in result]
+elif case == 'servercrt':
+    data = open(extra, 'rb').read()
+    result = [(m, data) if m.name == 'server/server.crt' else (m, d) for m, d in result]
 elif case == 'notsetting':
     result = [(m, d + b'$(touch /tmp/darban-evil)\n') if m.name == 'darban/config' else (m, d) for m, d in result]
 elif case == 'notcert':
@@ -8363,6 +8369,103 @@ test_a_restore_with_a_crl_missing_unreadable_or_expired() {
         maintain --check >/dev/null; rc_is "${kind%%:*}: a new CRL is in place" 0 "$?"
         [[ $(stat -c %a "$CRL") == 644 ]]; rc_is "${kind%%:*}: readable by OpenVPN" 0 "$?"
     done
+}
+
+drill_tools() {
+    # drill_tools: a key that is not the CA's, a server certificate of another CA for the server's own key, and a CRL
+    # signed by another CA, in $E/drill, for the cases that a drill must refuse.
+    local dir=$E/drill
+    mkdir -p "$dir"
+    openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$dir/wrong.key" 2>/dev/null
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$dir/other.key" -out "$dir/other.crt" -subj /CN=OtherCA -days 30 2>/dev/null
+    openssl req -new -key "$PKI/private/server_abc123.key" -subj /CN=server_abc123 2>/dev/null \
+        | openssl x509 -req -CA "$dir/other.crt" -CAkey "$dir/other.key" -CAcreateserial -days 30 -out "$dir/server-other.crt" 2>/dev/null
+    crl_of "$dir/other-ca.pem" -keyfile "$dir/other.key" -cert "$dir/other.crt"
+}
+server_tree() { find "$PKI" "$E/server" "$E/cfg" "$E/varlib" "$E/clients" -type f 2>/dev/null | sort | xargs sha256sum 2>/dev/null; }
+drill_leftovers() { find "$E/pki-backups" "$E/varlib" -name '.drill.*' -o -name '.new.*' 2>/dev/null | wc -l; }
+
+test_restore_check_tries_a_backup_and_changes_nothing() {
+    # G29: darban restore --check runs the checks of a restore on an opened backup, in a temporary folder that is
+    # gone afterwards, and changes nothing on the server: no journal, no file. 0 good, 1 bad, 2 wrong usage.
+    local fp out before kind
+    backed_up_server
+    fp=$(ca_fp)
+    drill_tools
+    before=$(server_tree)
+    : > "$STUB_LOG"
+    out=$(restore_run --check "$E/backup.tar" --ca-fingerprint "$fp"); rc_is 'a good backup passes' 0 "$?"
+    has 'it says so' 'This backup would restore.' "$out"
+    has 'it says what it checked' 'Checked: every file of the archive' "$out"
+    has 'and that the CA is the one named' 'The CA is the one you named.' "$out"
+    has 'and that nothing changed' 'Nothing on this server was changed.' "$out"
+    out=$(restore_run --check "$E/backup.tar"); rc_is 'without a CA named it passes too' 0 "$?"
+    has 'and says the CA was not compared' 'No CA was named' "$out"
+    out=$(restore_run --check "$E/backup.tar" --ca-from "$E/clients/$(cn_of bob).ovpn"); rc_is 'a profile from a device names the CA too' 0 "$?"
+    out=$(restore_run --check "$E/backup.tar" --ca-fingerprint "$(printf '%064d' 0)"); rc_is 'another CA fails' 1 "$?"
+    has 'with its reason' 'not the CA you named' "$out"
+    out=$(restore_run --check --ca-fingerprint "$fp"); rc_is 'no file is wrong usage' 2 "$?"
+    out=$(restore_run --check "$E/backup.tar" --ca-fingerprint nonsense); rc_is 'a fingerprint that is not one is wrong usage' 2 "$?"
+    craft "$E/backup.tar" "$E/bad.tar" cakey "$E/drill/wrong.key"
+    out=$(restore_run --check "$E/bad.tar"); rc_is 'a key that is not the CA key fails' 1 "$?"
+    has 'with its reason' 'does not belong to its CA certificate' "$out"
+    craft "$E/backup.tar" "$E/bad.tar" servercrt "$E/drill/server-other.crt"
+    out=$(restore_run --check "$E/bad.tar"); rc_is 'a server certificate of another CA fails' 1 "$?"
+    has 'with its reason' 'server certificate in the backup is not valid from its CA' "$out"
+    craft "$E/backup.tar" "$E/bad.tar" crl "$E/drill/other-ca.pem"
+    out=$(restore_run --check "$E/bad.tar"); rc_is 'a CRL not signed by its CA fails' 1 "$?"
+    has 'with its reason' 'the CRL in the backup is not signed by its CA' "$out"
+    craft "$E/backup.tar" "$E/bad.tar" dupserial
+    out=$(restore_run --check "$E/bad.tar"); rc_is 'a certificate named twice fails' 1 "$?"
+    has 'with its reason' 'names a certificate twice' "$out"
+    craft "$E/backup.tar" "$E/bad.tar" tamper
+    out=$(restore_run --check "$E/bad.tar"); rc_is 'a file that does not match its checksum fails' 1 "$?"
+    [[ $(server_tree) == "$before" && ! -e $E/varlib/restore.journal ]]; rc_is 'nothing on the server changed, and no journal' 0 "$?"
+    [[ $(drill_leftovers) == 0 ]]; rc_is 'the temporary folder is gone after each' 0 "$?"
+    lacks 'OpenVPN was not touched' 'systemctl' "$(cat "$STUB_LOG")"
+    out=$(restore_run --check "$E/backup.tar" --accept-unverified); rc_is 'an option of a job is wrong usage' 2 "$?"
+}
+
+test_each_backup_is_tried_before_it_is_locked() {
+    # G29: after the tar is packed and before age locks it, the drill runs the checks of a restore on it. A backup that
+    # passed says so. One that did not is kept, said, audited and shown by Diagnostics; the older ones are not pruned
+    # that time; a later good one clears the mark; and the temporary folder is gone either way.
+    local out i good=$E/drill/ca.key.good
+    template_server
+    out=$(menu "8\n4\n$AGE_KEY\n0\n0\n")
+    has 'a backup that passed says so' 'Restore drill passed' "$out"
+    ok_if 'with no mark' test ! -e "$E/pki-backups/.drill-failed"
+    [[ $(drill_leftovers) == 0 ]]; rc_is 'and no temporary folder' 0 "$?"
+    drill_tools
+    mkdir -p "$E/varlib/clients"
+    for i in $(seq 1 14); do printf 'first_seen=%s\n' "$i" > "$E/varlib/clients/zz$i"; mgr backup-auto daily >/dev/null; done
+    [[ $(backups) == 14 ]]; rc_is 'fourteen are kept' 0 "$?"
+    : > "$STUB_LOG"
+    cp "$PKI/private/ca.key" "$good"
+    cp "$E/drill/wrong.key" "$PKI/private/ca.key"
+    printf 'first_seen=bad\n' > "$E/varlib/clients/zzbad"
+    out=$(mgr backup-auto daily)
+    has 'a failed drill is said' 'The restore drill of the new backup failed' "$out"
+    has 'with its reason' 'does not belong to its CA certificate' "$out"
+    [[ $(backups) == 15 ]]; rc_is 'the backup is kept, and nothing is pruned' 0 "$?"
+    ok_if 'the reason is kept' test -s "$E/pki-backups/.drill-failed"
+    has 'Diagnostics name it' 'The restore drill of the newest backup failed' "$(mgr status)"
+    has 'it is audited' 'CA backup drill failed' "$(cat "$STUB_LOG")"
+    [[ $(drill_leftovers) == 0 ]]; rc_is 'the temporary folder is gone' 0 "$?"
+    cp "$good" "$PKI/private/ca.key"
+    printf 'first_seen=good\n' > "$E/varlib/clients/zzgood"
+    out=$(mgr backup-auto daily)
+    lacks 'a good drill is not a warning' 'The restore drill of the new backup failed' "$out"
+    ok_if 'a later good drill clears the mark' test ! -e "$E/pki-backups/.drill-failed"
+    [[ $(backups) == 14 ]]; rc_is 'and the oldest are pruned again' 0 "$?"
+    # A duplicate in the CA index is found too.
+    cp "$PKI/index.txt" "$E/drill/index.good"
+    tail -n 1 "$E/drill/index.good" >> "$PKI/index.txt"
+    printf 'first_seen=dup\n' > "$E/varlib/clients/zzdup"
+    out=$(mgr backup-auto daily)
+    has 'a certificate named twice fails the drill' 'names a certificate twice' "$out"
+    ok_if 'and the backup is kept' test -s "$E/pki-backups/.drill-failed"
+    cp "$E/drill/index.good" "$PKI/index.txt"
 }
 
 test_a_restore_checks_again_under_the_lock() {
