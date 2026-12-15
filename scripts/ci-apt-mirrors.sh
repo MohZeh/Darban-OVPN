@@ -8,11 +8,17 @@
 # other mirrors. It never fails the job: the list stays as it was when nothing can be measured.
 # It also fills apt's source file when the runner came with an empty one: some Ubuntu 26.04 runners of image 20261207.23
 # do, and then no Ubuntu package can be found (github.com/actions/runner-images/issues/15501).
+# And it takes Microsoft's package repository out of apt's lists: no test installs anything from it, and when it answers
+# 403, as it does now and then, 'apt-get update' fails for every other repository too.
 set -uo pipefail
 LIST=/etc/apt/apt-mirrors.txt
 SOURCES=/etc/apt/sources.list.d/ubuntu.sources
 BYTES=2097152
 summary() { printf '%s\n' "$*"; if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then printf '%s\n' "$*" >>"$GITHUB_STEP_SUMMARY"; fi; }
+
+while IFS= read -r file; do
+    if rm -f -- "$file"; then summary "apt sources: $file (packages.microsoft.com) was removed."; fi
+done < <(grep -lsF packages.microsoft.com /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources)
 
 if [[ ! -s $LIST ]]; then summary "apt mirrors: this runner has no $LIST; nothing changed."; exit 0; fi
 if [[ $(dpkg --print-architecture 2>/dev/null) != amd64 ]]; then summary 'apt mirrors: not amd64; nothing changed.'; exit 0; fi
