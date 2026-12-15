@@ -132,9 +132,10 @@ func TestGroupActionsAreForOwnerAndOperatorOnly(t *testing.T) {
 	ids := groupIDs(2)
 	srv.answer = doc("group suspend", "ok", 0, "null", okItems(ids))
 	before := len(srv.asked)
-	for _, verb := range []string{"groups.suspend", "groups.resume", "groups.add_days", "groups.add_volume"} {
+	for verb, extra := range map[string]string{"groups.suspend": "", "groups.resume": "", "groups.add_days": `,"days":1`,
+		"groups.add_volume": `,"volume":1`} {
 		for _, who := range []member{srv.mine, srv.add(identity.Viewer, 0), srv.add(identity.Buyer, 0)} {
-			if resp := srv.panel(who, verb, groupParams(ids, `,"days":1,"volume":1`)); resp.Code != code(t, "role_forbidden") {
+			if resp := srv.panel(who, verb, groupParams(ids, extra)); resp.Code != code(t, "role_forbidden") {
 				t.Errorf("%s: %+v", verb, resp)
 			}
 		}
