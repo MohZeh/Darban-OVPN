@@ -7683,6 +7683,14 @@ test_group_actions_on_users() {
     out=$(cli_stdout batch resume "${ids[@]}" --json); rc=$?
     rc_is '50 users are allowed (here none is there, so each fails and the group is partial)' 3 "$rc"
     [[ $(json_at 'len([r for r in d["records"] if r["kind"] == "item"])' <<<"$out") == 50 ]]; rc_is 'with 50 results' 0 "$?"
+
+    # A server that cannot be managed is said in the JSON, as for user and profile, and nothing runs.
+    mv "$E/server/tls-crypt.key" "$E/tls.keep"
+    out=$(cli_stdout batch suspend "$a" --json); rc=$?
+    rc_is 'on a server with a problem nothing runs' 1 "$rc"
+    [[ $(json_at 'd["status"] + " " + d["reason"]' <<<"$out") == 'failed unavailable' ]]; rc_is 'and the JSON says so' 0 "$?"
+    mv "$E/tls.keep" "$E/server/tls-crypt.key"
+    lacks 'and the user was not suspended' 'suspended' "$(users_of get --id "$a")"
 }
 test_a_restore_keeps_a_suspended_user_refused() {
     # G10: the list of the refused connections is not part of a backup, so a restore makes it from the users it puts back,
