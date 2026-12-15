@@ -7459,7 +7459,7 @@ printf 'curl %s\n' "\$*" >> "$E/send.log"
 cat >> "$E/send-stdin"
 printf '\n---\n' >> "$E/send-stdin"
 if [[ \$mode != down ]] && tail -n 3 "$E/send-stdin" | grep -q getUpdates; then
-    printf '{"ok":true,"result":[{"update_id":1,"message":{"message_id":2,"chat":{"id":4242,"first_name":"Ann","type":"private"}}},{"update_id":2,"channel_post":{"chat":{"id":-1007,"title":"Backups","type":"channel"}}}]}'
+    printf '%s' '{"ok":true,"result":[{"update_id":1,"message":{"message_id":2,"chat":{"id":4242,"first_name":"Ann","type":"private"}}},{"update_id":2,"channel_post":{"chat":{"id":-1007,"title":"Backups","type":"channel"}}},{"update_id":3,"message":{"chat":{"id":5001,"title":"\\u0639\\u0644\\u06cc","type":"group"}}},{"update_id":4,"message":{"chat":{"id":5002,"title":"Fun \\ud83d\\ude00 \\ud83d","type":"group"}}},{"update_id":5,"message":{"chat":{"id":5003,"title":"Say \\"hi\\" {x}","type":"group"}}},{"update_id":6,"message":{"chat":{"id":5004,"title":"A\\u000aB\\u202eC\\n","type":"group"}}}]}'
     exit 0
 fi
 case \$mode in
@@ -7572,6 +7572,18 @@ test_the_email_and_rclone_senders_send_what_they_should() {
     ok_if 'the settings of the real sender are one fixed file: no override to use' grep -q '^CONF=/etc/darban/backup-send.conf$' "$REPO/bin/darban-backup-send"
 }
 
+test_chat_names_are_opened_and_cleaned() {
+    local out
+    send_fakes
+    out=$(printf '%s\n' "$SEND_TOKEN" | env -i PATH="$E/send-bin:/usr/bin:/bin" bash "$E/libexec/darban-backup-send" --chats 2>&1)
+    has 'a name in Persian is opened from its \\u codes' $'5001\tعلی' "$out"
+    has 'a pair of codes is one character, a lone half is a question mark' "5002"$'\t'"Fun $(printf '\xf0\x9f\x98\x80') ?" "$out"
+    has 'a quote in a name does not end it, and a brace does not end the chat' $'5003\tSay "hi" {x}' "$out"
+    has 'a new line, a control code and a change of direction are dropped' $'5004\tABC' "$out"
+    has 'the id stays with the name' $'4242\tAnn' "$out"
+    lacks 'no raw code is left' '\u0' "$out"
+}
+
 test_the_menu_sets_up_a_sender_and_turns_it_off() {
     local out i stub=$E/cfg/backup-hooks/darban-send-telegram
     template_server
@@ -7580,7 +7592,7 @@ test_the_menu_sets_up_a_sender_and_turns_it_off() {
     out=$(menu '8\n0\n0\n')
     has 'Maintenance offers it' '5  Send backups elsewhere' "$out"
     has 'and its other items are as they were' '4  Back up the CA now (encrypted)' "$out"
-    out=$(menu "8\n5\n1\n$SEND_TOKEN\n\n1\n\n0\n0\n0\n")
+    out=$(menu "8\n5\n1\n$SEND_TOKEN\n\n2\n\n0\n0\n0\n")
     has 'the chats the bot can write to are listed by name' 'Ann (4242)' "$out"
     has 'a channel too' 'Backups (-1007)' "$out"
     has 'a test file is sent first, and the sender is on' 'Telegram is on' "$out"

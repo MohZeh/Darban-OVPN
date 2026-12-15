@@ -166,9 +166,56 @@ test_send() {
     fi
 }
 
+utf8() {
+    # utf8 <code point>: its bytes, by hand, so that no locale is needed.
+    local cp=$1 fmt
+    if (( cp < 0x80 )); then printf -v fmt '\\x%02x' "$cp"
+    elif (( cp < 0x800 )); then printf -v fmt '\\x%02x\\x%02x' $((0xC0 | cp >> 6)) $((0x80 | (cp & 0x3F)))
+    elif (( cp < 0x10000 )); then printf -v fmt '\\x%02x\\x%02x\\x%02x' $((0xE0 | cp >> 12)) $((0x80 | ((cp >> 6) & 0x3F))) $((0x80 | (cp & 0x3F)))
+    else printf -v fmt '\\x%02x\\x%02x\\x%02x\\x%02x' $((0xF0 | cp >> 18)) $((0x80 | ((cp >> 12) & 0x3F))) $((0x80 | ((cp >> 6) & 0x3F))) $((0x80 | (cp & 0x3F)))
+    fi
+    printf '%b' "$fmt"
+}
+json_text() {
+    # json_text <the inside of a JSON string>: the text it holds, at most 60 characters. Only \uXXXX (a pair of them makes
+    # one character; a half of a pair becomes ?), \" \\ and \/ are opened; any other escape is dropped. Control characters,
+    # and the ones that change the direction of text, are dropped after that. The name is somebody else's text.
+    local in=$1 out='' cp lo count=0 c byte piece
+    while [[ -n $in ]] && (( count < 60 )); do
+        piece=''
+        if [[ $in =~ ^\\u([0-9a-fA-F]{4})(.*)$ ]]; then
+            cp=$((16#${BASH_REMATCH[1]})); in=${BASH_REMATCH[2]}
+            if (( cp >= 0xD800 && cp <= 0xDBFF )); then
+                if [[ $in =~ ^\\u([dD][c-fC-F][0-9a-fA-F]{2})(.*)$ ]]; then
+                    lo=$((16#${BASH_REMATCH[1]})); in=${BASH_REMATCH[2]}
+                    cp=$((0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00)))
+                else cp=63; fi
+            elif (( cp >= 0xDC00 && cp <= 0xDFFF )); then cp=63; fi
+            if (( cp < 0x20 || (cp >= 0x7F && cp <= 0x9F) || cp == 0x061C || cp == 0x200E || cp == 0x200F \
+                || (cp >= 0x2028 && cp <= 0x202E) || (cp >= 0x2066 && cp <= 0x2069) )); then continue; fi
+            piece=$(utf8 "$cp"; printf x); piece=${piece%x}
+            out+=$piece; count=$((count + 1))
+        elif [[ $in =~ ^\\([\"\\/])(.*)$ ]]; then
+            out+=${BASH_REMATCH[1]}; in=${BASH_REMATCH[2]}; count=$((count + 1))
+        elif [[ $in =~ ^\\.(.*)$ ]]; then
+            in=${BASH_REMATCH[1]}
+        else
+            c=${in:0:1}; in=${in:1}
+            printf -v byte '%d' "'$c"
+            if (( byte >= 0x20 && byte != 0x7F )); then
+                out+=$c
+                # Only the first byte of a character counts, so a character is never cut in the middle.
+                if (( byte < 0x80 || byte >= 0xC0 )); then count=$((count + 1)); fi
+            fi
+        fi
+    done
+    printf '%s' "$out"
+}
 chats() {
     # The chats a bot has been written to lately, from its updates. The token is the first line of the standard input.
-    local token body chat id name
+    local token body chat id name key m
+    local re_chat='"chat":\{("([^"\\]|\\.)*"|[^}"])*\}'
+    local re_id='^"chat":\{"id":(-?[0-9]{1,20})[,}]'
     IFS= read -r token || exit 2
     [[ $token =~ ^[0-9]{5,15}:[A-Za-z0-9_-]{20,80}$ ]] || { say 'That is not a bot token.'; exit 2; }
     command -v curl >/dev/null || { say 'curl is not installed. Install it: sudo apt install curl'; exit 2; }
@@ -177,13 +224,16 @@ chats() {
         || { say 'Telegram could not be reached.'; exit 1; }
     [[ $body == *'"ok":true'* ]] || { say 'Telegram did not accept this token.'; exit 1; }
     while IFS= read -r chat; do
-        id=$(sed -n 's/.*"id":\(-\{0,1\}[0-9]\{1,20\}\).*/\1/p' <<<"$chat")
-        name=$(sed -n 's/.*"title":"\([^"]*\)".*/\1/p' <<<"$chat")
-        [[ -n $name ]] || name=$(sed -n 's/.*"first_name":"\([^"]*\)".*/\1/p' <<<"$chat")
-        [[ -n $name ]] || name=$(sed -n 's/.*"username":"\([^"]*\)".*/@\1/p' <<<"$chat")
-        name=$(printf '%s' "$name" | tr -d '[:cntrl:]' | cut -c1-60)
-        [[ -n $id ]] && printf '%s\t%s\n' "$id" "${name:-unnamed}"
-    done < <(grep -o '"chat":{[^}]*}' <<<"$body") | sort -u -t "$(printf '\t')" -k1,1
+        [[ $chat =~ $re_id ]] || continue
+        id=${BASH_REMATCH[1]}
+        name=''
+        for key in title first_name username; do
+            m='"'$key'":"(([^"\\]|\\.)*)"'
+            if [[ $chat =~ $m ]]; then name=$(json_text "${BASH_REMATCH[1]}"); if [[ $key == username && -n $name ]]; then name=@$name; fi; fi
+            [[ -z $name ]] || break
+        done
+        printf '%s\t%s\n' "$id" "${name:-unnamed}"
+    done < <(grep -oE "$re_chat" <<<"$body") | sort -u -t "$(printf '\t')" -k1,1
 }
 
 case ${1:-} in
