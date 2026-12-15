@@ -177,7 +177,7 @@ out='' decrypt=0 input=''
 while (( $# )); do
     case $1 in -o) out=$2; shift 2 ;; -r|-i) shift 2 ;; -d) decrypt=1; shift ;; -p) shift ;; *) input=$1; shift ;; esac
 done
-if (( decrypt )); then tail -n +2 "$input" > "$out"; else { echo 'age-stand-in'; cat "$input"; } > "$out"; fi
+if (( decrypt )); then tail -n +2 "$input" > "$out"; else { echo 'age-encryption.org/v1'; cat "$input"; } > "$out"; fi
 STUB
 chmod +x "$E/bin/"*
 

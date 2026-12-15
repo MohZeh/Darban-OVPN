@@ -87,7 +87,9 @@ send_telegram() {
           printf 'form = %s\n' "$(quote "document=@$1;filename=${1##*/}")"
         } | timeout -k 5 100 curl -q --config - --silent --proto '=https' --tlsv1.2 --connect-timeout 20 --max-time 90 \
             --output /dev/null --write-out '%{http_code}' 2>/dev/null
-    ) || code=000
+    ) || true
+    # curl ends with a failure when the service says no, and still prints the answer it got; nothing printed means none.
+    [[ $code =~ ^[0-9]{3}$ ]] || code=000
     [[ $code == 200 ]] || stop 1 "Telegram did not take the backup (answer $code). Check the token, and that the bot may write to the chat."
 }
 send_email() {

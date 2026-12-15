@@ -7451,7 +7451,7 @@ SEND_TOKEN=123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw
 SEND_PASS='s3cret-Passw0rd-value'
 send_fakes() {
     mkdir -p "$E/send-bin"
-    : > "$E/send.log"; : > "$E/send-stdin"; printf 'ok\n' > "$E/send-mode"
+    : > "$E/send.log"; : > "$E/sender.log"; : > "$E/send-stdin"; printf 'ok\n' > "$E/send-mode"
     cat > "$E/send-bin/curl" <<STUB
 #!/bin/bash
 mode=\$(cat "$E/send-mode")
@@ -7476,12 +7476,12 @@ printf 'rclone %s\n' "\$*" >> "$E/send.log"
 [[ \$mode == ok ]] || exit 3
 exit 0
 STUB
-    printf '#!/bin/bash\nprintf "logger %%s\\n" "$*" >> "%s"\n' "$E/send.log" > "$E/send-bin/logger"
+    printf '#!/bin/bash\nprintf "logger %%s\\n" "$*" >> "%s"\n' "$E/sender.log" > "$E/send-bin/logger"
     chmod 755 "$E/send-bin/curl" "$E/send-bin/rclone" "$E/send-bin/logger"
 }
 send_conf() { printf '%s\n' "$@" > "$E/cfg/backup-send.conf"; chmod 600 "$E/cfg/backup-send.conf"; }
 send_run() { env -i PATH="$E/send-bin:/usr/bin:/bin" bash "$E/libexec/darban-backup-send" "$@" 2>&1 </dev/null; }
-send_all_files() { cat "$E/send.log" "$E/send-stdin" 2>/dev/null; }
+send_all_files() { cat "$E/send.log" "$E/sender.log" "$E/send-stdin" 2>/dev/null; }
 an_age_file() { printf 'age-encryption.org/v1\n-> X25519 abc\n\nbody\n' > "$1"; }
 
 test_the_sender_sends_only_an_age_file_and_keeps_secrets_out_of_view() {
@@ -7599,6 +7599,7 @@ test_the_menu_sets_up_a_sender_and_turns_it_off() {
     has 'the chat that was chosen is kept' 'TELEGRAM_CHAT=4242' "$(cat "$E/cfg/backup-send.conf")"
     has 'Maintenance names the sender that is on' "5  $(printf '%-24s %s' 'Send backups elsewhere' Telegram)" "$(menu '8\n0\n0\n')"
     has 'the screen says on, beside the sender' "1  $(printf '%-24s %s' Telegram on)" "$(menu '8\n5\n0\n0\n0\n')"
+    mkdir -p "$E/pki-backups"
     printf '1 darban-send-telegram\n' > "$E/pki-backups/.hooks-failed"
     has 'and when its last send failed' 'on, last send failed' "$(menu '8\n5\n0\n0\n0\n')"
     rm -f "$E/pki-backups/.hooks-failed"
@@ -7612,7 +7613,7 @@ test_the_menu_sets_up_a_sender_and_turns_it_off() {
     menu '1\nbob\n0\n' >/dev/null
     for i in $(seq 1 40); do [[ $(grep -c 'sendDocument' "$E/send-stdin") -ge 2 ]] && break; sleep 0.25; done
     [[ $(grep -c 'sendDocument' "$E/send-stdin") -ge 2 ]]; rc_is 'the next backup is sent by the hook, after the test' 0 "$?"
-    lacks 'no argument or log line holds the token' "$SEND_TOKEN" "$(cat "$E/send.log"; mgr status)"
+    lacks 'no argument or log line holds the token' "$SEND_TOKEN" "$(cat "$E/send.log" "$E/sender.log"; mgr status)"
     ok_if 'no hook failed' test ! -e "$E/pki-backups/.hooks-failed"
     out=$(menu "8\n5\n1\n2\n$SEND_TOKEN\n\n1\n\n0\n0\n0\n")
     has 'a sender that is on can have its settings changed' 'Telegram is on. The test file arrived' "$out"
