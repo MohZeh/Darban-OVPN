@@ -110,6 +110,8 @@ cat > "$E/bin/ss" <<'STUB'
 # go to the real ss: the link service of a test really listens, and must be seen as itself. FAKE_BUSY_UDP and
 # FAKE_BUSY_TCP name ports another program holds; a TCP one of them wins over OpenVPN, as a port taken before it
 # restarts. OpenVPN is pid 1, the MainPID the systemctl stand-in gives its unit.
+# A port below 1024 is never asked of the real ss: these tests run without root, so what listens there is the runner's
+# own, and some runners have a program on TCP 443.
 last=${*: -1}; want=${last##*:}; tcp=0
 taken=$(cat "${STUB_LOG%/*}/taken-ports" 2>/dev/null || true)
 FAKE_BUSY_TCP="${FAKE_BUSY_TCP:-} $taken" FAKE_BUSY_UDP="${FAKE_BUSY_UDP:-} $taken"
@@ -118,6 +120,7 @@ listening=$(awk '$1=="port"{p=$2} $1=="proto"{pr=$2} $1=="local" && NF==4 {print
 if (( tcp )); then
     for p in ${FAKE_BUSY_TCP:-}; do if [[ $p == "$want" ]]; then echo "LISTEN 0 32 0.0.0.0:$want 0.0.0.0:* users:((\"nginx\",pid=2,fd=6))"; exit 0; fi; done
     if grep -qx "tcp $want" <<<"$listening"; then echo "LISTEN 0 32 0.0.0.0:$want 0.0.0.0:* users:((\"openvpn\",pid=1,fd=5))"; exit 0; fi
+    if [[ $want =~ ^[0-9]+$ ]] && (( want < 1024 )); then exit 0; fi
     exec /usr/bin/ss "$@"
 fi
 for p in ${FAKE_BUSY_UDP:-}; do if [[ $p == "$want" ]]; then echo "UNCONN 0 0 0.0.0.0:$want 0.0.0.0:* users:((\"dnsmasq\",pid=2,fd=6))"; exit 0; fi; done
