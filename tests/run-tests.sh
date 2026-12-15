@@ -7641,12 +7641,12 @@ test_group_actions_on_users() {
     items() { json_at '[r["fields"]["user"][:4] + ":" + r["fields"]["status"] + ":" + r["fields"]["reason"] for r in d["records"] if r["kind"] == "item"]'; }
 
     out=$(cli_stdout batch suspend "$a" "$b" --json); rc=$?
-    # This server has no management interface, so a session that is open could not be ended: that is partial, for each user,
-    # with what is left said; the suspension itself is done.
+    # Without a management interface a session that is open cannot be ended, or known to be absent: that is partial, for each
+    # user, with what is left said (docs/en/usage.md); the suspension itself is done, and both are refused at connect.
     rc_is 'a group is suspended, and its sessions could not be ended: partial, exit 3' 3 "$rc"
     [[ $(json_at 'd["status"]' <<<"$out") == partial && $(items <<<"$out") == "['${a:0:4}:partial:-', '${b:0:4}:partial:-']" ]]; rc_is 'with a result for each user, partial' 0 "$?"
     has 'and the record that says what is left' '"what":"session"' "$out"
-    rc_is 'the first is refused at connect' 1 "$(event connect "$ida" >/dev/null; echo $?)"
+    rc_is 'the first is refused at connect all the same' 1 "$(event connect "$ida" >/dev/null; echo $?)"
     rc_is 'and the second' 1 "$(event connect "$idb" >/dev/null; echo $?)"
     rc_is 'and the third, who was not in it, connects' 0 "$(event connect "$idc" >/dev/null; echo $?)"
     has 'both are suspended in the store' 'suspended' "$(users_of get --id "$a")$(users_of get --id "$b")"
@@ -7660,6 +7660,14 @@ test_group_actions_on_users() {
     rc_is 'and the last one too' 0 "$(event connect "$idb" >/dev/null; echo $?)"
     grep -q "user resumed: $a" "$STUB_LOG"; rc_is 'the audit names a user that was resumed' 0 "$?"
     if grep -q "user resumed: $ghost" "$STUB_LOG"; then result 0 'and not the one that is not there'; else result 1 'and not the one that is not there'; fi
+
+    # With a management interface that says no session is open, the same suspension is whole: ok for each user.
+    mgmt_stub
+    out=$(cli_stdout batch suspend "$a" "$b" --json); rc=$?
+    rc_is 'a group is suspended, with nothing open to end' 0 "$rc"
+    [[ $(json_at 'd["status"]' <<<"$out") == ok && $(items <<<"$out") == "['${a:0:4}:ok:-', '${b:0:4}:ok:-']" ]]; rc_is 'with a result for each user, ok' 0 "$?"
+    rc_is 'and both are refused at connect' 2 "$(( $(event connect "$ida" >/dev/null; echo $?) + $(event connect "$idb" >/dev/null; echo $?) ))"
+    cli_stdout batch resume "$a" "$b" >/dev/null
 
     out=$(cli_stdout batch add-days "$a" "$c" "$b" --days 7 --json); rc=$?
     rc_is 'days added to a group where one user has no time limit are partial' 3 "$rc"
