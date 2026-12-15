@@ -76,6 +76,8 @@ source /usr/local/lib/darban/modules/dns.sh
 source /usr/local/lib/darban/modules/names.sh
 # shellcheck source=lib/darban/backup.sh
 source /usr/local/lib/darban/modules/backup.sh
+# shellcheck source=lib/darban/delivery.sh
+source /usr/local/lib/darban/modules/delivery.sh
 # shellcheck source=lib/darban/restore.sh
 source /usr/local/lib/darban/modules/restore.sh
 # shellcheck source=lib/darban/jobs.sh
@@ -114,6 +116,7 @@ Commands:
   about      show the version, project address and contact
   uninstall  remove this tool; OpenVPN, the PKI and the CRL are kept
   remove-all remove this tool, OpenVPN, the CA and all profiles (only after server-setup)
+  backup-send  send the newest backup to Telegram, email or cloud storage, as set in Maintenance 5
   restore    restore the CA from an opened backup: restore <file.tar> --ca-fingerprint <SHA-256>
              (or --ca-from <profile.ovpn>); --resume or --rollback a restore that stopped; --acknowledge;
              restore --check <file.tar> [--ca-fingerprint ... | --ca-from ...] only tries it and changes nothing
@@ -157,6 +160,12 @@ main() {
                 darban_require_root || exit 1
                 load_config
                 run_action backup_command "${2:-daily}"
+                exit "$ACTION_RC" ;;
+            # The newest backup, now, to the senders of Maintenance 5.
+            backup-send)
+                darban_require_root || exit 1
+                load_config
+                run_action delivery_command
                 exit "$ACTION_RC" ;;
             # For systemd only: the daily update of the lists of countries, for Settings > Blocked destinations.
             geo-update)

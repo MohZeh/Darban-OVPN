@@ -69,7 +69,7 @@ rm -f -- "$UNITS/darban-crl.timer" "$UNITS/darban-crl.service" "$UNITS/darban-li
 # Links hold copies of profiles with private keys.
 rm -rf -- "$LINKS"
 systemctl daemon-reload >/dev/null 2>&1 || true
-rm -f -- "$SBIN/darban" "$SBIN/darban-crl-maintain"
+rm -f -- "$SBIN/darban" "$SBIN/darban-crl-maintain" /usr/local/libexec/darban-backup-send
 rm -rf -- "$LIB"
 
 cat <<'EOF'

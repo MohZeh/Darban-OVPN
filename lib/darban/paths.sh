@@ -22,6 +22,8 @@ PRE_RESTORE_KEEP_DAYS=30
 PRE_RESTORE_WARN_DAYS=7
 # A backup hook runs this long at most, then it is killed.
 BACKUP_HOOK_SECONDS=120
+# The only PATH a hook, and so each sender of backups, runs with.
+BACKUP_HOOK_PATH=/usr/sbin:/usr/bin:/sbin:/bin
 RESTORE_WARN=/var/lib/darban/restore-unverified
 # The records of a restored server's clients that the backup did not have. Reported, never deleted.
 RESTORE_EXTRAS=/var/lib/darban/restore-extras
@@ -154,6 +156,11 @@ EVENT_LINES_FILE=$CONFIG_DIR/.event-lines
 # The owner's age public key for backups, and the programs that get each new backup (v1.1 delivers them).
 BACKUP_CONF=$CONFIG_DIR/backup.conf
 BACKUP_HOOKS=$CONFIG_DIR/backup-hooks
+# Sending the backups elsewhere (lib/darban/delivery.sh): the script the stubs in the hooks folder start, and its settings,
+# which hold the secrets and are not part of backup.conf or of any backup.
+BACKUP_SEND=/usr/local/libexec/darban-backup-send
+BACKUP_SEND_CONF=$CONFIG_DIR/backup-send.conf
+DELIVERY_SENDERS=(telegram email rclone)
 TLS_KEY=$DARBAN_SERVER_DIR/tls-crypt.key
 DEFAULT_DATA_CIPHERS=AES-256-GCM:AES-128-GCM
 PORT_BACKUPS_KEPT=5

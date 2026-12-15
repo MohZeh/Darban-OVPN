@@ -276,7 +276,7 @@ if [[ -d $OUT_DIR ]] && ! rmdir -- "$OUT_DIR" 2>/dev/null; then
 fi
 try rm -rf -- "$PKI"
 # server.conf, which named it, is gone, and OpenVPN with it.
-try rm -f -- "$EVENT_SCRIPT"
+try rm -f -- "$EVENT_SCRIPT" /usr/local/libexec/darban-backup-send
 try rm -rf -- "$LEDGER_DIR"
 try rm -rf -- "$USERS_DIR" "$USERS_DIR.lock"
 rmdir -- "${LEDGER_DIR%/*}" 2>/dev/null || true

@@ -1,0 +1,176 @@
+#!/bin/bash
+# darban-backup-send: sends an encrypted backup of the CA somewhere else. Installed as
+# /usr/local/libexec/darban-backup-send. Three small stubs in /etc/darban/backup-hooks start it, one for each sender
+# (lib/darban/delivery.sh makes them); the menu runs it for a test and for "send the newest backup now".
+#
+#   darban-backup-send <telegram|email|rclone> <archive> [<manifest>]   a backup hook: the sender, if it is on
+#   darban-backup-send --test <telegram|email|rclone>                   a real test send of a small file
+#   darban-backup-send --list                                            "telegram email" - the senders that are on
+#
+# Only a file that really begins as an age file leaves the server, and only that file: the message holds the name of
+# this server, the time and the SHA-256 of the file, and no client name. The settings are in a file of their own,
+# written by the menu, readable by root only, and read here as data, never as shell. A secret is never an argument or
+# an environment variable of a program this starts: curl reads its URL and its password from a configuration on its
+# standard input. Every certificate is verified; there is no way to turn that off. Output is in our own words: what
+# curl or rclone say may hold the secret. Exit: 0 sent, 1 not sent, 2 not set up or refused. A hook that fails never
+# fails the backup (backup_hooks_run).
+CONF=/etc/darban/backup-send.conf
+AGE_MAGIC='age-encryption.org/v1'
+MAX_TELEGRAM=$((50 * 1024 * 1024))
+MAX_EMAIL=$((20 * 1024 * 1024))
+umask 077
+declare -A S=()
+work=''
+cleanup() { if [[ -n $work ]]; then rm -rf -- "$work"; fi; }
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+say() { printf '%s\n' "$*"; }
+log() { logger -t darban -- "backup send: $*" 2>/dev/null || true; }
+# stop <exit code> <our words>: said on the screen and in the log, then the end.
+stop() { local rc=$1; shift; say "$*"; log "${SENDER:-?}: $*"; exit "$rc"; }
+
+load() {
+    # The settings: KEY=value lines, root's own file with mode 600. Anything else is not read.
+    local line key
+    [[ -f $CONF && ! -L $CONF && -O $CONF && $(stat -c %a "$CONF" 2>/dev/null) == 600 ]] || return 1
+    while IFS= read -r line || [[ -n $line ]]; do
+        [[ $line =~ ^([A-Z_]+)=(.*)$ ]] || continue
+        key=${BASH_REMATCH[1]}
+        [[ ${BASH_REMATCH[2]} != *[[:cntrl:]]* ]] || continue
+        S[$key]=${BASH_REMATCH[2]}
+    done <"$CONF"
+}
+on() { [[ ${S[${1^^}_ON]:-} == yes ]]; }
+quote() {
+    # A value for a curl configuration: in double quotes, backslash and quote escaped. Control characters never get here.
+    local v=$1
+    v=${v//\\/\\\\}; v=${v//\"/\\\"}
+    printf '"%s"' "$v"
+}
+looks_like_age() {
+    # True only when the file begins as an age file, with the line every age file begins with.
+    local first
+    [[ -f $1 && ! -L $1 && -s $1 ]] || return 1
+    first=$(head -c ${#AGE_MAGIC} -- "$1" 2>/dev/null | tr -d '\0')
+    [[ $first == "$AGE_MAGIC" ]]
+}
+server_name() { hostname -s 2>/dev/null | tr -cd 'A-Za-z0-9._-' | cut -c1-63; }
+caption() {
+    # The words that go with the file. No client name, no path of this server.
+    printf 'Darban backup of %s, made %s UTC. SHA-256 %s' "$(server_name)" "$(date -u '+%Y-%m-%d %H:%M')" "$1"
+}
+safe_name() { [[ $1 =~ ^[A-Za-z0-9._-]{1,128}$ ]]; }
+
+send_telegram() {
+    # send_telegram <archive> <sha256>
+    local token=${S[TELEGRAM_TOKEN]:-} chat=${S[TELEGRAM_CHAT]:-} code size
+    [[ $token =~ ^[0-9]{5,15}:[A-Za-z0-9_-]{20,80}$ && $chat =~ ^(-?[0-9]{1,20}|@[A-Za-z0-9_]{4,64})$ ]] \
+        || stop 2 'Telegram is not set up: the bot token or the chat id is missing or not in the shape Telegram uses.'
+    command -v curl >/dev/null || stop 2 'curl is not installed, so nothing can be sent. Install it: sudo apt install curl'
+    size=$(stat -c %s -- "$1")
+    (( size <= MAX_TELEGRAM )) || stop 2 'The backup is larger than the 50 MB a Telegram bot may send, so it was not sent.'
+    code=$(
+        { printf 'url = %s\n' "$(quote "https://api.telegram.org/bot$token/sendDocument")"
+          printf 'form = %s\n' "$(quote "chat_id=$chat")"
+          printf 'form = %s\n' "$(quote "caption=$(caption "$2")")"
+          printf 'form = %s\n' "$(quote "document=@$1;filename=${1##*/}")"
+        } | timeout -k 5 100 curl -q --config - --silent --proto '=https' --tlsv1.2 --connect-timeout 20 --max-time 90 \
+            --output /dev/null --write-out '%{http_code}' 2>/dev/null
+    ) || code=000
+    [[ $code == 200 ]] || stop 1 "Telegram did not take the backup (answer $code). Check the token, and that the bot may write to the chat."
+}
+send_email() {
+    local host=${S[EMAIL_HOST]:-} port=${S[EMAIL_PORT]:-} tls=${S[EMAIL_TLS]:-} user=${S[EMAIL_USER]:-} pass=${S[EMAIL_PASS]:-}
+    local from=${S[EMAIL_FROM]:-} to=${S[EMAIL_TO]:-} msg boundary url size rc=0 name
+    local addr='^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,200}\.[A-Za-z]{2,}$'
+    [[ $host =~ ^[A-Za-z0-9.-]{1,253}$ && $port =~ ^[0-9]{1,5}$ && $tls =~ ^(tls|starttls)$ && -n $user && -n $pass \
+        && $from =~ $addr && $to =~ $addr ]] || stop 2 'Email is not set up: a setting is missing or not in the shape email uses.'
+    command -v curl >/dev/null || stop 2 'curl is not installed, so nothing can be sent. Install it: sudo apt install curl'
+    size=$(stat -c %s -- "$1")
+    (( size <= MAX_EMAIL )) || stop 2 'The backup is larger than the 20 MB an email may carry, so it was not sent.'
+    work=$(mktemp -d) || stop 1 'No room for a temporary folder, so nothing was sent.'
+    boundary="darban-$(date -u +%s)-$RANDOM$RANDOM"
+    name=${1##*/}
+    safe_name "$name" || name=backup.tar.age
+    msg=$work/message
+    {
+        printf 'From: %s\r\nTo: %s\r\nSubject: Darban backup of %s\r\nDate: %s\r\nMIME-Version: 1.0\r\n' "$from" "$to" "$(server_name)" "$(date -R)"
+        printf 'Content-Type: multipart/mixed; boundary="%s"\r\n\r\n--%s\r\n' "$boundary" "$boundary"
+        printf 'Content-Type: text/plain; charset=us-ascii\r\n\r\n%s\r\nThe attachment is encrypted: only your private key opens it.\r\n\r\n--%s\r\n' "$(caption "$2")" "$boundary"
+        printf 'Content-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename="%s"\r\n\r\n' "$name"
+        base64 -w 76 -- "$1" | sed 's/$/\r/'
+        printf '\r\n--%s--\r\n' "$boundary"
+    } >"$msg" || stop 1 'The message could not be written, so nothing was sent.'
+    if [[ $tls == tls ]]; then url="smtps://$host:$port"; else url="smtp://$host:$port"; fi
+    {
+        printf 'url = %s\n' "$(quote "$url")"
+        if [[ $tls == starttls ]]; then printf 'ssl-reqd\n'; fi
+        printf 'mail-from = %s\n' "$(quote "$from")"
+        printf 'mail-rcpt = %s\n' "$(quote "$to")"
+        printf 'user = %s\n' "$(quote "$user:$pass")"
+        printf 'upload-file = %s\n' "$(quote "$msg")"
+    } | timeout -k 5 100 curl -q --config - --silent --tlsv1.2 --connect-timeout 20 --max-time 90 >/dev/null 2>&1 || rc=$?
+    (( rc == 0 )) || stop 1 "The mail server did not take the backup (curl exit $rc). Check the server, the port, the user and the password."
+}
+send_rclone() {
+    local remote=${S[RCLONE_REMOTE]:-} conf=${S[RCLONE_CONF]:-} name=${1##*/} rc=0
+    [[ $remote =~ ^[A-Za-z0-9_.-]{1,64}:[A-Za-z0-9_./-]{0,200}$ && $conf =~ ^/[A-Za-z0-9_./-]{1,200}$ ]] \
+        || stop 2 'Cloud storage is not set up: the remote or the rclone settings file is missing or not in the shape rclone uses.'
+    command -v rclone >/dev/null || stop 2 'rclone is not installed. Install it yourself: sudo apt install rclone, then set up a remote with: sudo rclone config'
+    [[ -f $conf && ! -L $conf ]] || stop 2 'The rclone settings file named in the menu is not there.'
+    safe_name "$name" || name=backup.tar.age
+    remote=${remote%/}
+    timeout -k 5 110 rclone --config "$conf" copyto --contimeout 20s --timeout 60s --retries 1 --low-level-retries 2 \
+        -- "$1" "$remote/$name" >/dev/null 2>&1 || rc=$?
+    (( rc == 0 )) || stop 1 "rclone did not take the backup (exit $rc). Check the remote and the settings file with: sudo rclone --config $conf lsd ${remote%%:*}:"
+    CLEANUP_REMOTE=$remote/$name
+}
+
+send_one() {
+    # send_one <sender> <archive>: the file is checked first; nothing else leaves.
+    local sender=$1 file=$2 sum
+    SENDER=$sender
+    looks_like_age "$file" || stop 2 "$file does not begin as an age file, so it was not sent."
+    sum=$(sha256sum -- "$file" | cut -d' ' -f1)
+    case $sender in
+        telegram) send_telegram "$file" "$sum" ;;
+        email) send_email "$file" "$sum" ;;
+        rclone) send_rclone "$file" "$sum" ;;
+    esac
+    say "Sent to $sender."
+    log "$sender: sent ${file##*/}"
+}
+test_send() {
+    # A small file that begins as an age file and holds nothing of this server: a real test of the way, the account and
+    # the files, without a backup in it.
+    local sender=$1 file
+    work=$(mktemp -d) || stop 1 'No room for a temporary folder.'
+    file=$work/darban-test.tar.age
+    printf '%s\nThis is a test from Darban. Nothing of your server is in it. You may delete it.\n' "$AGE_MAGIC" >"$file"
+    send_one "$sender" "$file"
+    if [[ $sender == rclone && -n ${CLEANUP_REMOTE:-} ]]; then
+        rclone --config "${S[RCLONE_CONF]}" deletefile --contimeout 20s --timeout 30s -- "$CLEANUP_REMOTE" >/dev/null 2>&1 || true
+    fi
+}
+
+case ${1:-} in
+    --list)
+        load || exit 0
+        for sender in telegram email rclone; do if on "$sender"; then printf '%s\n' "$sender"; fi; done
+        exit 0 ;;
+    --test)
+        [[ ${2:-} =~ ^(telegram|email|rclone)$ ]] || { say 'usage: darban-backup-send --test <telegram|email|rclone>'; exit 2; }
+        load || stop 2 'No settings are saved yet, or the settings file is not readable by root only.'
+        test_send "$2" ;;
+    telegram|email|rclone)
+        [[ -n ${2:-} ]] || { say 'usage: darban-backup-send <sender> <archive> [<manifest>]'; exit 2; }
+        SENDER=$1
+        load || exit 0
+        # A sender that is off does nothing, quietly: its stub may stay in the hooks folder.
+        on "$1" || exit 0
+        send_one "$1" "$2" ;;
+    *)
+        say 'usage: darban-backup-send <telegram|email|rclone> <archive> [<manifest>] | --test <sender> | --list'
+        exit 2 ;;
+esac

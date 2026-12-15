@@ -159,7 +159,7 @@ backup_hooks_run() {
         [[ ! -e $DARBAN_RESTORE_JOURNAL ]] || break
         [[ -f $hook && ! -L $hook && -O $hook && $(stat -c %a "$hook" 2>/dev/null) == 700 ]] || continue
         # A hook that ignores the end of its time is killed ten seconds later.
-        if timeout -k 10 "$BACKUP_HOOK_SECONDS" env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin "$hook" "$1" "$2" </dev/null >/dev/null 2>&1; then
+        if timeout -k 10 "$BACKUP_HOOK_SECONDS" env -i PATH="$BACKUP_HOOK_PATH" "$hook" "$1" "$2" </dev/null >/dev/null 2>&1; then
             audit "backup hook ran: ${hook##*/}"
         else
             failed+="${failed:+, }${hook##*/}"

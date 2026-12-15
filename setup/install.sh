@@ -6,7 +6,7 @@ umask 077
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 VERSION=$(cat VERSION)
 
-for file in setup/install.sh setup/server-setup.sh setup/get.sh setup/uninstall.sh setup/remove-server.sh bin/darban bin/darban-crl-maintain bin/darban-ovpn-event lib/common.sh lib/ui.sh lib/darban/*.sh lib/darban/screens/*.sh; do
+for file in setup/install.sh setup/server-setup.sh setup/get.sh setup/uninstall.sh setup/remove-server.sh bin/darban bin/darban-crl-maintain bin/darban-ovpn-event bin/darban-backup-send lib/common.sh lib/ui.sh lib/darban/*.sh lib/darban/screens/*.sh; do
     bash -n "$file" || exit 1
 done
 for cmd in bash openssl awk grep date mktemp flock install mv systemctl ss sort timeout dpkg; do
@@ -139,6 +139,8 @@ install -o root -g root -m 644 systemd/darban-settings-boot.service /etc/systemd
 # or restore of any version leaves server.conf naming a script that is gone.
 install -d -o root -g root -m 755 /usr/local/libexec
 darban_place_file 755 bin/darban-ovpn-event /usr/local/libexec/darban-ovpn-event
+# The sender of backups (Maintenance 5), which the stubs in the hooks folder start: root's alone.
+darban_place_file 700 bin/darban-backup-send /usr/local/libexec/darban-backup-send
 for unit in darban-events-setup.service darban-events.path darban-events.service darban-sweep.timer darban-sweep.service darban-expire.service; do
     install -o root -g root -m 644 "systemd/$unit" "/etc/systemd/system/$unit"
 done
