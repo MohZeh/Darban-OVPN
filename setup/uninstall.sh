@@ -69,7 +69,7 @@ rm -f -- "$UNITS/darban-crl.timer" "$UNITS/darban-crl.service" "$UNITS/darban-li
 # Links hold copies of profiles with private keys.
 rm -rf -- "$LINKS"
 systemctl daemon-reload >/dev/null 2>&1 || true
-rm -f -- "$SBIN/darban" "$SBIN/darban-crl-maintain"
+rm -f -- "$SBIN/darban" "$SBIN/darban-crl-maintain" /usr/local/libexec/darban-backup-send
 rm -rf -- "$LIB"
 
 cat <<'EOF'
@@ -96,6 +96,10 @@ if (( events_kept )); then
     printf '  A new install of the tool uses them again.\n'
     printf "  To remove them, in this order: sudo sed -i '%s' %s && sudo systemctl restart openvpn-server@server && sudo rm %s\n" \
         "$removal" "$server_conf" "$EVENT_SCRIPT"
+fi
+if [[ -e $CONFIG_DIR/backup-send.conf ]]; then
+    printf '\nKept: %s/backup-send.conf   (the passwords and tokens for sending backups elsewhere; delete it if you no longer use them)\n' "$CONFIG_DIR"
+    printf '  The small files darban-send-* in %s/backup-hooks no longer work. Delete them too.\n' "$CONFIG_DIR"
 fi
 if [[ -e $(dirname -- "$server_conf")/darban-denied ]]; then
     printf '\nKept: %s/darban-denied   (the profiles of suspended users, which the kept script above still refuses)\n' "$(dirname -- "$server_conf")"

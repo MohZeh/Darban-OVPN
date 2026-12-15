@@ -265,7 +265,7 @@ def rows_redraw_in_place(m):
 def restart_needs_two_key_presses(m):
     assert m.wait_for('Choose [0-9]')
     m.press('8', ENTER)
-    assert m.wait_for('Choose [0-4')
+    assert m.wait_for('Choose [0-5')
     m.press('3', ENTER)
     assert m.wait_for('Esc: Cancel')
     check('the option is yellow', '\x1b[33mRestart OpenVPN' in m.seen, repr(m.seen[-400:]))
@@ -275,7 +275,7 @@ def restart_needs_two_key_presses(m):
     with open(m.env_dir + '/stub.log') as handle:
         check('no restart was issued', 'systemctl restart' not in handle.read())
     m.press(ENTER)
-    assert m.wait_for('Choose [0-4')
+    assert m.wait_for('Choose [0-5')
     m.press('3', ENTER)
     assert m.wait_for('Esc: Cancel')
     m.drain()
@@ -347,7 +347,7 @@ def name_reuse_never_carries_old_settings(m):
 def diagnostics_start_with_a_summary(m):
     assert m.wait_for('Choose [0-9]')
     m.press('8', ENTER)
-    assert m.wait_for('Choose [0-4')
+    assert m.wait_for('Choose [0-5')
     start = len(m.seen)
     m.press('1', ENTER)
     check('it asks before the whole list', m.wait_for('See every check?'), m.seen)
@@ -459,7 +459,7 @@ def backup_now_asks_for_a_key_and_shows_the_fingerprint(m):
                    'crl-verify %s/server/crl.pem\nverb 3\n' % env)
     assert m.wait_for('Choose [0-9]')
     m.press('8', ENTER)
-    assert m.wait_for('Choose [0-4')
+    assert m.wait_for('Choose [0-5')
     m.press('4', ENTER)
     check('it asks how the backup is locked', m.wait_for('How is the backup locked?'), m.seen)
     assert m.wait_for('Esc: Cancel')

@@ -319,7 +319,28 @@ The tool offers to install the small `age` package the first time.
 
 **The restore drill.** Before a backup is locked, the tool restores its tar into a temporary folder and checks it as a restore would: the CA key belongs to its CA, the server certificate is of that CA and matches its key, the CA index is whole, the CRL is signed by the CA, and no profile is held by two users. The folder is readable by root only and is removed afterwards, even when the drill stops half way. A backup that passed says so. A backup whose drill failed is **kept anyway**, since a doubtful backup is better than none; the reason is shown and written to the audit log, **Diagnostics** warn until a later backup passes, and that time the older backups are **not** deleted, so a good one is never pushed out by a bad one. The server cannot open a locked backup, so the drill can only run at this moment.
 
-**Hooks.** After each backup, every program in `/etc/darban/backup-hooks/` gets the paths of the archive and its manifest, and nothing else. Only root's own files with mode 700 run, in a folder with mode 700, two minutes at most each; one that does not stop then is killed. A hook that fails never fails the backup; **Diagnostics** name it. Ready-made hooks for Telegram, email or cloud storage come in v1.1.
+**Hooks.** After each backup, every program in `/etc/darban/backup-hooks/` gets the paths of the archive and its manifest, and nothing else. Only root's own files with mode 700 run, in a folder with mode 700, two minutes at most each; one that does not stop then is killed. A hook that fails never fails the backup; **Diagnostics** name it.
+
+**Sending backups elsewhere.** A backup that stays on the server is lost with the server. **Maintenance › Send backups elsewhere** sends each new backup, locked as it is, to Telegram, to email or to cloud storage; more than one can be on. It asks one thing at a time, does not show a secret as you type it, and first sends a small test file. Settings are kept only when the test works; when it fails you can enter the values again or cancel, and what was there before stays as it was. Each screen shows whether a sender is on, and whether its last send failed. Before anything is sent there must be a backup key (**Maintenance › 4**), or no backup is made by itself. `sudo darban backup-send` sends the newest backup now.
+
+**Telegram.**
+
+1. In Telegram, talk to `@BotFather`, send `/newbot` and follow it. It gives you a token that looks like `123456789:ABC...`.
+2. Open your new bot and press Start.
+3. In the tool, choose **Telegram** and paste the token. Then send any message to the bot (for a channel: make the bot an admin and post a message there) and press Enter. The tool lists the chats it finds, by name; choose one. A file may be up to 50 MB.
+
+**Email.**
+
+1. Make an email account only for this, and not your main one: its password is kept on this server. Gmail and some others need an "app password" (Google Account, Security), not your usual password.
+2. In the tool, choose **Email**. Give the SMTP server of your provider, the port (587 is the default; 465 means TLS from the start, and any other port must start TLS first, or nothing is sent), the user name and the password.
+3. The sender and receiver addresses default to your user name. A file may be up to 18 MB.
+
+**Cloud storage.**
+
+1. Install `rclone` yourself (`sudo apt install rclone`; the tool never installs it) and connect your storage on this server with `sudo rclone config`. The connection gets a name, such as `drive`.
+2. In the tool, choose **Cloud storage (rclone)**. It lists your connections; choose one. The folder defaults to `darban`.
+
+**What leaves the server, and where the secrets are.** Only the encrypted `.tar.age`, after it is checked to begin as an age file. The message holds the server name, the time the backup was made and its SHA-256, and no client name. Every certificate is checked, and a secret is never an argument or an environment variable of a program: `curl` is given its address and password on its standard input. Each sender is a small file `darban-send-telegram`, `darban-send-email` or `darban-send-rclone` in the hooks folder, root's, mode 700, that only starts `/usr/local/libexec/darban-backup-send`; a hook of your own with one of those names is never touched, and a link is refused. The settings, secrets included, are in `/etc/darban/backup-send.conf`, mode 600, which no backup, report or log holds. A failed send never fails the backup; **Diagnostics** name the hook. **Turn it off** deletes the secret. **Remove everything** deletes the settings and the script; an update and a restore leave them, and **Uninstall this tool only** leaves them and says so.
 
 ### Restore
 

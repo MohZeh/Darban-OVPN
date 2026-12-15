@@ -7444,6 +7444,216 @@ test_backups_follow_changes_of_the_ca() {
     has 'a hook that fails is named in Diagnostics' 'A backup hook failed: broken' "$(mgr status)"
 }
 
+# The senders of backups (Maintenance 5): curl and rclone are stand-ins that keep what they were given, and answer as
+# $E/send-mode says: ok, refuse (the service says no) or down (it cannot be reached). The hook's PATH, and so the
+# sender's, starts with $E/send-bin: the one path constant a test changes (fake-server.sh), not an override.
+SEND_TOKEN=123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw
+SEND_PASS='s3cret-Passw0rd-value'
+send_fakes() {
+    mkdir -p "$E/send-bin"
+    : > "$E/send.log"; : > "$E/sender.log"; : > "$E/send-stdin"; printf 'ok\n' > "$E/send-mode"
+    cat > "$E/send-bin/curl" <<STUB
+#!/bin/bash
+mode=\$(cat "$E/send-mode")
+printf 'curl %s\n' "\$*" >> "$E/send.log"
+cat >> "$E/send-stdin"
+printf '\n---\n' >> "$E/send-stdin"
+if [[ \$mode != down ]] && tail -n 3 "$E/send-stdin" | grep -q getUpdates; then
+    printf '%s' '{"ok":true,"result":[{"update_id":1,"message":{"message_id":2,"chat":{"id":4242,"first_name":"Ann","type":"private"}}},{"update_id":2,"channel_post":{"chat":{"id":-1007,"title":"Backups","type":"channel"}}},{"update_id":3,"message":{"chat":{"id":5001,"title":"\\u0639\\u0644\\u06cc","type":"group"}}},{"update_id":4,"message":{"chat":{"id":5002,"title":"Fun \\ud83d\\ude00 \\ud83d","type":"group"}}},{"update_id":5,"message":{"chat":{"id":5003,"title":"Say \\"hi\\" {x}","type":"group"}}},{"update_id":6,"message":{"chat":{"id":5004,"title":"A\\u000aB\\u202eC\\n","type":"group"}}}]}'
+    exit 0
+fi
+case \$mode in
+    down) exit 6 ;;
+    refuse) [[ \$* == *write-out* ]] && printf 401; exit 22 ;;
+esac
+[[ \$* == *write-out* ]] && printf 200
+exit 0
+STUB
+    cat > "$E/send-bin/rclone" <<STUB
+#!/bin/bash
+mode=\$(cat "$E/send-mode")
+printf 'rclone %s\n' "\$*" >> "$E/send.log"
+[[ \$mode == ok ]] || exit 3
+exit 0
+STUB
+    printf '#!/bin/bash\nprintf "logger %%s\\n" "$*" >> "%s"\n' "$E/sender.log" > "$E/send-bin/logger"
+    chmod 755 "$E/send-bin/curl" "$E/send-bin/rclone" "$E/send-bin/logger"
+}
+send_conf() { printf '%s\n' "$@" > "$E/cfg/backup-send.conf"; chmod 600 "$E/cfg/backup-send.conf"; }
+send_run() { env -i PATH="$E/send-bin:/usr/bin:/bin" bash "$E/libexec/darban-backup-send" "$@" 2>&1 </dev/null; }
+send_all_files() { cat "$E/send.log" "$E/sender.log" "$E/send-stdin" 2>/dev/null; }
+an_age_file() { printf 'age-encryption.org/v1\n-> X25519 abc\n\nbody\n' > "$1"; }
+
+test_the_sender_sends_only_an_age_file_and_keeps_secrets_out_of_view() {
+    local out f=$E/to-send.tar.age plain=$E/plain.tar.age
+    send_fakes
+    an_age_file "$f"; printf 'just text\n' > "$plain"
+    send_conf 'TELEGRAM_ON=yes' "TELEGRAM_TOKEN=$SEND_TOKEN" 'TELEGRAM_CHAT=-1001234567890'
+    out=$(send_run telegram "$f" "$E/m.json"); rc_is 'an age file goes to Telegram' 0 "$?"
+    has 'curl was started' 'curl ' "$(cat "$E/send.log")"
+    lacks 'the token is no argument of curl' "$SEND_TOKEN" "$(cat "$E/send.log")"
+    has 'it came on the standard input, in the configuration' "api.telegram.org/bot$SEND_TOKEN/sendDocument" "$(cat "$E/send-stdin")"
+    lacks 'the answer says nothing of the token' "$SEND_TOKEN" "$out"
+    has 'the message holds its SHA-256' "SHA-256 $(sha256sum "$f" | cut -d' ' -f1)" "$(cat "$E/send-stdin")"
+    : > "$E/send.log"; : > "$E/send-stdin"
+    out=$(send_run telegram "$plain"); rc_is 'a file that is not an age file is refused' 2 "$?"
+    has 'and the refusal says so' 'does not begin as an age file' "$out"
+    ok_if 'and curl was never started' test ! -s "$E/send.log"
+    out=$(send_run telegram "$E/nothing.tar.age"); rc_is 'a file that is not there is refused' 2 "$?"
+    printf 'refuse\n' > "$E/send-mode"
+    out=$(send_run telegram "$f"); rc_is 'a service that says no is a failure' 1 "$?"
+    has 'in our own words' 'Telegram did not take the backup (answer 401)' "$out"
+    lacks 'without the token' "$SEND_TOKEN" "$(send_all_files | grep -v 'api.telegram.org')$out"
+    printf 'down\n' > "$E/send-mode"
+    out=$(send_run telegram "$f"); rc_is 'a service that cannot be reached is a failure' 1 "$?"
+    printf 'ok\n' > "$E/send-mode"
+    send_conf 'TELEGRAM_ON=no' "TELEGRAM_TOKEN=$SEND_TOKEN" 'TELEGRAM_CHAT=-1001234567890'
+    : > "$E/send.log"
+    send_run telegram "$f" >/dev/null; rc_is 'a sender that is off does nothing' 0 "$?"
+    ok_if 'and starts nothing' test ! -s "$E/send.log"
+    send_conf 'TELEGRAM_ON=yes' "TELEGRAM_TOKEN=$SEND_TOKEN" 'TELEGRAM_CHAT=-1001234567890'
+    chmod 644 "$E/cfg/backup-send.conf"
+    out=$(send_run telegram "$f"); rc_is 'settings others can read are a failure of the hook, with the reason' 2 "$?"
+    has 'the reason is said, so that Diagnostics name the hook' "not root's alone with mode 600" "$out"
+    ok_if 'and nothing is sent' test ! -s "$E/send.log"
+    send_run --test telegram >/dev/null; rc_is 'a test says they are not usable' 2 "$?"
+    rm -f "$E/cfg/backup-send.conf"
+    send_run telegram "$f" >/dev/null; rc_is 'no settings at all is quiet: nothing was ever set up' 0 "$?"
+    # A channel is named @name, which curl would take as a file to send in a form field.
+    send_conf 'TELEGRAM_ON=yes' "TELEGRAM_TOKEN=$SEND_TOKEN" 'TELEGRAM_CHAT=@backupschannel'
+    touch -d '2020-01-02 03:04:00 UTC' "$f"
+    send_run telegram "$f" >/dev/null; rc_is 'a channel works' 0 "$?"
+    has 'its name is text, not a file to send' 'form-string = "chat_id=@backupschannel"' "$(cat "$E/send-stdin")"
+    lacks 'and not a form field of the other kind' 'form = "chat_id' "$(cat "$E/send-stdin")"
+    has 'the message says when the file was made, not when it was sent' 'made 2020-01-02 03:04 UTC' "$(cat "$E/send-stdin")"
+    an_age_file "$f"; truncate -s 51M "$f"
+    out=$(send_run telegram "$f"); rc_is 'a file over the 50 MB of Telegram is refused' 2 "$?"
+    has 'with its size and the way out' 'more than the 50 MB' "$out"
+}
+
+test_the_email_and_rclone_senders_send_what_they_should() {
+    local out f=$E/to-send.tar.age
+    send_fakes
+    an_age_file "$f"
+    send_conf 'EMAIL_ON=yes' 'EMAIL_HOST=smtp.example.com' 'EMAIL_PORT=587' 'EMAIL_USER=backups@example.com' \
+        "EMAIL_PASS=$SEND_PASS" 'EMAIL_FROM=backups@example.com' 'EMAIL_TO=me@example.com'
+    send_run email "$f" >/dev/null; rc_is 'an age file goes by email' 0 "$?"
+    lacks 'the password is no argument' "$SEND_PASS" "$(cat "$E/send.log")"
+    has 'it came on the standard input' "$SEND_PASS" "$(cat "$E/send-stdin")"
+    has 'STARTTLS is required' 'ssl-reqd' "$(cat "$E/send-stdin")"
+    lacks 'a certificate is never skipped' 'insecure' "$(cat "$E/send.log")$(cat "$E/send-stdin")"
+    has 'the mail server is the one named' 'smtp://smtp.example.com:587' "$(cat "$E/send-stdin")"
+    send_conf 'EMAIL_ON=yes' 'EMAIL_HOST=smtp.example.com' 'EMAIL_PORT=465' 'EMAIL_USER=u' "EMAIL_PASS=$SEND_PASS" 'EMAIL_FROM=a@example.com' 'EMAIL_TO=b@example.com'
+    : > "$E/send-stdin"
+    send_run email "$f" >/dev/null; rc_is 'and with TLS from the start' 0 "$?"
+    has 'it uses smtps' 'smtps://smtp.example.com:465' "$(cat "$E/send-stdin")"
+    an_age_file "$f"; truncate -s 19M "$f"
+    out=$(send_run email "$f"); rc_is 'a file over 18 MB is refused by email, since base64 makes it a third bigger' 2 "$?"
+    has 'with the way out' 'Use cloud storage (rclone) or Telegram' "$out"
+    an_age_file "$f"
+    send_conf 'EMAIL_ON=yes' 'EMAIL_HOST=smtp.example.com' 'EMAIL_PORT=587' 'EMAIL_USER=a:b' "EMAIL_PASS=$SEND_PASS" 'EMAIL_FROM=a@example.com' 'EMAIL_TO=b@example.com'
+    send_run email "$f" >/dev/null; rc_is 'a user name with a colon is refused: curl would split it there' 2 "$?"
+    send_conf 'EMAIL_ON=yes' 'EMAIL_HOST=smtp.example.com' 'EMAIL_PORT=465' 'EMAIL_TLS=tls' 'EMAIL_USER=u' "EMAIL_PASS=$SEND_PASS" 'EMAIL_FROM=a@example.com' 'EMAIL_TO=b@example.com'
+    printf 'down\n' > "$E/send-mode"
+    out=$(send_run email "$f"); rc_is 'a mail server that cannot be reached is a failure' 1 "$?"
+    lacks 'and says nothing of the password' "$SEND_PASS" "$out$(cat "$E/send.log")"
+    printf 'ok\n' > "$E/send-mode"
+    send_conf 'RCLONE_ON=yes' 'RCLONE_REMOTE=drive:darban' "RCLONE_CONF=$E/rclone.conf"
+    : > "$E/rclone.conf"; : > "$E/send.log"
+    send_run rclone "$f" >/dev/null; rc_is 'an age file goes to cloud storage' 0 "$?"
+    has 'with rclone copyto and the file of settings named' "--config $E/rclone.conf copyto" "$(cat "$E/send.log")"
+    has 'to the remote and folder' 'drive:darban/to-send.tar.age' "$(cat "$E/send.log")"
+    printf 'refuse\n' > "$E/send-mode"
+    out=$(send_run rclone "$f"); rc_is 'a remote that says no is a failure' 1 "$?"
+    has 'in our own words' 'rclone did not take the backup (exit 3)' "$out"
+    printf 'ok\n' > "$E/send-mode"
+    send_conf 'RCLONE_ON=yes' 'RCLONE_REMOTE=drive:darban --evil' "RCLONE_CONF=$E/rclone.conf"
+    send_run rclone "$f" >/dev/null; rc_is 'a remote that is not a plain name is refused' 2 "$?"
+    ok_if 'the settings of the real sender are one fixed file: no override to use' grep -q '^CONF=/etc/darban/backup-send.conf$' "$REPO/bin/darban-backup-send"
+}
+
+test_chat_names_are_opened_and_cleaned() {
+    local out
+    send_fakes
+    out=$(printf '%s\n' "$SEND_TOKEN" | env -i PATH="$E/send-bin:/usr/bin:/bin" bash "$E/libexec/darban-backup-send" --chats 2>&1)
+    has 'a name in Persian is opened from its \\u codes' $'5001\tعلی' "$out"
+    has 'a pair of codes is one character, a lone half is a question mark' "5002"$'\t'"Fun $(printf '\xf0\x9f\x98\x80') ?" "$out"
+    has 'a quote in a name does not end it, and a brace does not end the chat' $'5003\tSay "hi" {x}' "$out"
+    has 'a new line, a control code and a change of direction are dropped' $'5004\tABC' "$out"
+    has 'the id stays with the name' $'4242\tAnn' "$out"
+    lacks 'no raw code is left' '\u0' "$out"
+}
+
+test_the_menu_sets_up_a_sender_and_turns_it_off() {
+    local out i stub=$E/cfg/backup-hooks/darban-send-telegram
+    template_server
+    backup_key_set
+    send_fakes
+    out=$(menu '8\n0\n0\n')
+    has 'Maintenance offers it' '5  Send backups elsewhere' "$out"
+    has 'and its other items are as they were' '4  Back up the CA now (encrypted)' "$out"
+    out=$(menu "8\n5\n1\n$SEND_TOKEN\n\n2\n\n0\n0\n0\n")
+    has 'the chats the bot can write to are listed by name' 'Ann (4242)' "$out"
+    has 'a channel too' 'Backups (-1007)' "$out"
+    has 'a test file is sent first, and the sender is on' 'Telegram is on' "$out"
+    has 'the chat that was chosen is kept' 'TELEGRAM_CHAT=4242' "$(cat "$E/cfg/backup-send.conf")"
+    has 'Maintenance names the sender that is on' "5  $(printf '%-24s %s' 'Send backups elsewhere' Telegram)" "$(menu '8\n0\n0\n')"
+    has 'the screen says on, beside the sender' "1  $(printf '%-24s %s' Telegram on)" "$(menu '8\n5\n0\n0\n0\n')"
+    mkdir -p "$E/pki-backups"
+    printf '1 darban-send-telegram\n' > "$E/pki-backups/.hooks-failed"
+    has 'and when its last send failed' 'on, last send failed' "$(menu '8\n5\n0\n0\n0\n')"
+    rm -f "$E/pki-backups/.hooks-failed"
+    lacks 'the token is never shown' "$SEND_TOKEN" "$out"
+    ok_if 'the stub is in the hooks folder' test -f "$stub"
+    has 'it is root-only, mode 700' 'mode 700' "mode $(stat -c %a "$stub")"
+    has 'and only starts the installed script' "exec $E/libexec/darban-backup-send telegram" "$(cat "$stub")"
+    has 'the settings file is mode 600' 'mode 600' "mode $(stat -c %a "$E/cfg/backup-send.conf")"
+    has 'it holds the token' "TELEGRAM_TOKEN=$SEND_TOKEN" "$(cat "$E/cfg/backup-send.conf")"
+    lacks 'backup.conf never does' "$SEND_TOKEN" "$(cat "$E/cfg/backup.conf")"
+    menu '1\nbob\n0\n' >/dev/null
+    for i in $(seq 1 40); do [[ $(grep -c 'sendDocument' "$E/send-stdin") -ge 2 ]] && break; sleep 0.25; done
+    [[ $(grep -c 'sendDocument' "$E/send-stdin") -ge 2 ]]; rc_is 'the next backup is sent by the hook, after the test' 0 "$?"
+    lacks 'no argument or log line holds the token' "$SEND_TOKEN" "$(cat "$E/send.log" "$E/sender.log"; mgr status)"
+    ok_if 'no hook failed' test ! -e "$E/pki-backups/.hooks-failed"
+    out=$(menu "8\n5\n1\n2\n$SEND_TOKEN\n\n1\n\n0\n0\n0\n")
+    has 'a sender that is on can have its settings changed' 'Telegram is on. The test file arrived' "$out"
+    lacks 'and its own stub is not taken for a hook of the owner' 'is not ours' "$out"
+    out=$(menu '8\n5\n1\n3\n2\n\n0\n0\n0\n')
+    has 'turning it off says the secret is deleted' 'its settings, the secret too, are deleted' "$out"
+    ok_if 'the stub is gone' test ! -e "$stub"
+    lacks 'and the token with it' "$SEND_TOKEN" "$(cat "$E/cfg/backup-send.conf" 2>/dev/null)"
+    printf '#!/bin/sh\necho mine\n' > "$stub"; chmod 700 "$stub"
+    out=$(menu "8\n5\n1\n$SEND_TOKEN\n\n1\n\n0\n0\n0\n")
+    has 'a hook of the owner under that name is refused' 'is not ours' "$out"
+    has 'and left as it was' 'echo mine' "$(cat "$stub")"
+    rm -f "$stub"
+}
+
+test_a_sender_that_fails_the_test_keeps_what_was_there() {
+    local out old=111111111:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDold stub=$E/cfg/backup-hooks/darban-send-telegram
+    template_server
+    backup_key_set
+    send_fakes
+    printf 'refuse\n' > "$E/send-mode"
+    out=$(menu "8\n5\n1\n$SEND_TOKEN\n\n1\n2\n\n0\n0\n0\n")
+    has 'the failure is said' 'Telegram did not take the backup' "$out"
+    has 'with two ways on: again, or cancel' 'Enter the values again' "$out"
+    has 'cancel changes nothing' 'Nothing was changed' "$out"
+    ok_if 'no stub is made' test ! -e "$stub"
+    ok_if 'and no setting is kept' test ! -s "$E/cfg/backup-send.conf"
+    printf 'ok\n' > "$E/send-mode"
+    menu "8\n5\n1\n$old\n\n1\n\n0\n0\n0\n" >/dev/null
+    ok_if 'a sender that works is on, with its stub' test -f "$stub"
+    has 'and its settings' "TELEGRAM_TOKEN=$old" "$(cat "$E/cfg/backup-send.conf")"
+    printf 'refuse\n' > "$E/send-mode"
+    menu "8\n5\n1\n2\n$SEND_TOKEN\n\n1\n2\n\n0\n0\n0\n" >/dev/null
+    has 'a change that fails keeps the old settings' "TELEGRAM_TOKEN=$old" "$(cat "$E/cfg/backup-send.conf")"
+    lacks 'and never writes the new token' "$SEND_TOKEN" "$(cat "$E/cfg/backup-send.conf")"
+    has 'the sender is still on' 'TELEGRAM_ON=yes' "$(cat "$E/cfg/backup-send.conf")"
+    ok_if 'with the stub it had' test -f "$stub"
+    has 'with no backup key the screen says nothing is sent by itself' 'nothing is sent by itself' "$(rm -f "$E/cfg/backup.conf"; menu '8\n5\n0\n0\n0\n')"
+}
+
 test_backups_record_the_server_and_their_order() {
     # G11: each manifest names this server by an ID made once, and a sequence number one more than the last.
     local id

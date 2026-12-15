@@ -30,7 +30,7 @@ pack() {
     local archive=$1 tarfile=$work/release.tar arch
     shift
     rm -f -- "$tarfile"
-    tar "${common[@]}" --mode=700 -cf "$tarfile" setup/install.sh setup/server-setup.sh setup/get.sh setup/uninstall.sh setup/remove-server.sh bin/darban bin/darban-crl-maintain bin/darban-ovpn-event
+    tar "${common[@]}" --mode=700 -cf "$tarfile" setup/install.sh setup/server-setup.sh setup/get.sh setup/uninstall.sh setup/remove-server.sh bin/darban bin/darban-crl-maintain bin/darban-ovpn-event bin/darban-backup-send
     for arch in "$@"; do
         tar "${common[@]}" --mode=700 -rf "$tarfile" -C "$work/core" "bin/darban-core-$arch"
     done

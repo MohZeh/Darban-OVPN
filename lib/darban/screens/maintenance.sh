@@ -10,6 +10,7 @@ draw_maintenance() {
     menu_item 2 'Fix the blocklist (CRL), or finish a revocation'
     menu_item 3 'Restart OpenVPN'
     menu_item 4 'Back up the CA now (encrypted)'
+    menu_item 5 "$(printf '%-24s %s' 'Send backups elsewhere' "$(delivery_summary)")"
     menu_item 0 'Back'
     hr
 }
@@ -18,14 +19,15 @@ maintenance_menu() {
     while :; do
         if (( redraw )); then draw_maintenance || true; fi
         redraw=1
-        ask 'Choose [0-4, Enter = back]: ' || return 0
+        ask 'Choose [0-5, Enter = back]: ' || return 0
         case $REPLY in
             1) menu_action 'Diagnostics' scr_health_view ;;
             2) menu_action 'Fix the blocklist' scr_repair_crl ;;
             3) menu_action 'Restart OpenVPN' scr_restart_openvpn ;;
             4) menu_action 'Back up the CA now' scr_backup_now ;;
+            5) delivery_menu ;;
             0|'') return 0 ;;
-            *) warn "Unknown option \"$REPLY\". Enter a number from 0 to 4."; redraw=0 ;;
+            *) warn "Unknown option \"$REPLY\". Enter a number from 0 to 5."; redraw=0 ;;
         esac
     done
 }

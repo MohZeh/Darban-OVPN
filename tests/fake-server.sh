@@ -180,7 +180,7 @@ out='' decrypt=0 input=''
 while (( $# )); do
     case $1 in -o) out=$2; shift 2 ;; -r|-i) shift 2 ;; -d) decrypt=1; shift ;; -p) shift ;; *) input=$1; shift ;; esac
 done
-if (( decrypt )); then tail -n +2 "$input" > "$out"; else { echo 'age-stand-in'; cat "$input"; } > "$out"; fi
+if (( decrypt )); then tail -n +2 "$input" > "$out"; else { echo 'age-encryption.org/v1'; cat "$input"; } > "$out"; fi
 STUB
 chmod +x "$E/bin/"*
 
@@ -253,6 +253,7 @@ sed -e "s#^OUT_DIR=.*#OUT_DIR=$E/clients#" -e "s#^LINK_DIR=.*#LINK_DIR=$E/links#
     -e "s#^UNBOUND_ROOT_KEY=.*#UNBOUND_ROOT_KEY=$E/varlib/unbound/root.key#" -e "s#^DNS_ROOT_DATA=.*#DNS_ROOT_DATA=$E/dns-root.key#" \
     -e "s#^UNBOUND_RPZ=.*#UNBOUND_RPZ=$E/unbound-zone/darban.rpz#" -e "s#^NAMES_DNS_PORT=.*#NAMES_DNS_PORT=15353#" \
     -e "s#^EVENT_SCRIPT=.*#EVENT_SCRIPT=$E/libexec/darban-ovpn-event#" -e "s#^EVENT_DIR=.*#EVENT_DIR=$E/events#" \
+    -e "s#^BACKUP_SEND=.*#BACKUP_SEND=$E/libexec/darban-backup-send#" -e "s#^BACKUP_HOOK_PATH=.*#BACKUP_HOOK_PATH=$E/send-bin:/usr/sbin:/usr/bin:/sbin:/bin#" \
     -e "s#^LEDGER_DIR=.*#LEDGER_DIR=$E/varlib/clients#" \
     -e "s#^ACME_HOME=.*#ACME_HOME=$E/acme-home#" \
     -e "s#^PORT_SHARE_DIR=.*#PORT_SHARE_DIR=$E/run/darban-port-share#" -e "s#^PORT_SHARE_TMPFILES=.*#PORT_SHARE_TMPFILES=$E/tmpfiles/darban-port-share.conf#" \
@@ -279,4 +280,7 @@ done < <(grep '^source ' "$E/manager.sh")
 mkdir -p "$E/libexec"
 sed -e "s#^queue=.*#queue=$E/events#" -e "s#^denied=.*#denied=$E/server/darban-denied#" -e "s#^direct=.*#direct=$E/server/darban-direct.routes#" -e "s#^direct_small=.*#direct_small=$E/server/darban-direct-small.routes#" "$SRC/bin/darban-ovpn-event" > "$E/libexec/darban-ovpn-event"
 chmod 755 "$E/libexec/darban-ovpn-event"
+# The sender of backups as install.sh places it, reading the settings of this fake server. In the real one the path is fixed.
+sed -e "s#^CONF=.*#CONF=$E/cfg/backup-send.conf#" "$SRC/bin/darban-backup-send" > "$E/libexec/darban-backup-send"
+chmod 700 "$E/libexec/darban-backup-send"
 sed -e "s#^source /usr/local/lib/darban/#source $E/lib/#" "$SRC/bin/darban-crl-maintain" > "$E/crl-maintain"
