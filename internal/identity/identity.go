@@ -174,6 +174,15 @@ func Parse(data []byte) error {
 	return strictjson.Decode(data, &d)
 }
 
+// Count is how many persons a directory's file holds, read as Parse reads it.
+func Count(data []byte) (int, error) {
+	var d directory
+	if err := strictjson.Decode(data, &d); err != nil {
+		return 0, err
+	}
+	return len(d.Persons), nil
+}
+
 // load reads the directory at path. Not there, it is empty. There but not readable or not valid, it is an error that
 // wraps ledger.ErrDamaged, and nothing may be written.
 func load(path string) (*directory, error) {

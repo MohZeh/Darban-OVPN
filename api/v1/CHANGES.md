@@ -233,3 +233,24 @@ why, and that the panel agreed. Additions are written here too. After `v1.1.0` t
   may stop OpenVPN for minutes. The last word of `detail` says why: `restore_unfinished`, and for `backup.now` also
   `no_key` (no backup key is set) and `no_age` (the package age is not installed).
 - No code is added, and no type changed. These are additions; the panel's agreement is asked in the pull request.
+- G18 part 2 (#125), the restore. One verb is added, `restore.upload_part`, with its types `UploadPartParams` (`upload`,
+  `offset`, `size`, `data` in base64) and `UploadPart` (`upload`, `received`, `expires`), and the constants `UploadPartSize`
+  (512 KiB) and `MaxUpload` (32 MiB): a request is one JSON document of at most 1 MiB, so an opened backup needs a way in.
+  Its row of the policy table is that of `restore.upload`: the owner, never from Telegram. The first part has no `upload`
+  and begins one; each other part starts at `received`. Any other offset is `conflict`, except the last part again with the
+  same bytes. While another person's upload is here the answer is `busy`, with `until`.
+- `restore.upload` takes two more params, `size` and `sha256`, of the whole file, and both are needed: the core compares them
+  before it gives the ID of the restore. Until now the verb had no handler.
+- `restore.preview` has one more field, `unverified`: this server cannot know what was issued or revoked after the backup.
+  `restore.run` has its own params type, `RestoreRunParams`: those of `restore.preview` and `accept_unverified`, false when
+  it is left out. An unverified restore without it is `conflict`, and nothing was changed: show the owner what it means and
+  ask for their yes.
+- `restore.run` with any of `clashes` is `profile_clash` (DRB-BAK-201), which was reserved and is now answered.
+- `ca_fingerprint` is taken in either case, with or without colons and `SHA256:`; `restore.preview` gives it back as the
+  diagnostics show it, with colons and without `SHA256:`. The example had that prefix.
+- `status` has one more field, `restore`: the unfinished restore, with `id`, `state` (`open`, `committed` or `undoing`) and
+  `created`, or null. `restore.resume` and `restore.rollback` take that `id`, not the one of `restore.upload`.
+- The last word of `detail` says why a backup is refused: `other_ca`, `bad_backup`, `older_than_ca`, `users_unread`,
+  `not_set_up`, `upload_gone` or `restore_unfinished`; and for `restore.resume` and `restore.rollback` `no_such_restore`,
+  `undoing` or `committed`.
+- No code is added. These are additions; the panel's agreement is asked in the pull request.

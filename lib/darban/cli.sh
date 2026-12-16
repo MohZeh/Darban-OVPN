@@ -37,6 +37,7 @@ Usage: darban user create NAME [--plan ID] [--volume BYTES] [--days N] [--reset 
        darban profile end-link LINK
        darban expiring [--days N]
        darban backup set-key KEY [--caller CALLER]
+       darban backup preview UPLOAD --ca-fingerprint SHA256
        darban crl fix
 Add --json to any of them for one JSON document instead of text (also: darban list --json, darban status --json).
 USER is a user's ID, or its name when exactly one user has it; PROFILE is a profile's ID, or, with --user, its name in that
@@ -48,6 +49,8 @@ any of them is not done.
 KEY is the public key the next backups are locked with, as age-keygen prints it: age1 and 58 more characters. The private
 key stays on your own computer. "crl fix" publishes the blocklist again and finishes a revocation that stopped half way, as
 darban repair-crl does, and asks nothing.
+"backup preview" is for the machine interface: it checks the opened backup it uploaded, by its ID, as a restore would, says
+what would be put back, and changes nothing. For a file on this server: darban restore --check.
 PERSON is an agent's or a buyer's ID. CALLER is for the machine interface: who asked, checked again as it checked them:
 root (the default), sales, panel:PERSON or telegram:PERSON. An agent sells their own user from a plan opened for them,
 and puts an add-on opened for them on one of their own users; both cost them the plan's units.
@@ -72,13 +75,13 @@ cli_parse() {
     # cli_parse <user|profile|batch|backup|crl|expiring> [argument]...: reads the command line into CLI_COMMAND (words, as
     # the JSON says it),
     # CLI_REF, CLI_NAME, CLI_NUMBER, CLI_USER_REF, CLI_PLAN, CLI_VOLUME, CLI_DAYS, CLI_RESET, CLI_START, CLI_PROTOCOL,
-    # CLI_OWNER, CLI_PROFILE_NAME, CLI_CALLER, CLI_ADDON, CLI_JSON and CLI_YES. Before anything is read or changed: says what is wrong, with the usage, and returns 2.
+    # CLI_OWNER, CLI_PROFILE_NAME, CLI_CALLER, CLI_ADDON, CLI_FINGERPRINT, CLI_JSON and CLI_YES. Before anything is read or changed: says what is wrong, with the usage, and returns 2.
     local group=$1 verb='' arg value
     local -a words=()
     shift
     case ${1:-} in -h|--help|help) cli_usage; exit 0 ;; esac
     CLI_JSON=0 CLI_YES=0 CLI_PLAN='' CLI_VOLUME='' CLI_DAYS='' CLI_RESET='' CLI_START='' CLI_PROTOCOL=auto CLI_USER_REF=''
-    CLI_LIFETIME='' CLI_OWNER='' CLI_PROFILE_NAME='' CLI_CALLER='' CLI_ADDON=''
+    CLI_LIFETIME='' CLI_OWNER='' CLI_PROFILE_NAME='' CLI_CALLER='' CLI_ADDON='' CLI_FINGERPRINT=''
     CLI_REF='' CLI_NAME='' CLI_NUMBER='' CLI_GIVEN='' CLI_COMMAND=$group CLI_IDS=()
     if [[ $group != expiring ]]; then
         verb=${1:-}
@@ -91,7 +94,7 @@ cli_parse() {
         case $arg in
             --json) CLI_JSON=1 ;;
             --yes) CLI_YES=1 ;;
-            --plan|--volume|--days|--reset|--start|--protocol|--user|--lifetime|--owner|--profile-name|--caller)
+            --plan|--volume|--days|--reset|--start|--protocol|--user|--lifetime|--owner|--profile-name|--caller|--ca-fingerprint)
                 if (( ! $# )); then cli_bad "$arg needs a value."; return 2; fi
                 value=$1
                 shift
@@ -108,6 +111,7 @@ cli_parse() {
                     --owner) CLI_OWNER=$value ;;
                     --profile-name) CLI_PROFILE_NAME=$value ;;
                     --caller) CLI_CALLER=$value ;;
+                    --ca-fingerprint) CLI_FINGERPRINT=$value ;;
                 esac ;;
             --) words+=("$@"); break ;;
             -*) cli_bad "Unknown option: $(safe_text "$arg")"; return 2 ;;
@@ -200,6 +204,11 @@ cli_parse() {
             # The word is not repeated: it may be the private key, pasted by mistake.
             valid_age_key "${words[0]}" || { cli_bad 'backup set-key takes a public key of age: age1 and 58 more letters and digits. Never give the private key.'; return 2; }
             case $CLI_CALLER in ''|root|panel:*) ;; *) cli_bad 'The backup key is set by root or from the panel.'; return 2 ;; esac
+            CLI_REF=${words[0]} ;;
+        'backup preview')
+            cli_allow ca-fingerprint || return 2
+            [[ ${#words[@]} == 1 && ${words[0]} =~ ^[0-9a-f]{32}$ ]] || { cli_bad 'backup preview takes the ID of an uploaded backup: 32 hexadecimal digits.'; return 2; }
+            CLI_FINGERPRINT=$(fingerprint_hex "$CLI_FINGERPRINT") || { cli_bad 'backup preview needs --ca-fingerprint, the SHA-256 fingerprint of the CA the backup must hold.'; return 2; }
             CLI_REF=${words[0]} ;;
         'crl fix')
             cli_allow || return 2
@@ -430,6 +439,7 @@ cli_do_backup_set_key() {
     fi
     act_backup_set_key "$CLI_REF" "$who"
 }
+cli_do_backup_preview() { act_restore_preview "$CLI_REF" "$CLI_FINGERPRINT"; }
 cli_do_crl_fix() {
     # What darban repair-crl does, with no question: a session of a revoked client that only a restart of OpenVPN would
     # end is an open_session record, as in profile revoke. Records: those of act_repair_crl, open_session <name>, partial
@@ -460,7 +470,7 @@ cli_report() {
     # cli_report <the action's status> <its records>: the end of a command. A person reads what was done, and what was not
     # (a "partial" record); with --json the document is made by darban-core cli result, on the real standard output (fd 5),
     # whatever the action said went to standard error.
-    local rc=$1 data=$2 status=ok exit=0 reason='' kind a b c d
+    local rc=$1 data=$2 status=ok exit=0 reason='' kind a b c d _
     case $rc in
         0) ;;
         "$ACT_PARTIAL") status=partial exit=3 reason=error ;;
@@ -485,7 +495,7 @@ cli_report() {
             || darban_error 'The result could not be written as JSON.'
         return 0
     fi
-    while IFS=$'\t' read -r kind a b c d; do
+    while IFS=$'\t' read -r kind a b c d _; do
         case $kind in
             user) ok "User $a: $b." ;;
             client) ok "Certificate $a: $b." ;;
@@ -497,6 +507,8 @@ cli_report() {
             share) ok "Link $a, until $(date -u -d "@$b" '+%Y-%m-%d %H:%M UTC' 2>/dev/null || printf '%s' "$b"): $c" ;;
             backup_key) ok "Backups are locked with the key $a. Make one now: sudo darban, then 8 and 4." ;;
             crl) ok "The blocklist lists $a certificates, and must be renewed by $(date -u -d "@$b" '+%Y-%m-%d %H:%M UTC' 2>/dev/null || printf '%s' "$b")." ;;
+            restore_preview) ok "This backup would restore: $d valid clients, of the CA $c." ;;
+            clash) warn "The profile $a is held by one user here and by another in the backup: such a backup is not restored." ;;
             open_session) info "Its connection stays open until OpenVPN restarts: sudo systemctl restart $DARBAN_UNIT" ;;
             partial) warn "NOT FINISHED ($a $b): $c" ;;
         esac

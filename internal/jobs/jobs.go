@@ -224,6 +224,14 @@ func (s *Store) write(j Job) error {
 // interruptedText says why a job that was running when its process went away is marked interrupted.
 const interruptedText = "The job did not finish: the server restarted, or the job's process ended before it could say how it ended."
 
+// interruptedNext is what to do next, for the kinds that may have left something half done, by their prefix.
+func interruptedNext(kind string) string {
+	if strings.HasPrefix(kind, "restore.") {
+		return " If the restore is unfinished, the status of the server says so: finish it or undo it."
+	}
+	return ""
+}
+
 // alive is whether the process of a job that has not ended still exists.
 func (s *Store) alive(j Job) bool {
 	if yes, err := held(s.path(j.ID, ".run")); err != nil || yes {
@@ -254,7 +262,7 @@ func (s *Store) Get(id string) (Job, error) {
 	}
 	j.State = Interrupted
 	j.Ended = s.Now()
-	j.Error = interruptedText
+	j.Error = interruptedText + interruptedNext(j.Kind)
 	j.Code = ""
 	if err := s.write(j); err != nil {
 		return Job{}, err

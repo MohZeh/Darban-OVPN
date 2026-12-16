@@ -70,8 +70,10 @@ type Host struct {
 	// Settings are the files settings.get reads (G17); Geo is the folder of the name lists.
 	Settings settings.Files
 	Geo      string
-	// Backups is the folder of the encrypted backups.
+	// Backups is the folder of the encrypted backups, and Uploads that of the one opened backup being uploaded for a
+	// restore (uploads.go).
 	Backups string
+	Uploads string
 	// Script is darban's command as installed, whose generation a job is checked against; "" checks none.
 	Script string
 }
@@ -87,6 +89,7 @@ func LocalHost(usersDir, eventsDir, links, serverConf, darban string, id *identi
 			Endpoints: DefaultEndpoints},
 		Geo:     DefaultGeo,
 		Backups: DefaultBackups,
+		Uploads: DefaultUploads,
 		Script:  darban,
 		Darban: func(args ...string) ([]byte, error) {
 			return runCommand(darban, args...)
@@ -257,6 +260,9 @@ func status(s *Service, c *Call) (Outcome, error) {
 	}
 	if n := doc.Network; n != nil {
 		r.Network = &v1.VPNNetwork{CIDR: n.CIDR, PoolSize: n.PoolSize, Connected: n.Connected, Free: n.Free}
+	}
+	if u := doc.Restore; u != nil {
+		r.Restore = &v1.UnfinishedRestore{ID: u.ID, State: u.State, Created: u.Created}
 	}
 	return Outcome{Result: &r}, nil
 }

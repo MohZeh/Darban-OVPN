@@ -245,7 +245,7 @@ func TestPackThenCheck(t *testing.T) {
 	if err != nil {
 		t.Fatalf("check: %v", err)
 	}
-	for _, want := range []string{"schema=1\n", "host=vpn1\n", "version=1.1.0\n", "valid=2\n", "revoked=1\n", "sequence=1\n"} {
+	for _, want := range []string{"schema=1\n", "host=vpn1\n", "version=1.1.0\n", "valid=2\n", "revoked=1\n", "sequence=1\n", "users=0\n", "persons=1\n"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("check lacks %q: %s", want, out)
 		}

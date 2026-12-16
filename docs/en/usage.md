@@ -149,7 +149,7 @@ Add `--json` to any of these, and to `list` and `status`, for one JSON document 
 | Command | `kind` | What it holds |
 |---|---|---|
 | `list --json` | `list` | `summary` (valid, revoked, expired, expiring soon), `clients` (ID, name, state, expiry, days left, last seen, connected, profile kept on the server, why it cannot be revoked), `hidden`, `pending` |
-| `status --json` | `status` | `ok`, `counts`, `checks` (group, level, text), and `vpn_network`: `cidr`, `pool_size` (253 for a /24), `connected` and `free`, which are `null` when the server cannot say who is connected |
+| `status --json` | `status` | `ok`, `counts`, `checks` (group, level, text), and `vpn_network`: `cidr`, `pool_size` (253 for a /24), `connected` and `free`, which are `null` when the server cannot say who is connected; and `restore`, a restore that stopped half way: its `id`, its `state` (`open`: it can be finished or undone, `committed`: only finished, `undoing`: only undone) and when its backup was made (`created`), or `null` |
 | `expiring --json` | `expiring` | `days`, `certificates`, `users` |
 | the commands that change something | `result` | `status` (`ok`, `partial`, `failed`), `exit`, `reason`, and `records` of what was done |
 

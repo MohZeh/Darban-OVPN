@@ -365,15 +365,15 @@ func dnsLists(s *Service, c *Call) (Outcome, error) {
 }
 
 // startJob starts a job of darban job start, outside the connection's service (systemd-run, G15), and answers its ID.
-// A job that may have started without an answer is partial, never failed.
-func (h *Host) startJob(c *Call, kind string) (Outcome, error) {
+// A job that may have started without an answer is partial, never failed. args are the arguments of the kind.
+func (h *Host) startJob(c *Call, kind string, args ...string) (Outcome, error) {
 	// Who the check accepted, and the install it was accepted under: options before "--", where no word of a request
 	// can stand.
 	opts := []string{"--actor", jobActor(c.Request.Actor)}
 	if c.Gen != "" {
 		opts = append(opts, "--gen", c.Gen)
 	}
-	partial, records, err := h.darban("job", "start", opts, kind)
+	partial, records, err := h.darban("job", "start", opts, append([]string{kind}, args...)...)
 	if err != nil {
 		return Outcome{Target: kind}, err
 	}

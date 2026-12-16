@@ -8,14 +8,16 @@
       "address": "10.8.0.2"
     },
     "params": {
-      "upload": "u9c1e3a5b7d94f0a2c4e6b8d0f2a4c6e"
+      "upload": "9c1e3a5b7d94f0a2c4e6b8d0f2a4c6e8",
+      "size": 2097158,
+      "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
     }
   },
   "response": {
     "request_id": "r-restore.upload",
     "status": "ok",
     "result": {
-      "restore": "r5e7a9c1b3d54f6a8c0e2b4d6f8a0c2e"
+      "restore": "5e7a9c1b3d54f6a8c0e2b4d6f8a0c2e1"
     }
   }
 }

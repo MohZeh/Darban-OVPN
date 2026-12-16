@@ -246,7 +246,9 @@ restore_users_clash() {
     # restore_users_clash <the backup's files folder>: a profile that a user of the backup holds and another user of
     # this server holds too would leave two users with one profile, and a restore does not pick which keeps it. Said
     # before anything changes. Sets RESTORE_WHY; true when there is no such profile.
+    # RESTORE_CLASHES is every such profile.
     local out kind profile here there rc=0
+    RESTORE_CLASHES=''
     [[ -d $1/users ]] || return 0
     out=$(users_core merge-check --backup "$1/users" 2>&1) || rc=$?
     if (( rc )); then
@@ -255,10 +257,11 @@ restore_users_clash() {
     fi
     while IFS=$'\t' read -r kind profile here there; do
         [[ $kind == clash ]] || continue
+        RESTORE_CLASHES+="${RESTORE_CLASHES:+ }$profile"
+        (( ${#RESTORE_CLASHES} == ${#profile} )) || continue
         RESTORE_WHY="the profile $(safe_text "$profile") is held by the user $(safe_text "$here") on this server and by the user $(safe_text "$there") in the backup. Both would hold it after the restore, and the restore does not choose which one keeps it. Remove the profile from one of the two users, or restore this backup on a server whose users do not hold it."
-        return 1
     done <<<"$out"
-    return 0
+    [[ -z $RESTORE_CLASHES ]]
 }
 restore_put_file() {
     # restore_put_file <file of the stage> <path>: the file in place, whole, by a rename.
@@ -455,23 +458,40 @@ restore_unit_as_before() {
     if [[ $enabled == yes ]] && [[ $(systemctl is-enabled "$DARBAN_UNIT" 2>/dev/null) != enabled ]]; then return 1; fi
     if [[ $enabled == yes || $active == yes ]] && ! systemctl is-active --quiet "$DARBAN_UNIT" 2>/dev/null; then return 1; fi
 }
+restore_state() {
+    # restore_state: what may end the unfinished restore: open (it can be finished or undone), committed (only finished)
+    # or undoing (only undone).
+    if [[ $(journal_value state) == undoing ]]; then printf 'undoing'; elif restore_committed; then printf 'committed'; else printf 'open'; fi
+}
+restore_epoch() {
+    # restore_epoch <when a backup was made, as its manifest says>: seconds since the epoch, or 0 when it does not say.
+    local epoch=0
+    if [[ $1 =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$ ]]; then epoch=$(date -u -d "$1" +%s 2>/dev/null) || epoch=0; fi
+    printf '%s' "$epoch"
+}
 act_restore_rollback() {
+    # act_restore_rollback [the restore it is asked for]: without one, the restore that is unfinished now; with one, as the
+    # machine interface asks, no other: ACT_NOT_FOUND or ACT_CONFLICT, and nothing is changed.
     # darban restore --rollback: before the commit, the folders as they were, every other change undone, and OpenVPN
     # as it was; "undone" only once each of them is checked. What could not be undone keeps the journal, in the state
     # "undoing", so nothing finishes the restore forward any more and the next rollback goes on. After the commit,
     # nothing to undo. Everything is decided from the journal read under the lock.
-    local id tree live stage pre file name from failed='' began
-    [[ -f $DARBAN_RESTORE_JOURNAL ]] || { info 'No restore is unfinished.'; return 0; }
-    began=$(journal_value id)
+    local id tree live stage pre file name from failed='' began=${1:-} other=1
+    if [[ ! -f $DARBAN_RESTORE_JOURNAL ]]; then
+        info 'No restore is unfinished.'
+        if [[ -n $began ]]; then return "$ACT_NOT_FOUND"; fi
+        return 0
+    fi
+    if [[ -n $began ]]; then other=$ACT_CONFLICT; else began=$(journal_value id); fi
     DARBAN_RESTORE_OWNER=1
     ca_lock || return 1
     # Read again under the lock: another run may have finished, or undone, the restore while this one waited, and
     # another restore may have begun since. Only the restore this was asked for is undone.
     if [[ ! -f $DARBAN_RESTORE_JOURNAL ]]; then
-        ca_unlock; fail 'Not undone: the restore was finished, or undone, while this waited. Nothing was changed.'; return 1
+        ca_unlock; fail 'Not undone: the restore was finished, or undone, while this waited. Nothing was changed.'; return "$other"
     fi
     if [[ $(journal_value id) != "$began" ]]; then
-        ca_unlock; fail "Not undone: another restore, of the backup of $(journal_value created), began while this waited. Nothing was changed; run this again to undo that one."; return 1
+        ca_unlock; fail "Not undone: another restore, of the backup of $(journal_value created), began while this waited. Nothing was changed; run this again to undo that one."; return "$other"
     fi
     if restore_committed; then
         ca_unlock
@@ -556,19 +576,24 @@ act_restore_rollback() {
     ok 'The restore was undone: the CA, the clients, the server files, the settings and OpenVPN are as they were before it.'
 }
 act_restore_resume() {
+    # act_restore_resume [the restore it is asked for]: as act_restore_rollback takes it.
     # darban restore --resume, and every run of this tool or of the installer while a restore is unfinished: it is
     # finished forward. Before the commit the swaps go on; after it, only the cleanup is left. Everything is decided
     # from the journal read under the lock.
-    local id tree began
-    [[ -f $DARBAN_RESTORE_JOURNAL ]] || { info 'No restore is unfinished.'; return 0; }
-    began=$(journal_value id)
+    local id tree began=${1:-} other=1 gone=0
+    if [[ ! -f $DARBAN_RESTORE_JOURNAL ]]; then
+        info 'No restore is unfinished.'
+        if [[ -n $began ]]; then return "$ACT_NOT_FOUND"; fi
+        return 0
+    fi
+    if [[ -n $began ]]; then other=$ACT_CONFLICT gone=$ACT_CONFLICT; else began=$(journal_value id); fi
     DARBAN_RESTORE_OWNER=1
     ca_lock || return 1
     # Read again under the lock: another run may have finished, or undone, the restore while this one waited, and
     # another restore may have begun since. Only the restore this was asked for is finished.
-    if [[ ! -f $DARBAN_RESTORE_JOURNAL ]]; then ca_unlock; info 'The restore was finished, or undone, while this waited. Nothing was changed.'; return 0; fi
+    if [[ ! -f $DARBAN_RESTORE_JOURNAL ]]; then ca_unlock; info 'The restore was finished, or undone, while this waited. Nothing was changed.'; return "$gone"; fi
     if [[ $(journal_value id) != "$began" ]]; then
-        ca_unlock; fail "Not finished: another restore, of the backup of $(journal_value created), began while this waited. Nothing was changed; run this again to finish that one."; return 1
+        ca_unlock; fail "Not finished: another restore, of the backup of $(journal_value created), began while this waited. Nothing was changed; run this again to finish that one."; return "$other"
     fi
     id=$(journal_value id)
     [[ $id =~ ^[0-9a-zA-Z]+$ ]] && journal_stage_ok || { ca_unlock; urgent "The restore journal $DARBAN_RESTORE_JOURNAL cannot be read. Look at it by hand."; return 1; }
@@ -719,18 +744,19 @@ restore_backup_users_agree() {
     return 0
 }
 restore_drill() {
-    # restore_drill <opened tar> <CA fingerprint it must hold, or empty> <folder to work in>: a restore of the tar into
+    # restore_drill <opened tar> <CA fingerprint it must hold, or empty> <folder to work in> [look]: a restore of the tar into
     # a temporary folder of its own (mode 700, in the given one) up to the point where it would change the server:
     # the archive read as a restore reads it, the same checks of restore_preflight, and the users among themselves.
     # Nothing else is written, and the folder holds the CA key in the clear, so it is removed on every path and
-    # registered for the exit trap, which a signal runs. What a restore compares with this server is not looked at.
+    # registered for the exit trap, which a signal runs. What a restore compares with this server is not looked at,
+    # except by the function look, which gets the checked files before they are removed, and fails the drill with its status.
     # Sets DRILL_* to what it read and RESTORE_WHY when it fails. 0: it would restore; 1: it would not.
     local tar=$1 want=${2:-} work rc=0
-    DRILL_CREATED='' DRILL_HOST='' DRILL_VERSION='' DRILL_VALID='' DRILL_REVOKED='' DRILL_CA='' DRILL_CRL=''
+    DRILL_CREATED='' DRILL_HOST='' DRILL_VERSION='' DRILL_VALID='' DRILL_REVOKED='' DRILL_CA='' DRILL_CRL='' DRILL_USERS=0 DRILL_PERSONS=0
     work=$(mktemp -d "$3/.drill.XXXXXXXX") || { RESTORE_WHY='there is no room for the drill'; return 1; }
     darban_tmp_register_dir "$work"
     if chmod 700 "$work" && mkdir -m 700 "$work/files"; then
-        restore_drill_in "$tar" "$want" "$work" || rc=$?
+        restore_drill_in "$tar" "$want" "$work" "${4:-}" || rc=$?
     else
         RESTORE_WHY='there is no room for the drill'; rc=1
     fi
@@ -744,12 +770,81 @@ restore_drill_in() {
     DRILL_CREATED=$(sed -n 's/^created=//p' <<<"$facts"); DRILL_HOST=$(sed -n 's/^host=//p' <<<"$facts")
     DRILL_VERSION=$(sed -n 's/^version=//p' <<<"$facts"); DRILL_VALID=$(sed -n 's/^valid=//p' <<<"$facts")
     DRILL_REVOKED=$(sed -n 's/^revoked=//p' <<<"$facts"); DRILL_CA=$got
+    DRILL_USERS=$(sed -n 's/^users=//p' <<<"$facts"); DRILL_PERSONS=$(sed -n 's/^persons=//p' <<<"$facts")
     if [[ -n $want && $got != "$want" ]]; then
         RESTORE_WHY='the CA in the backup is not the CA you named. A backup of another CA, or one changed by someone, is never restored.'; return 1
     fi
     restore_preflight "$files" "$work/server.conf" "$work/conf.notes" || return 1
     DRILL_CRL=$RESTORE_CRL_STATE
     restore_backup_users_agree "$files" || return 1
+    if [[ -n $4 ]]; then "$4" "$files"; fi
+}
+restore_upload_file() {
+    # restore_upload_file <restore>: the whole upload of the machine interface with this ID; fails when it is not there.
+    [[ $1 =~ ^[0-9a-f]{32}$ && -f $RESTORE_UPLOADS/$1.tar && ! -L $RESTORE_UPLOADS/$1.tar ]] || return 1
+    printf '%s' "$RESTORE_UPLOADS/$1.tar"
+}
+restore_preview_look() {
+    # restore_preview_look <checked files>: what a restore compares with this server, for act_restore_preview: sets
+    # PREVIEW_CA, and PREVIEW_WORD when the backup would be refused for it. A clash is no refusal here: it is shown.
+    PREVIEW_CA=$(ca_fingerprint_label "$1/pki/ca.crt") || PREVIEW_CA=''
+    restore_history "$1" || { RESTORE_WHY='the CA index in the backup cannot be read.'; return 1; }
+    if [[ -n $RESTORE_UNDONE ]]; then
+        PREVIEW_WORD=older_than_ca
+        RESTORE_WHY='this backup is older than the CA in use here: certificates were issued or revoked after it.'
+        return 1
+    fi
+    if ! restore_users_clash "$1" && [[ -z $RESTORE_CLASHES ]]; then PREVIEW_WORD=users_unread; return 1; fi
+}
+act_restore_preview() {
+    # act_restore_preview <restore> <CA fingerprint, 64 hex digits>: what a restore of this upload would put back, by the
+    # checks of a restore, in a temporary folder that is removed. Nothing on this server is written or taken: no journal,
+    # no lock. Records: restore_preview, and clash for each profile that stops it. When it would be refused, a why record
+    # with one word, and ACT_NOT_FOUND (upload_gone), ACT_UNAVAILABLE (not_set_up: not a server of this tool's setup;
+    # users_unread: its users cannot be compared), ACT_CONFLICT (older_than_ca) or ACT_INVALID (other_ca: not the CA that was
+    # named; bad_backup: its files do not pass).
+    local file base clash unverified=no
+    PREVIEW_CA='' PREVIEW_WORD='' RESTORE_CLASHES=''
+    if ! file=$(restore_upload_file "$1"); then
+        fail 'No upload is here with this ID.'; record why upload_gone; return "$ACT_NOT_FOUND"
+    fi
+    if [[ $(head -n 1 "$DARBAN_SERVER_CONF" 2>/dev/null) != '# Created by Darban OVPN server-setup.' ]]; then
+        fail "This server was not set up by this tool's setup."; record why not_set_up; return "$ACT_UNAVAILABLE"
+    fi
+    base=${DARBAN_RESTORE_JOURNAL%/*}
+    install -d -m 700 "$base" || { fail "$base cannot be made."; return 1; }
+    if ! restore_drill "$file" "$2" "$base" restore_preview_look; then
+        fail "This backup would not be restored: $RESTORE_WHY"
+        case $PREVIEW_WORD in
+            older_than_ca) record why "$PREVIEW_WORD"; return "$ACT_CONFLICT" ;;
+            users_unread) record why "$PREVIEW_WORD"; return "$ACT_UNAVAILABLE" ;;
+        esac
+        if [[ -n $DRILL_CA && $DRILL_CA != "$2" ]]; then record why other_ca; else record why bad_backup; fi
+        return "$ACT_INVALID"
+    fi
+    if [[ $RESTORE_HISTORY == unknown ]]; then unverified=yes; fi
+    record restore_preview "$(restore_epoch "$DRILL_CREATED")" "$DRILL_VERSION" "$PREVIEW_CA" "$DRILL_VALID" "$DRILL_USERS" "$DRILL_PERSONS" "$unverified"
+    for clash in $RESTORE_CLASHES; do record clash "$clash"; done
+}
+restore_sweep() {
+    # restore_sweep: what a restore that was killed left, for darban sweep. Uploads past their time, as internal/api/uploads.go
+    # counts it. Then the folders of a drill or of a restore that nobody finishes, which hold a CA key in the clear: a drill's
+    # after an hour; the stage of a restore after a day, since it may wait that long for an answer on a terminal, and
+    # only under the CA lock, while no restore is unfinished (its journal names its stage) and no job of one is live.
+    local base=${DARBAN_RESTORE_JOURNAL%/*} jobs
+    local -a stale=("$base" -maxdepth 1 -type d -name '.restore-stage.????????' -user "$(id -u)" -mmin +1440)
+    if [[ -d $RESTORE_UPLOADS ]]; then
+        find "$RESTORE_UPLOADS" -maxdepth 1 -type f '(' -name '*.part' -mmin +15 -o -name '*.tar' -mmin +60 ')' -delete 2>/dev/null || true
+    fi
+    [[ -d $base ]] || return 0
+    find "$base" -maxdepth 1 -type d -name '.drill.????????' -user "$(id -u)" -mmin +60 -exec rm -rf -- {} + 2>/dev/null || true
+    [[ -n $(find "${stale[@]}" -print -quit 2>/dev/null) ]] || return 0
+    events_lock || return 0
+    if [[ ! -e $DARBAN_RESTORE_JOURNAL ]] && jobs=$(job_core list 2>/dev/null) \
+        && ! awk -F '\t' '$2 ~ /^restore\./ && ($3 == "queued" || $3 == "running") {live=1} END {exit !live}' <<<"$jobs"; then
+        find "${stale[@]}" -exec rm -rf -- {} + 2>/dev/null || true
+    fi
+    ca_unlock
 }
 restore_check_command() {
     # restore_check_command <opened tar> <fingerprint> <profile>: darban restore --check. 0: the backup would restore;

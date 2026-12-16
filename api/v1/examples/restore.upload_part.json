@@ -1,0 +1,26 @@
+{
+  "request": {
+    "verb": "restore.upload_part",
+    "request_id": "r-restore.upload_part",
+    "session": {
+      "token": "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu",
+      "channel": "vpn",
+      "address": "10.8.0.2"
+    },
+    "params": {
+      "upload": "9c1e3a5b7d94f0a2c4e6b8d0f2a4c6e8",
+      "offset": 2097152,
+      "size": 2097158,
+      "data": "AAAAAAAA"
+    }
+  },
+  "response": {
+    "request_id": "r-restore.upload_part",
+    "status": "ok",
+    "result": {
+      "upload": "9c1e3a5b7d94f0a2c4e6b8d0f2a4c6e8",
+      "received": 2097158,
+      "expires": 1796084100
+    }
+  }
+}

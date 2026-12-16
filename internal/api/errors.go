@@ -34,6 +34,8 @@ var (
 	ErrPlanStale      = errors.New("plan_stale")
 	ErrConfirmExpired = errors.New("confirm_expired")
 	ErrPortInUse      = errors.New("port_in_use")
+	// ErrProfileClash: a profile would be held by a user of this server and by another of the backup.
+	ErrProfileClash = errors.New("profile_clash")
 	// ErrInternal: a fault of the core.
 	ErrInternal = errors.New("internal")
 )
@@ -71,6 +73,7 @@ var names = []struct {
 	{ErrPlanStale, "plan_stale"},
 	{ErrConfirmExpired, "confirm_expired"},
 	{ErrPortInUse, "port_in_use"},
+	{ErrProfileClash, "profile_clash"},
 	{users.ErrInUse, "profile_in_use"},
 	{users.ErrNoStore, "no_store"},
 	{users.ErrNotServable, "not_servable"},

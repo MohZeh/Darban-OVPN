@@ -343,8 +343,9 @@ act_health() {
 act_status_records() {
     # act_status_records: the diagnostics of act_health as records, check <group> <level> <text>, and the VPN network:
     # network <A.B.C.0/24> <clients connected now, or - when the server cannot say>. Its text goes nowhere. Returns what
-    # act_health returns: 0 when no check is bad. No network record when server.conf names no single /24.
-    local rc=0 net rows count=-
+    # act_health returns: 0 when no check is bad. No network record when server.conf names no single /24. While a restore is
+    # unfinished: restore <its ID> <open|committed|undoing, restore_state> <when its backup was made, 0 when not known>.
+    local rc=0 net rows count=- id
     act_health >/dev/null || rc=$?
     net=$(darban_conf_net 2>/dev/null) || net=''
     if valid_ipv4 "${net:-}"; then
@@ -353,6 +354,8 @@ act_status_records() {
         fi
         record network "$net/24" "$count"
     fi
+    id=$(journal_value id) || id=''
+    if [[ $id =~ ^[0-9A-Za-z]{1,40}$ ]]; then record restore "$id" "$(restore_state)" "$(restore_epoch "$(journal_value created)")"; fi
     return "$rc"
 }
 scr_health_view() {

@@ -30,7 +30,7 @@ const Usage = `Usage:
       One connection of darban-api.socket, the web panel's: the peer must be root or of the group darban-api.
   The server's options, each with its default: --users /var/lib/darban/users, --events /var/lib/darban/events,
       --links /run/darban-links, --server-conf /etc/openvpn/server/server.conf, --darban /usr/local/sbin/darban,
-      --backups /var/backups/darban-pki.
+      --backups /var/backups/darban-pki, --uploads /run/darban-restore.
   darban-core api access [--dir DIR]
   darban-core api access --channel panel|telegram --open yes|no --scopes read,manage,... [--dir DIR]
       Show, or set, which channel is open and its ceiling: root's, from the SSH menu.
@@ -103,7 +103,7 @@ type paths struct {
 	dir, identity, jobs string
 	now                 func() time.Time
 	// The server of the verbs of G8c; "" is the default of each.
-	users, events, links, serverConf, darban, backups string
+	users, events, links, serverConf, darban, backups, uploads string
 }
 
 func or(v, def string) string {
@@ -139,7 +139,7 @@ func run(proc process, at paths, args []string, stdin io.Reader, stdout, stderr 
 	s := New(at.dir, at.identity, at.jobs)
 	s.Host = LocalHost(or(at.users, DefaultUsers), or(at.events, DefaultEvents), or(at.links, DefaultLinks),
 		or(at.serverConf, DefaultServerConf), or(at.darban, DefaultDarban), s.Identity)
-	s.Host.Backups = or(at.backups, DefaultBackups)
+	s.Host.Backups, s.Host.Uploads = or(at.backups, DefaultBackups), or(at.uploads, DefaultUploads)
 	if at.now != nil {
 		s.Now, s.Auth.Now = at.now, at.now
 		s.Jobs.Now = func() int64 { return at.now().Unix() }
@@ -205,6 +205,7 @@ func wayIn(proc process, at *paths, args []string) (Way, error) {
 	flags.StringVar(&at.serverConf, "server-conf", at.serverConf, "")
 	flags.StringVar(&at.darban, "darban", at.darban, "")
 	flags.StringVar(&at.backups, "backups", at.backups, "")
+	flags.StringVar(&at.uploads, "uploads", at.uploads, "")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return "", err

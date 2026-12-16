@@ -59,9 +59,12 @@ func TestTheUsersRoundTrip(t *testing.T) {
 	if len(names) != 3 || names[2] != "users/plans.json" {
 		t.Fatalf("the members of the users: %v", names)
 	}
-	_, stage, err := check(t, good)
+	facts, stage, err := check(t, good)
 	if err != nil {
 		t.Fatalf("check: %v", err)
+	}
+	if !strings.Contains(facts, "\nusers=2\n") {
+		t.Errorf("the plans are counted as a user, or a user is not: %s", facts)
 	}
 	for _, name := range names {
 		want, _ := os.ReadFile(filepath.Join(o.Users, strings.TrimPrefix(name, "users/")))

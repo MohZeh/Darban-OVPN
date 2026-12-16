@@ -74,8 +74,19 @@ func checkInto(archive, stage string, stdout io.Writer, durable bool) error {
 		version = ""
 	}
 	valid, revoked := indexCounts(c.byName["pki/index.txt"].data)
-	fmt.Fprintf(stdout, "schema=%d\ncreated=%s\nhost=%s\nversion=%s\nca_fingerprint=%s\nvalid=%d\nrevoked=%d\nserver_id=%s\nsequence=%d\n",
-		Schema, created, host, version, c.fingerprint, valid, revoked, c.inner.ServerID, c.inner.Sequence)
+	people, persons := 0, 0
+	for _, m := range c.members {
+		if m.kind == kindUser {
+			people++
+		}
+	}
+	if m := c.byName["darban/identity"]; m != nil {
+		if persons, err = identity.Count(m.data); err != nil {
+			return err
+		}
+	}
+	fmt.Fprintf(stdout, "schema=%d\ncreated=%s\nhost=%s\nversion=%s\nca_fingerprint=%s\nvalid=%d\nrevoked=%d\nserver_id=%s\nsequence=%d\nusers=%d\npersons=%d\n",
+		Schema, created, host, version, c.fingerprint, valid, revoked, c.inner.ServerID, c.inner.Sequence, people, persons)
 	return nil
 }
 

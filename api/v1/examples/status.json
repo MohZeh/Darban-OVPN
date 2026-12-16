@@ -32,7 +32,8 @@
         "pool_size": 253,
         "connected": 9,
         "free": 231
-      }
+      },
+      "restore": null
     }
   }
 }

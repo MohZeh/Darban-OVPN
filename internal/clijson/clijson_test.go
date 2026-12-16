@@ -169,7 +169,15 @@ func TestStatus(t *testing.T) {
 	if !strings.Contains(out.String(), `"vpn_network":null`) {
 		t.Errorf("no network: %s", out.String())
 	}
-	for _, bad := range []string{"check\tA\tfine\tx\n", "check\tA\tok\n", "volume\t1\n", "network\t10.8.0.0/24\tmany\n"} {
+	if !strings.Contains(out.String(), `"restore":null`) {
+		t.Errorf("no unfinished restore: %s", out.String())
+	}
+	out.Reset()
+	_ = Status(strings.NewReader("restore\t2026121608000012345\topen\t1796000000\n"), &out, now)
+	if !strings.Contains(out.String(), `"restore":{"id":"2026121608000012345","state":"open","created":1796000000}`) {
+		t.Errorf("an unfinished restore: %s", out.String())
+	}
+	for _, bad := range []string{"restore\tx\tstaged\t0\n", "restore\tx\topen\tnow\n", "restore\tx\topen\n", "check\tA\tfine\tx\n", "check\tA\tok\n", "volume\t1\n", "network\t10.8.0.0/24\tmany\n"} {
 		out.Reset()
 		if err := Status(strings.NewReader(bad), &out, now); err == nil || out.Len() != 0 {
 			t.Errorf("%q: %v %q", bad, err, out.String())

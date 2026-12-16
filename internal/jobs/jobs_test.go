@@ -92,6 +92,24 @@ func TestAJobThatWasRunningWhenItsProcessWentIsInterruptedNeverDone(t *testing.T
 	}
 }
 
+// A restore that was interrupted may be unfinished: its job says where to look, and one of another kind does not.
+func TestAnInterruptedRestoreSaysWhatIsNext(t *testing.T) {
+	for kind, want := range map[string]bool{"restore.run": true, "restore.resume": true, "backup.now": false} {
+		s := store(t)
+		j, err := s.New(kind, "root", "", 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		release := holdRun(t, s, j.ID)
+		s.Begin(j.ID)
+		release()
+		got, err := s.Get(j.ID)
+		if err != nil || got.State != Interrupted || strings.Contains(got.Error, "finish it or undo it") != want {
+			t.Errorf("%s: %+v, %v", kind, got, err)
+		}
+	}
+}
+
 func TestAQueuedJobWhoseProcessNeverStartedIsInterruptedAfterTheGrace(t *testing.T) {
 	s := store(t)
 	j, _ := s.New("dns.refresh", "root", "", 1)
