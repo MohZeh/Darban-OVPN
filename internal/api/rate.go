@@ -140,6 +140,8 @@ func (s *Service) takeN(key string, r rate, n float64) error {
 		return err
 	}
 	if exists {
+		// Decoded from nothing: a key the file lacks must not read as the start of a new file (H6).
+		f = &rateFile{}
 		if err := strictjson.Decode(data, f); err != nil {
 			return ledger.Damaged(path, "%v", err)
 		}

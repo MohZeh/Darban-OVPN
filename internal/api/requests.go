@@ -225,6 +225,8 @@ func (s *Service) changeRequests(fn func(f *requestsFile, key []byte, now int64)
 		return err
 	}
 	if exists {
+		// Decoded from nothing: a key the file lacks must not read as the start of a new file (H6).
+		f = &requestsFile{}
 		if err := strictjson.Decode(data, f); err != nil {
 			return ledger.Damaged(s.requestsPath(), "%v", err)
 		}

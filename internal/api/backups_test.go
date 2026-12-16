@@ -224,7 +224,7 @@ func TestWhatADownloadKeeps(t *testing.T) {
 		}
 	}
 	path := filepath.Join(srv.Dir, DownloadsFile)
-	for _, text := range []string{"", "{}", `{"version":2,"downloads":[]}`, `{"version":1,"downloads":null}`, "not json"} {
+	for _, text := range []string{"", "{}", `{"version":1}`, `{"downloads":[]}`, `{"version":2,"downloads":[]}`, `{"version":1,"downloads":null}`, "not json"} {
 		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
 			t.Fatal(err)
 		}

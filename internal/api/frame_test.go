@@ -142,6 +142,38 @@ func TestTheRequestIDsKeepNoSecret(t *testing.T) {
 	}
 }
 
+// H6: a store of the frame that lacks a key is damaged, not empty: the request is refused, and the file is left as it was.
+func TestAStoreThatLacksAKeyIsNotEmpty(t *testing.T) {
+	f := newFixture(t)
+	if resp := f.withID(f.owner, "hello", "before", `{}`); resp.Status != v1.StatusOK {
+		t.Fatalf("with whole stores: %+v", resp)
+	}
+	for file, list := range map[string]string{RateFile: "buckets", RequestsFile: "requests"} {
+		path := filepath.Join(f.Dir, file)
+		good, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, text := range []string{"{}", `{"version":1}`, `{"` + list + `":[]}`} {
+			if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if resp := f.withID(f.owner, "hello", "after", `{}`); resp.Error != "internal" {
+				t.Errorf("%s of %s: %+v", file, text, resp)
+			}
+			if now, _ := os.ReadFile(path); string(now) != text {
+				t.Errorf("%s of %s was written over: %s", file, text, now)
+			}
+		}
+		if err := os.WriteFile(path, good, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if resp := f.withID(f.owner, "hello", "after", `{}`); resp.Status != v1.StatusOK {
+		t.Errorf("with the whole stores back: %+v", resp)
+	}
+}
+
 // Rate limits: per caller and per person, the tightest for buyers, and none for root. A refusal says until when.
 func TestRateLimits(t *testing.T) {
 	f := newFixture(t)
