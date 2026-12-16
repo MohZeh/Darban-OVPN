@@ -124,7 +124,9 @@ The attacker has its key, and so everything the service may do.
   With `all`: the same for every user, and the server's settings and updates when the scopes allow them.
 - **What they cannot do.** Try a password: they are refused before the attempts, so they cannot get an address banned or
   an account slowed down either. Manage persons, programs or the backup key, or take a backup or restore one. With `own`,
-  learn that another user exists.
+  read or change a user of another.
+- **What they can still learn.** Whether a name is taken. Names are the server's, so `users.create` with the name of any
+  valid certificate is `conflict`. Nothing else of that user is told.
 - **What the owner does.** `programs.disable` at once, then a look at `audit.list` filtered by that program. Suspend the users
   it should not have made. After the service is clean, `programs.new_key` and `programs.enable`.
 - **What to do before.** Give a service the fewest scopes, and the reach `own`.

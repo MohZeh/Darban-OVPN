@@ -1642,20 +1642,26 @@ connect "$LOG/api-download.ovpn" "$LOG/api-download-client.log" \
     || { echo 'FAIL: the file of profiles.download does not connect.'; tail -n 30 "$LOG/api-download-client.log"; exit 1; }
 disconnect
 echo 'PASS: the file from profiles.download connects.'
-# G24 (#134): a service that reaches only the users it made. It makes one, sees that one and no other, and is refused a
+# G24 (#134): a service that reaches only the users it made. It makes one, changes that one and no other, and is refused a
 # setting, a session and a sign-in; its user stays when the service is removed.
 api_made=$("$CORE" programs add --name 'CI shop' --kind service --scopes read,manage,settings --reach own)
 shop_key=$(awk -F '\t' '$1 == "key" {print $2}' <<<"$api_made")
 shop=$(awk -F '\t' '$1 == "program" {print $2}' <<<"$api_made")
-out=$(api_send '{"verb":"users.create","request_id":"acc-shop-1","params":{"name":"apishop"}}' "$shop_key")
+out=$(api_send '{"verb":"users.create","request_id":"acc-shop-1","params":{"name":"apishop","duration":30}}' "$shop_key")
 shop_user=$(api_field result.id <<<"$out") || { echo "FAIL: the service made no user: $out"; exit 1; }
 [[ $(api_field status <<<"$out") == ok ]] || { echo "FAIL: users.create of the service: $out"; exit 1; }
-out=$(api_send '{"verb":"users.list","params":{}}' "$shop_key")
-[[ $(api_field result.total <<<"$out") == 1 && $out == *"$shop_user"* ]] || { echo "FAIL: the service does not see its own user alone: $out"; exit 1; }
-out=$(api_send "{\"verb\":\"users.get\",\"params\":{\"user\":\"$dl_user\"}}" "$shop_key")
-[[ $(api_field error <<<"$out") == not_found ]] || { echo "FAIL: the service reads a user it did not make: $out"; exit 1; }
-out=$(api_send "{\"verb\":\"users.get\",\"session\":$api_session,\"params\":{\"user\":\"$shop_user\"}}")
-[[ $(api_field status <<<"$out") == ok ]] || { echo "FAIL: the owner does not see the user of the service: $out"; exit 1; }
+out=$(api_send "{\"verb\":\"users.add_days\",\"params\":{\"user\":\"$shop_user\",\"days\":5}}" "$shop_key")
+[[ $(api_field status <<<"$out") == ok && $(api_field result.duration <<<"$out") == 35 ]] || { echo "FAIL: the service does not change its own user: $out"; exit 1; }
+for request in "{\"verb\":\"users.add_days\",\"params\":{\"user\":\"$dl_user\",\"days\":5}}" \
+    "{\"verb\":\"sessions.list\",\"params\":{\"user\":\"$dl_user\"}}"; do
+    out=$(api_send "$request" "$shop_key")
+    [[ $(api_field error <<<"$out") == not_found ]] || { echo "FAIL: the service reaches a user it did not make, ${request%%,*}: $out"; exit 1; }
+done
+# The owner reaches the user of the service, through the console.
+for verb in suspend resume; do
+    out=$(api_send "{\"verb\":\"users.$verb\",\"session\":$api_session,\"params\":{\"user\":\"$shop_user\"}}")
+    [[ $(api_field status <<<"$out") == ok ]] || { echo "FAIL: the owner's users.$verb on the user of the service: $out"; exit 1; }
+done
 for request in '{"verb":"settings.set","params":{"changes":[{"key":"link_hours","value":"48"}]}}' '{"verb":"settings.get","params":{}}' \
     "{\"verb\":\"users.list\",\"session\":$api_session,\"params\":{}}" \
     "{\"verb\":\"auth.login\",\"params\":{\"person\":\"$api_person\",\"password\":\"$api_password\",\"channel\":\"local\",\"address\":\"127.0.0.1\"}}"; do

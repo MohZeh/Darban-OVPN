@@ -441,8 +441,9 @@ func Built(name string) bool { return built[name] }
 // NeedsRecheck reports whether a verb needs the password again through a console.
 func NeedsRecheck(name string) bool { return byName[name] != nil && byName[name].recheck }
 
-// allowed are the built verbs the one who asks may use on channel, sorted: what whoami returns.
-func allowed(who Decision, channel Channel) []string {
+// Allowed are the built verbs the one who asks may use on channel, sorted: what hello and whoami list. One that needs the
+// password again is among them, since it is theirs to use once they send it.
+func Allowed(who Decision, channel Channel) []string {
 	var names []string
 	for _, row := range table {
 		if _, _, err := decide(who, row.name, channel); err == nil && built[row.name] {

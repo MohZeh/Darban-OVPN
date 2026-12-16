@@ -47,15 +47,11 @@ func itself(c *Call) *v1.Program {
 	return &p
 }
 
-// hello is the verb hello: the contract's version, the core's, the verbs the caller may use here, and the program it is.
+// hello is the verb hello: the contract's version, the core's, the verbs the caller may use here, the same as whoami's, and
+// the program it is.
 func hello(s *Service, c *Call) (Outcome, error) {
-	var names []string
-	for _, name := range identity.Verbs() {
-		if _, err := s.Identity.Check(c.Request, name); err == nil {
-			names = append(names, name)
-		}
-	}
-	return Outcome{Result: &v1.Hello{API: "v1", Version: buildinfo.Version, Verbs: s.reachable(names), Program: itself(c)}}, nil
+	verbs := s.reachable(identity.Allowed(c.Decision, c.Request.Channel))
+	return Outcome{Result: &v1.Hello{API: "v1", Version: buildinfo.Version, Verbs: verbs, Program: itself(c)}}, nil
 }
 
 // whoami is the verb whoami: the person and the role, the program, and the verbs they may use on this channel, now.

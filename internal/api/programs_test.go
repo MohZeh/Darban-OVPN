@@ -17,6 +17,7 @@ import (
 	v1 "github.com/MohZeh/Darban-VPN/api/v1"
 	"github.com/MohZeh/Darban-VPN/internal/identity"
 	"github.com/MohZeh/Darban-VPN/internal/programs"
+	"github.com/MohZeh/Darban-VPN/internal/users"
 )
 
 // files are the files under a folder, by their path, with what each holds.
@@ -353,6 +354,8 @@ func TestDamagedProgramsRefuseEveryProgram(t *testing.T) {
 	f := newFixture(t)
 	generous(t)
 	shop := f.service("Shop", identity.ReachAll)
+	f.Handlers = maps.Clone(f.Handlers)
+	f.Handlers["persons.list"] = stub(map[string]int{}) // a verb of root's that reads no program
 	path := f.Auth.Programs.Path
 	good, err := os.ReadFile(path)
 	if err != nil {
@@ -464,8 +467,35 @@ func TestAProgramSeesItself(t *testing.T) {
 			t.Errorf("%s of a person: %+v", verb, got)
 		}
 		read(f.signIn(f.owner, f.program(programs.New{Name: "Small " + verb, Kind: identity.Console, Scopes: []identity.Scope{identity.ScopeRead}})))
-		if slices.Contains(got.Verbs, "programs.list") || !slices.Contains(got.Verbs, "users.list") {
+		if slices.Contains(got.Verbs, "programs.list") || !slices.Contains(got.Verbs, "users.expiring") {
 			t.Errorf("%s through a console that only reads: %+v", verb, got)
+		}
+	}
+}
+
+// hello and whoami list the same verbs for the same caller, those that need the password again included. Root's way in has
+// neither: both refuse it alike.
+func TestHelloAndWhoamiListTheSameVerbs(t *testing.T) {
+	f := newFixture(t)
+	generous(t)
+	small := f.program(programs.New{Name: "Small", Kind: identity.Console, Scopes: []identity.Scope{identity.ScopeRead, identity.ScopeAdmin}})
+	for who, m := range map[string]member{"the owner": f.owner, "an operator": f.add(identity.Operator), "a viewer": f.add(identity.Viewer),
+		"the owner through a small console": f.signIn(f.owner, small), "a service with the reach own": f.service("Shop", identity.ReachOwn),
+		"a service with the reach all": f.service("Bot", identity.ReachAll)} {
+		var hello v1.Hello
+		var me v1.Me
+		result(t, f.as(m, "hello", `{}`), &hello)
+		result(t, f.as(m, "whoami", `{}`), &me)
+		if len(hello.Verbs) == 0 || !slices.Equal(hello.Verbs, me.Verbs) {
+			t.Errorf("%s: hello lists %v, whoami %v", who, hello.Verbs, me.Verbs)
+		}
+		if has := slices.Contains(hello.Verbs, "backup.set_key"); has != strings.HasPrefix(who, "the owner") {
+			t.Errorf("%s: a verb that needs the password again is listed: %v", who, has)
+		}
+	}
+	for _, verb := range []string{"hello", "whoami"} {
+		if resp := f.send(Sudo, v1.Request{Verb: verb}); resp.Code != code(t, "role_forbidden") {
+			t.Errorf("%s of root: %+v", verb, resp)
 		}
 	}
 }
@@ -476,10 +506,14 @@ func TestAServiceReachesOnlyItsOwn(t *testing.T) {
 	srv := newServer(t)
 	link := strings.Repeat("b", 64)
 	srv.link(link, omidProfile, "udp")
-	var plan v1.Plan
-	result(t, srv.as(srv.owner, "plans.create", `{"name":"More","kind":"addon","volume":1073741824}`), &plan)
+	byOwner := identity.Request{Channel: identity.ByPerson, Actor: identity.Actor{Person: srv.owner.id}}
+	plan, err := srv.Host.Users.CreatePlan(byOwner, users.PlanValues{Name: "More", Kind: users.Addon, Volume: 1 << 30})
+	if err != nil {
+		t.Fatal(err)
+	}
 	on := func(rest string) string { return fmt.Sprintf(`{"user":%q%s}`, srv.omid, rest) }
 	profile := fmt.Sprintf(`,"profile":%q`, omidProfile)
+	// A row of a verb the interface does not answer yet is not used: it is checked as soon as hello lists the verb.
 	another := map[string]string{
 		"users.get": on(""), "users.rename": on(`,"name":"X"`), "users.set_volume": on(`,"volume":5`),
 		"users.set_duration": on(`,"duration":5`), "users.set_start": on(`,"start":"first"`), "users.set_reset": on(`,"reset":"never"`),
@@ -516,14 +550,12 @@ func TestAServiceReachesOnlyItsOwn(t *testing.T) {
 	if len(srv.asked) != 0 || len(srv.engine.ended) != 0 {
 		t.Errorf("darban was asked %v, sessions ended %v", srv.asked, srv.engine.ended)
 	}
-	var page v1.UsersPage
-	result(t, srv.as(srv.mine, "users.list", `{}`), &page)
-	if page.Total != 1 || page.Users[0].ID != srv.sara {
-		t.Errorf("users.list: %+v", page)
+	byMine := identity.Request{Channel: identity.ByProgram, Actor: identity.Actor{Program: srv.mine.id}}
+	if page, err := srv.Host.Users.List(byMine, users.Query{Page: 1}); err != nil || page.Total != 1 || page.Users[0].ID != srv.sara {
+		t.Errorf("the users of the service: %+v, %v", page, err)
 	}
-	result(t, srv.as(srv.owner, "users.list", `{}`), &page)
-	if page.Total != 2 {
-		t.Errorf("the owner's users.list: %+v", page)
+	if page, err := srv.Host.Users.List(byOwner, users.Query{Page: 1}); err != nil || page.Total != 2 {
+		t.Errorf("the users of the owner: %+v, %v", page, err)
 	}
 }
 

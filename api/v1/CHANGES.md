@@ -309,6 +309,7 @@ the contract only grows (README.md).
     new key.
   - `hello` and `whoami` have `program`, the program that asks: its name, kind, scopes and reach, never its key. For a service,
     `whoami` has no `person`, and `role` is empty.
+  - `hello` lists the same verbs as `whoami`. Until now it left out those that need the password again.
   - An audit entry has `program`, the ID, and `audit.list` filters by it. Its `channel` is `root`, `person`, `program`, or `-`
     when the program was not known. The `actor` of a job may be `program:ID`.
   - `persons.add` and `persons.add_owner` take `setup_code`, where the name was `setup_link`: the core gives a one-time code,

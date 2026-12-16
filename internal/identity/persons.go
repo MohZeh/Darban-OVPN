@@ -38,7 +38,7 @@ type Me struct {
 func (s *Store) Whoami(req Request) (Me, error) {
 	var me Me
 	err := s.read(req, "whoami", func(_ *directory, d Decision) error {
-		me.Role, me.Program, me.Verbs = d.Role, d.Program, allowed(d, req.Channel)
+		me.Role, me.Program, me.Verbs = d.Role, d.Program, Allowed(d, req.Channel)
 		if d.Person != nil {
 			v := d.Person.view()
 			me.Person = &v
