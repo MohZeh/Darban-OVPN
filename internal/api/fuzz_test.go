@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	v1 "github.com/MohZeh/Darban-OVPN/api/v1"
+	v1 "github.com/MohZeh/Darban-VPN/api/v1"
 )
 
 // FuzzServe gives the frame any body by any way in: it never panics, every answer passes the result rule, and a

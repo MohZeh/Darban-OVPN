@@ -1,8 +1,8 @@
 package backup
 
 import (
-	"github.com/MohZeh/Darban-OVPN/internal/identity"
-	"github.com/MohZeh/Darban-OVPN/internal/users"
+	"github.com/MohZeh/Darban-VPN/internal/identity"
+	"github.com/MohZeh/Darban-VPN/internal/users"
 )
 
 // DataFormat is the format of what this version keeps in /var/lib/darban: DARBAN_DATA_FORMAT of lib/common.sh, which

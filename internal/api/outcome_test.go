@@ -13,11 +13,11 @@ import (
 	"testing"
 	"time"
 
-	v1 "github.com/MohZeh/Darban-OVPN/api/v1"
-	"github.com/MohZeh/Darban-OVPN/internal/identity"
-	"github.com/MohZeh/Darban-OVPN/internal/ledger"
-	"github.com/MohZeh/Darban-OVPN/internal/node"
-	"github.com/MohZeh/Darban-OVPN/internal/strictjson"
+	v1 "github.com/MohZeh/Darban-VPN/api/v1"
+	"github.com/MohZeh/Darban-VPN/internal/identity"
+	"github.com/MohZeh/Darban-VPN/internal/ledger"
+	"github.com/MohZeh/Darban-VPN/internal/node"
+	"github.com/MohZeh/Darban-VPN/internal/strictjson"
 )
 
 // The outcome of a request after it acted, and what its request_id keeps (the external review, B5-01, B5-02, B5-03 and

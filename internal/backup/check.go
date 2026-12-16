@@ -16,9 +16,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/MohZeh/Darban-OVPN/internal/identity"
-	"github.com/MohZeh/Darban-OVPN/internal/strictjson"
-	"github.com/MohZeh/Darban-OVPN/internal/users"
+	"github.com/MohZeh/Darban-VPN/internal/identity"
+	"github.com/MohZeh/Darban-VPN/internal/strictjson"
+	"github.com/MohZeh/Darban-VPN/internal/users"
 )
 
 type member struct {

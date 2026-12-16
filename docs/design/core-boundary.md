@@ -1,7 +1,7 @@
 # The boundary of the core
 
 The core has one job: **running the VPN server**. The owner decided this on 2026-12-16
-([#227](https://github.com/MohZeh/Darban-OVPN/issues/227)).
+([#227](https://github.com/MohZeh/Darban-VPN/issues/227)).
 
 A web panel, a bot and a shop are separate programs. They use the core through its contract, [`api/v1`](../../api/v1/README.md),
 and they adapt to it. The core does not know them by name, and waits for none of them.
@@ -17,7 +17,7 @@ and they adapt to it. The core does not know them by name, and waits for none of
 | The persons who manage the server, their roles and their sign-in | Which chat account belongs to which person |
 | Settings, the firewall, DNS, the certificate of the link page | A panel's own address, certificate and firewall rules |
 | Backup, restore and updates of the core, and sending a backup away | Backup and updates of the other program |
-| The way in for a program, and what each may do ([#134](https://github.com/MohZeh/Darban-OVPN/issues/134), planned) | How a program decides what its own users may do |
+| The way in for a program, and what each may do ([#134](https://github.com/MohZeh/Darban-VPN/issues/134), planned) | How a program decides what its own users may do |
 
 ## How a program works with the core
 

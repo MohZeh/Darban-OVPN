@@ -11,7 +11,7 @@ import (
 	"sort"
 	"strconv"
 
-	"github.com/MohZeh/Darban-OVPN/internal/caindex"
+	"github.com/MohZeh/Darban-VPN/internal/caindex"
 )
 
 // Version is the version of every document below.

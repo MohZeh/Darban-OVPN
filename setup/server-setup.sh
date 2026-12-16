@@ -34,6 +34,7 @@ MIN_BOOT_FREE_KB=150000
 OPENVPN_BOTH_MIN=2.7.5
 MARKER=$CONFIG_DIR/.server-setup-started
 # The comment on each ufw rule this setup adds; Remove everything deletes only a rule that still carries it.
+# Not the name of the repository: the rules of every installed server have it, so it never changes.
 UFW_TAG=Darban-OVPN
 TOOL=/usr/local/sbin/darban
 SETUP_LOG=/var/log/darban-setup.log

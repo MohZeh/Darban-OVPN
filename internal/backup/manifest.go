@@ -10,9 +10,9 @@ import (
 	"os"
 	"regexp"
 
-	"github.com/MohZeh/Darban-OVPN/internal/identity"
-	"github.com/MohZeh/Darban-OVPN/internal/strictjson"
-	"github.com/MohZeh/Darban-OVPN/internal/users"
+	"github.com/MohZeh/Darban-VPN/internal/identity"
+	"github.com/MohZeh/Darban-VPN/internal/strictjson"
+	"github.com/MohZeh/Darban-VPN/internal/users"
 )
 
 // Clients are the counts of the CA database when the backup was made.

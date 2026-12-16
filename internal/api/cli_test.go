@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	v1 "github.com/MohZeh/Darban-OVPN/api/v1"
+	v1 "github.com/MohZeh/Darban-VPN/api/v1"
 )
 
 // fakeProcess is a process of root, whose peer, on a socket, is not of the group.

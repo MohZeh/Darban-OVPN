@@ -36,7 +36,7 @@ ssh root@203.0.113.10
 </div>
 
 ```bash
-sudo bash -c 'curl -fsSL https://github.com/MohZeh/Darban-OVPN/releases/download/v1.0.1/get.sh | bash'
+sudo bash -c 'curl -fsSL https://github.com/MohZeh/Darban-VPN/releases/download/v1.0.1/get.sh | bash'
 ```
 
 <div dir="rtl">
@@ -46,7 +46,7 @@ sudo bash -c 'curl -fsSL https://github.com/MohZeh/Darban-OVPN/releases/download
 **اگر این را نمی‌بینید:**
 - `curl: command not found`: دستور `sudo apt update && sudo apt install -y curl` را اجرا کنید و سپس دستور نصب را دوباره بزنید.
 - `Started as "curl ... | sudo bash"`: دستور به شکل دیگری وارد شده است. دستور بالا را دقیقاً همان‌طور که هست کپی و دوباره اجرا کنید. چیزی نصب نشده است.
-- `curl: (22)` و `404`: آن نسخه منتشر نشده است. دستور نصب یک نسخهٔ منتشرشده را از صفحهٔ [Releases](https://github.com/MohZeh/Darban-OVPN/releases) بردارید.
+- `curl: (22)` و `404`: آن نسخه منتشر نشده است. دستور نصب یک نسخهٔ منتشرشده را از صفحهٔ [Releases](https://github.com/MohZeh/Darban-VPN/releases) بردارید.
 
 ## گام ۴: به پرسش‌ها پاسخ دهید
 

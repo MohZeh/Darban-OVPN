@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	v1 "github.com/MohZeh/Darban-OVPN/api/v1"
-	"github.com/MohZeh/Darban-OVPN/internal/identity"
-	"github.com/MohZeh/Darban-OVPN/internal/users"
+	v1 "github.com/MohZeh/Darban-VPN/api/v1"
+	"github.com/MohZeh/Darban-VPN/internal/identity"
+	"github.com/MohZeh/Darban-VPN/internal/users"
 )
 
 // made is the record of darban user create for the user id.

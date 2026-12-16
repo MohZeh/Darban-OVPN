@@ -9,8 +9,8 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/MohZeh/Darban-OVPN/internal/ledger"
-	"github.com/MohZeh/Darban-OVPN/internal/records"
+	"github.com/MohZeh/Darban-VPN/internal/ledger"
+	"github.com/MohZeh/Darban-VPN/internal/records"
 )
 
 // Options are what the manager knows and the CA does not.

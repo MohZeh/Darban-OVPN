@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/MohZeh/Darban-OVPN/internal/identity"
+	"github.com/MohZeh/Darban-VPN/internal/identity"
 )
 
 // G10: a suspended user is refused by Servable for every profile, and Denied names their active profiles for the

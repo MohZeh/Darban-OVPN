@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/MohZeh/Darban-OVPN/internal/identity"
+	"github.com/MohZeh/Darban-VPN/internal/identity"
 )
 
 // planned is a migrated fixture with a base plan of 50 bytes and 30 days, and an add-on of 5 bytes.

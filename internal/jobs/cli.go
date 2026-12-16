@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/MohZeh/Darban-OVPN/internal/clijson"
+	"github.com/MohZeh/Darban-VPN/internal/clijson"
 )
 
 // Usage is the part of darban-core's usage about jobs.

@@ -2,7 +2,7 @@
 # The paths and constants of the manager, and the values it starts with. bin/darban sources it after lib/common.sh,
 # whose DARBAN_LIB and DARBAN_SERVER_DIR it uses. The tests source a copy whose paths all point into a fake server.
 
-DARBAN_REPO=MohZeh/Darban-OVPN
+DARBAN_REPO=MohZeh/Darban-VPN
 DARBAN_URL=https://github.com/$DARBAN_REPO
 DARBAN_EMAIL=zehtabex@gmail.com
 BACKUP_ROOT=/var/backups/darban

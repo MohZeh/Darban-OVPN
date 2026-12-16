@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/MohZeh/Darban-OVPN/internal/identity"
-	"github.com/MohZeh/Darban-OVPN/internal/ledger"
+	"github.com/MohZeh/Darban-VPN/internal/identity"
+	"github.com/MohZeh/Darban-VPN/internal/ledger"
 )
 
 // A CA of a server upgraded from v1.0: its own certificate, renewed once; alice, made in v1.1 with a name and a CA in

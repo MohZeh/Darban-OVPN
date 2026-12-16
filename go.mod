@@ -1,4 +1,4 @@
-module github.com/MohZeh/Darban-OVPN
+module github.com/MohZeh/Darban-VPN
 
 // The standard library only: no go.sum, no dependency. The toolchain is pinned, so every build of a commit gives
 // the same bytes (scripts/build-core.sh checks it).

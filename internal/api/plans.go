@@ -3,9 +3,9 @@ package api
 import (
 	"fmt"
 
-	v1 "github.com/MohZeh/Darban-OVPN/api/v1"
-	"github.com/MohZeh/Darban-OVPN/internal/identity"
-	"github.com/MohZeh/Darban-OVPN/internal/users"
+	v1 "github.com/MohZeh/Darban-VPN/api/v1"
+	"github.com/MohZeh/Darban-VPN/internal/identity"
+	"github.com/MohZeh/Darban-VPN/internal/users"
 )
 
 // The plans as the store holds them (G20): plans.list and plans.get, each the store's own verb of internal/users, which

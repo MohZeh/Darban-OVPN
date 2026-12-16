@@ -5,9 +5,9 @@ import (
 	"slices"
 	"strconv"
 
-	v1 "github.com/MohZeh/Darban-OVPN/api/v1"
-	"github.com/MohZeh/Darban-OVPN/internal/identity"
-	"github.com/MohZeh/Darban-OVPN/internal/users"
+	v1 "github.com/MohZeh/Darban-VPN/api/v1"
+	"github.com/MohZeh/Darban-VPN/internal/identity"
+	"github.com/MohZeh/Darban-VPN/internal/users"
 )
 
 // The group actions (G10): groups.suspend, groups.resume, groups.add_days and groups.add_volume, for the owner and

@@ -15,8 +15,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/MohZeh/Darban-OVPN/internal/identity"
-	"github.com/MohZeh/Darban-OVPN/internal/users"
+	"github.com/MohZeh/Darban-VPN/internal/identity"
+	"github.com/MohZeh/Darban-VPN/internal/users"
 )
 
 // PackOptions are the folders a backup is made of, and where it goes.

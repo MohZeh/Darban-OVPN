@@ -4,8 +4,8 @@
 
 **Run your own OpenVPN server from one terminal menu, on a clean Ubuntu 24.04 or 26.04 VPS.**
 
-[![CI](https://github.com/MohZeh/Darban-OVPN/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/MohZeh/Darban-OVPN/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/MohZeh/Darban-OVPN?sort=semver)](https://github.com/MohZeh/Darban-OVPN/releases)
+[![CI](https://github.com/MohZeh/Darban-VPN/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/MohZeh/Darban-VPN/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/MohZeh/Darban-VPN?sort=semver)](https://github.com/MohZeh/Darban-VPN/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 ![Ubuntu 24.04 and 26.04](https://img.shields.io/badge/Ubuntu-24.04%20%7C%2026.04-E95420?logo=ubuntu&logoColor=white)
 
@@ -20,7 +20,7 @@ Darban (دربان, "gatekeeper") installs a current OpenVPN server and then han
 On a **fresh Ubuntu 24.04 or 26.04 VPS**, connected through direct SSH. The same command also updates an existing installation:
 
 ```bash
-sudo bash -c 'curl -fsSL https://github.com/MohZeh/Darban-OVPN/releases/download/v1.0.1/get.sh | bash'
+sudo bash -c 'curl -fsSL https://github.com/MohZeh/Darban-VPN/releases/download/v1.0.1/get.sh | bash'
 ```
 
 Press Enter to accept the suggested address and port, and Enter again to install. The tool then offers to create your first client, shares it, and tells you when it connects.

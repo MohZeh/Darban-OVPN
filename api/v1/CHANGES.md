@@ -277,3 +277,6 @@ the contract only grows (README.md).
   - Codes: none is removed or renumbered. These are retired, never raised again and never used for something else:
     `never_from_telegram` (DRB-AUTH-305), `link_expired` (DRB-PERS-202), `telegram_in_use` (DRB-PERS-203), the `not_found` of
     the area CRED (DRB-CRED-204), `insufficient_credit` (DRB-CRED-301) and `agent_cap_reached` (DRB-CRED-302).
+- The repository is `MohZeh/Darban-VPN` since 2026-12-16, and the Go package is `github.com/MohZeh/Darban-VPN/api/v1`. A program
+  changes its import path when it moves to a commit that has this line; a commit before it keeps the old path. No request
+  and no answer changes.

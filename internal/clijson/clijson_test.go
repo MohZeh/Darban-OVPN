@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/MohZeh/Darban-OVPN/internal/caindex"
-	"github.com/MohZeh/Darban-OVPN/internal/users"
+	"github.com/MohZeh/Darban-VPN/internal/caindex"
+	"github.com/MohZeh/Darban-VPN/internal/users"
 )
 
 // now is 2026-11-23 00:00:00 UTC.

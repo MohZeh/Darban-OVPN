@@ -20,7 +20,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/MohZeh/Darban-OVPN/internal/records"
+	"github.com/MohZeh/Darban-VPN/internal/records"
 )
 
 // MaxFile is the largest CA file this reads.

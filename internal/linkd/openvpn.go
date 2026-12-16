@@ -14,7 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/MohZeh/Darban-OVPN/internal/mgmt"
+	"github.com/MohZeh/Darban-VPN/internal/mgmt"
 )
 
 // What OpenVPN's port-share writes in each file: the address of the client it hands over, as [AF_INET]a.b.c.d:port.

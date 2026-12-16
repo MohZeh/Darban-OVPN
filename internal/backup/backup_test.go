@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/MohZeh/Darban-OVPN/internal/identity"
+	"github.com/MohZeh/Darban-VPN/internal/identity"
 )
 
 const serverConf = Mark + `

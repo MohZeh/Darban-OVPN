@@ -3182,10 +3182,10 @@ test_link_certificate_for_a_hostname() {
 
 test_about_and_contact_are_shown() {
     local out
-    has 'the main menu shows the project' 'github.com/MohZeh/Darban-OVPN' "$(menu '0\n')"
+    has 'the main menu shows the project' 'github.com/MohZeh/Darban-VPN' "$(menu '0\n')"
     has 'the main menu shows the email' 'zehtabex@gmail.com' "$(menu '0\n')"
     out=$(bash "$E/manager.sh" about 2>&1 </dev/null)
-    has 'about shows the address' 'https://github.com/MohZeh/Darban-OVPN' "$out"
+    has 'about shows the address' 'https://github.com/MohZeh/Darban-VPN' "$out"
     has 'about shows the email' 'zehtabex@gmail.com' "$out"
     has 'about shows the license' 'MIT' "$out"
     has 'about states independence' 'Not affiliated with OpenVPN Inc.' "$out"
@@ -3232,7 +3232,7 @@ test_a_test_version_is_offered_the_next_test_version() {
     set_installed_version 1.0.0-rc.4
     out=$(menu '9\n2\n1\n0\n0\n')
     has 'the highest test version is offered' 'Install v1.0.0-rc.10' "$out"
-    grep -q 'api.github.com/repos/MohZeh/Darban-OVPN/releases?per_page=20' "$STUB_LOG"; rc_is 'from the list of all releases' 0 "$?"
+    grep -q 'api.github.com/repos/MohZeh/Darban-VPN/releases?per_page=20' "$STUB_LOG"; rc_is 'from the list of all releases' 0 "$?"
     printf '[{"tag_name": "v1.0.0", "prerelease": false}, {"tag_name": "v1.0.0-rc.10", "prerelease": true}]\n' > "$list"
     has 'then the final version' 'Install v1.0.0' "$(menu '9\n2\n1\n0\n0\n')"
     printf '[{"tag_name": "v1.0.0-rc.4", "prerelease": true}]\n' > "$list"
@@ -3719,14 +3719,14 @@ test_get_sh_knows_when_sudo_keeps_the_keys() {
     fake_proc 703 702 34820 bash 'pipe:[17]'
     ok_if 'a parent with an odd name is read correctly' keys_cannot_reach_setup "$P" 703
 
-    REPO=MohZeh/Darban-OVPN RELEASE_TAG=v1.2.3 given_args=()
+    REPO=MohZeh/Darban-VPN RELEASE_TAG=v1.2.3 given_args=()
     out=$(right_command)
     has 'the message names this release and the form that works' \
-        "sudo bash -c 'curl -fsSL https://github.com/MohZeh/Darban-OVPN/releases/download/v1.2.3/get.sh | bash'" "$out"
+        "sudo bash -c 'curl -fsSL https://github.com/MohZeh/Darban-VPN/releases/download/v1.2.3/get.sh | bash'" "$out"
     RELEASE_TAG='' given_args=(--port 1195 --open-ufw)
     out=$(right_command)
     has 'the options given are kept' \
-        "sudo bash -c 'curl -fsSL https://github.com/MohZeh/Darban-OVPN/releases/latest/download/get.sh | bash -s -- --port 1195 --open-ufw'" "$out"
+        "sudo bash -c 'curl -fsSL https://github.com/MohZeh/Darban-VPN/releases/latest/download/get.sh | bash -s -- --port 1195 --open-ufw'" "$out"
     given_args=(--dns '1.1.1.1 8.8.8.8')
     out=$(right_command)
     has 'options that need quotes become a placeholder' '| bash -s -- OPTIONS' "$out"
