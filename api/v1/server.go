@@ -90,7 +90,7 @@ type AuditEntry struct {
 	RequestID string `json:"request_id,omitempty"`
 }
 
-// Ban is an address the sign-in of persons banned, read-only here (G34 holds it).
+// Ban is an address the sign-in of persons banned, read-only here.
 type Ban struct {
 	Channel string `json:"channel"`
 	Address string `json:"address"`

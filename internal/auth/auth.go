@@ -64,13 +64,6 @@ type Refusal struct {
 func (r *Refusal) Error() string { return fmt.Sprintf("%v until %d", r.Err, r.Until) }
 func (r *Refusal) Unwrap() error { return r.Err }
 
-// Firewall is where a ban is also held at a console's port: G34 fills it with an nftables set. The core refuses a
-// banned address itself, whatever the firewall does.
-type Firewall interface {
-	Ban(ch Channel, address netip.Addr, until time.Time) error
-	Unban(ch Channel, address netip.Addr) error
-}
-
 // Entry is what each request records: who asked, how, and the result. G8b writes it to the audit log.
 type Entry struct {
 	Time    int64   `json:"time"`
@@ -87,7 +80,6 @@ type Entry struct {
 type Service struct {
 	Dir      string
 	Identity *identity.Store
-	Firewall Firewall
 	Record   func(Entry)
 	Now      func() time.Time
 }
@@ -120,8 +112,7 @@ func (s *Service) sessions() *Sessions {
 }
 
 func (s *Service) attempts(ch Channel) *attempts {
-	return &attempts{path: filepath.Join(s.Dir, "attempts-"+string(ch)+".json"), now: s.now, firewall: s.Firewall,
-		channel: ch}
+	return &attempts{path: filepath.Join(s.Dir, "attempts-"+string(ch)+".json"), now: s.now}
 }
 
 func (s *Service) note(verb string, ch Channel, address, person, session string, err error) {

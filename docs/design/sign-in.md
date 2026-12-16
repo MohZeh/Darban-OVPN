@@ -81,8 +81,8 @@ Wrong attempts never lock an account.
 | Each wrong attempt at an (account, channel), from any address, makes the next wait | 1 second, twice as long each time, up to 30 seconds |
 | The wait is forgotten | 1 hour after the last wrong attempt |
 
-- A banned address is refused by the core itself, on sign-in and on every use of a session. G34 will also hold the
-  ban in an nftables set at the console's port, through the `Firewall` interface; the core does not depend on it.
+- A banned address is refused by the core itself, on sign-in and on every use of a session. How a console is reached,
+  and any firewall rule of its port, is the console's own.
 - An attempt made before its wait is over is refused without checking the password, and counts against the address.
 - A right password clears the account's wait and the address's count; an address's bans are kept, so a repeat comes
   back longer.

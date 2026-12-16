@@ -86,10 +86,8 @@ func (f *attemptsFile) Validate() error {
 // attempts are the wrong attempts of one channel: a file, and a lock, of their own, so a flood on the internet never
 // even waits on the local channel's lock.
 type attempts struct {
-	path     string
-	channel  Channel
-	now      func() time.Time
-	firewall Firewall
+	path string
+	now  func() time.Time
 }
 
 func (a *attempts) load() (*attemptsFile, error) {
@@ -179,20 +177,15 @@ func (a *attempts) guard(addr netip.Addr, person string, try func() error) error
 			at.fail(now)
 		}
 	}
-	// save sorts the records: from is read before it.
-	bannedNow, until := from.fail(now), from.Until
+	from.fail(now)
 	if err := a.save(f, now); err != nil {
 		return err
-	}
-	if bannedNow && a.firewall != nil {
-		// The core refuses the address itself whatever the firewall answers; G34 reports its own failures.
-		_ = a.firewall.Ban(a.channel, addr, time.Unix(until, 0))
 	}
 	return result
 }
 
-// fail counts a wrong attempt from the address, and reports whether it is banned by it.
-func (r *address) fail(now int64) bool {
+// fail counts a wrong attempt from the address, and bans it at BanAfter of them.
+func (r *address) fail(now int64) {
 	if r.Until > 0 && now-r.Until > int64(BanMemory/time.Second) {
 		r.Bans, r.Until = 0, 0
 	}
@@ -201,7 +194,7 @@ func (r *address) fail(now int64) bool {
 	}
 	r.Failures++
 	if r.Failures < BanAfter {
-		return false
+		return
 	}
 	r.Bans++
 	ban := LongestBan
@@ -209,7 +202,6 @@ func (r *address) fail(now int64) bool {
 		ban = min(FirstBan<<(r.Bans-1), LongestBan)
 	}
 	r.Failures, r.Since, r.Until = 0, now, now+int64(ban/time.Second)
-	return true
 }
 
 // fail counts a wrong attempt at the account, and sets when the next may come.
@@ -322,11 +314,5 @@ func (s *Service) Unban(ch Channel, text string) error {
 	if r := f.address(addr.String(), false); r != nil {
 		*r = address{Address: r.Address}
 	}
-	if err := a.save(f, s.now().Unix()); err != nil {
-		return err
-	}
-	if s.Firewall != nil {
-		return s.Firewall.Unban(ch, addr)
-	}
-	return nil
+	return a.save(f, s.now().Unix())
 }

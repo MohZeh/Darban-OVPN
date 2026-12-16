@@ -93,7 +93,7 @@ A `recheck` sent with any other verb is `bad_request`, so the core never hashes 
 Nothing costly runs before step 5. The password is first hashed in step 7, inside the attempts guard of
 `internal/auth` (a banned address or a slowed account is refused before it), and `auth.setup` hashes the new password
 only after its one-time code is found. Before step 5 the frame only reads the small `access.json`. The cost of one
-hash is measured by `BenchmarkPasswordHash` (`internal/identity`), to be read before G34 opens the console to the
+hash is measured by `BenchmarkPasswordHash` (`internal/identity`), to be read before a console is opened to the
 internet.
 
 ## Request IDs
@@ -160,8 +160,7 @@ the next entry. Past 4 MiB the file becomes `audit.1.jsonl`, replacing the one b
 
 `audit.list` (owners and operators, scope `admin`) shows the entries, the latest first, filtered by person, verb, code,
 channel and time, one page of at most 200. It shows the addresses banned now, read-only, through the read hook
-`Service.Bans`: today the bans of the console's sign-in (`internal/auth`); G34 adds those its firewall holds. Nothing of
-the interface sets or lifts a ban. `audit.get` shows one entry by its ID.
+`Service.Bans`: those of the sign-in of persons (`internal/auth`). Nothing of the interface sets or lifts a ban. `audit.get` shows one entry by its ID.
 
 ## The result rule (N30-13)
 

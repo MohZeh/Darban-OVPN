@@ -28,33 +28,18 @@ func TestMain(m *testing.M) {
 
 var root = identity.Request{Channel: identity.Root}
 
-// bans records what the service asks of the firewall.
-type bans struct{ banned, lifted []string }
-
-func (b *bans) Ban(ch Channel, addr netip.Addr, until time.Time) error {
-	b.banned = append(b.banned, string(ch)+" "+addr.String())
-	return nil
-}
-
-func (b *bans) Unban(ch Channel, addr netip.Addr) error {
-	b.lifted = append(b.lifted, string(ch)+" "+addr.String())
-	return nil
-}
-
 // fixture is a service in a folder of its own, with a clock the test moves.
 type fixture struct {
 	*Service
-	now      time.Time
-	firewall *bans
-	entries  []Entry
+	now     time.Time
+	entries []Entry
 }
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
-	f := &fixture{now: time.Unix(1_800_000_000, 0), firewall: &bans{}}
+	f := &fixture{now: time.Unix(1_800_000_000, 0)}
 	f.Service = New(filepath.Join(t.TempDir(), "varlib", "identity.json"))
 	f.Now = func() time.Time { return f.now }
-	f.Firewall = f.firewall
 	f.Record = func(e Entry) { f.entries = append(f.entries, e) }
 	f.Identity.Origin = func() (string, error) { return origin, nil }
 	return f
@@ -523,9 +508,6 @@ func TestWrongAttempts(t *testing.T) {
 		}
 		f.wait(want + time.Second)
 	}
-	if len(f.firewall.banned) != 9 || f.firewall.banned[0] != "internet "+far {
-		t.Errorf("the firewall was asked %v", f.firewall.banned)
-	}
 
 	// The state lives in files: another run of the core sees the ban.
 	for i := range BanAfter {
@@ -539,8 +521,8 @@ func TestWrongAttempts(t *testing.T) {
 	if list, err := again.Bans(VPN); err != nil || len(list) != 1 || list[0].Address != "10.8.0.9" {
 		t.Errorf("bans: %+v, %v", list, err)
 	}
-	if err := f.Unban(VPN, "10.8.0.9"); err != nil || len(f.firewall.lifted) != 1 {
-		t.Fatalf("unban: %v, %v", err, f.firewall.lifted)
+	if err := f.Unban(VPN, "10.8.0.9"); err != nil {
+		t.Fatalf("unban: %v", err)
 	}
 	if _, err := again.Login(Login{Person: g.Person, Password: password, Channel: VPN, Address: "10.8.0.9"}); err != nil {
 		t.Errorf("after unban: %v", err)

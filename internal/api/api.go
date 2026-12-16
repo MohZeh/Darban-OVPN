@@ -72,8 +72,8 @@ type Service struct {
 	Identity *identity.Store
 	Auth     *auth.Service
 	Jobs     *jobs.Store
-	// Bans is audit.list's read hook for the addresses banned now. New reads those of the sign-in of persons; G34 adds
-	// those its firewall holds. Nothing of the interface lifts or sets one.
+	// Bans is audit.list's read hook for the addresses banned now. New reads those of the sign-in of persons.
+	// Nothing of the interface lifts or sets one.
 	Bans func() ([]v1.Ban, error)
 	Now  func() time.Time
 	// Host is the server the verbs of G8c act on (verbs.go).
