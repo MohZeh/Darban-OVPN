@@ -89,6 +89,8 @@ func TestTheCommands(t *testing.T) {
 		{[]string{"create-check", "--name", "x", "--caller", "service"}, 2, "darban-core users COMMAND"},
 		{[]string{"create-check", "--name", "x", "--caller", "web:" + ownerID}, 2, "darban-core users COMMAND"},
 		{[]string{"create-check", "--name", "x", "--caller", "person:x"}, 2, "darban-core users COMMAND"},
+		{[]string{"create-check", "--name", "x", "--caller", "program:x"}, 2, "darban-core users COMMAND"},
+		{[]string{"create-check", "--name", "x", "--caller", "program:" + ownerID}, 4, "REFUSED: program_refused"},
 		{[]string{"create-check", "--name", "x", "--caller", "person:" + viewerID}, 4, "REFUSED: forbidden"},
 		{[]string{"delete", "--id", user}, 2, "darban-core users COMMAND"},
 	} {

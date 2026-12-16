@@ -1,0 +1,28 @@
+{
+  "request": {
+    "verb": "programs.remove",
+    "request_id": "r-programs.remove",
+    "program": {
+      "key": "drbp_(the key of the program)"
+    },
+    "session": {
+      "token": "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu",
+      "channel": "vpn",
+      "address": "10.8.0.2"
+    },
+    "recheck": {
+      "password": "a long new passphrase",
+      "code": "492817"
+    },
+    "params": {
+      "program": "8f6d4b2a0c1e4395b7d9f1a3c5e70921"
+    }
+  },
+  "response": {
+    "request_id": "r-programs.remove",
+    "status": "ok",
+    "result": {
+      "id": "8f6d4b2a0c1e4395b7d9f1a3c5e70921"
+    }
+  }
+}

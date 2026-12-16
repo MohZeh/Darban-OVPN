@@ -181,7 +181,7 @@ func TestRulesOfPersons(t *testing.T) {
 			return err
 		}, ErrForbidden},
 		{"a verb not built yet, even by an owner", func(s *Store, ids map[Role]string) error {
-			_, err := check(mustLoad(s), byPerson(ids[Owner]), "users.renew")
+			_, err := s.check(mustLoad(s), byPerson(ids[Owner]), "users.renew")
 			return err
 		}, ErrNotBuilt},
 		{"nobody through a console", func(s *Store, ids map[Role]string) error {

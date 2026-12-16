@@ -32,9 +32,13 @@ One request is one JSON document (`Request`), and it gets one answer (`Response`
 - `verb` names the verb and `params` holds its parameters, of the type `Lookup(verb).Params` gives (`{}` when it
   has none).
 - `request_id` makes a retried request act once.
-- Who asks comes from the way in. The console adds `session` (the core session token, the channel and the address
-  from its own connection). Root over `sudo` sends none. A request cannot name who asks: `actor` is an unknown key.
-- `recheck` is the password again, with the current code when the person's TOTP is on, for the six verbs that need
+- `program` holds the key of the program that asks. Every request over the socket has it. The owner makes a program, and is
+  shown its key once. A service, such as a shop or a bot, acts for itself and sends nothing more. A console, which
+  persons sign in through, adds `session` (the core session token, the channel and the address from its own connection).
+  Root over `sudo` sends neither. A request cannot name who asks: `actor` is an unknown key.
+- A program asks `hello` what it is, and which verbs it may use. [Programs and their keys](../../docs/design/program-access.md)
+  has the kinds, the scopes and the reach.
+- `recheck` is the password again, with the current code when the person's TOTP is on, for the ten verbs that need
   it. No request has a field that says the password was checked; only the core decides that.
 - No request carries the state of the server as the caller sees it. The core reads it under its lock every time.
   `if_version` is only a precondition: the change is refused with `version_conflict` when the object changed.

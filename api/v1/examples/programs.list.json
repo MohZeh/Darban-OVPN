@@ -1,0 +1,49 @@
+{
+  "request": {
+    "verb": "programs.list",
+    "request_id": "r-programs.list",
+    "program": {
+      "key": "drbp_(the key of the program)"
+    },
+    "session": {
+      "token": "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu",
+      "channel": "vpn",
+      "address": "10.8.0.2"
+    },
+    "params": {}
+  },
+  "response": {
+    "request_id": "r-programs.list",
+    "status": "ok",
+    "result": {
+      "programs": [
+        {
+          "id": "8f6d4b2a0c1e4395b7d9f1a3c5e70921",
+          "name": "Shop",
+          "kind": "service",
+          "scopes": [
+            "read",
+            "manage"
+          ],
+          "reach": "own",
+          "disabled": false,
+          "created": 1793491200
+        },
+        {
+          "id": "1b3d5f7a9c2e4068a1c3e5f7092b4d6f",
+          "name": "Web",
+          "kind": "console",
+          "scopes": [
+            "read",
+            "manage",
+            "settings",
+            "network",
+            "admin"
+          ],
+          "disabled": false,
+          "created": 1789171200
+        }
+      ]
+    }
+  }
+}

@@ -67,7 +67,8 @@ func groupAction(cmd string) Handler {
 		}
 		// The admission took one token for the request; each user after the first is one more.
 		if c.Request.Channel != identity.Root && len(ids) > 1 {
-			if err := s.takeN(personKey(c), personRate(c.Decision.Role), float64(len(ids)-1)); err != nil {
+			key, r := c.bucket()
+			if err := s.takeN(key, r, float64(len(ids)-1)); err != nil {
 				return Outcome{}, err
 			}
 		}

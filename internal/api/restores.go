@@ -38,7 +38,11 @@ func restoreUploadPart(s *Service, c *Call) (Outcome, error) {
 	if err != nil {
 		return Outcome{}, err
 	}
-	part, err := s.receive(h.Uploads, c.Decision.Person.ID, c.Params.(*v1.UploadPartParams))
+	person, err := c.person()
+	if err != nil {
+		return Outcome{}, err
+	}
+	part, err := s.receive(h.Uploads, person, c.Params.(*v1.UploadPartParams))
 	if err != nil {
 		return Outcome{}, err
 	}
@@ -51,7 +55,11 @@ func restoreUpload(s *Service, c *Call) (Outcome, error) {
 	if err != nil {
 		return Outcome{}, err
 	}
-	id, err := s.complete(h.Uploads, c.Decision.Person.ID, c.Params.(*v1.RestoreUploadParams))
+	person, err := c.person()
+	if err != nil {
+		return Outcome{}, err
+	}
+	id, err := s.complete(h.Uploads, person, c.Params.(*v1.RestoreUploadParams))
 	if err != nil {
 		return Outcome{}, err
 	}
@@ -66,7 +74,11 @@ func (s *Service) judgeRestore(h *Host, c *Call, p v1.RestoreConfirmParams) (*v1
 	if err != nil {
 		return nil, "", err
 	}
-	if err := s.uploaded(h.Uploads, c.Decision.Person.ID, p.Restore); err != nil {
+	person, err := c.person()
+	if err != nil {
+		return nil, "", err
+	}
+	if err := s.uploaded(h.Uploads, person, p.Restore); err != nil {
 		return nil, "", err
 	}
 	partial, records, err := h.darban("backup", "preview", []string{"--ca-fingerprint", want}, p.Restore)

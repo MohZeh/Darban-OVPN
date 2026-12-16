@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -8,10 +9,16 @@ import (
 	"time"
 
 	v1 "github.com/MohZeh/Darban-VPN/api/v1"
+	"github.com/MohZeh/Darban-VPN/internal/identity"
+	"github.com/MohZeh/Darban-VPN/internal/programs"
 )
 
+// placeholder stands in the examples where a program's key goes.
+const placeholder = "drbp_(the key of the program)"
+
 // FuzzServe gives the frame any body by any way in: it never panics, every answer passes the result rule, and a
-// body it refuses as not of the frame (bad_request) reaches no handler. CI runs it with Go's own fuzzing
+// body it refuses as not of the frame (bad_request) reaches no handler, and no answer holds a program's key. Where an
+// example has a place for a key, a body has that of a console or of a service, so the fuzzing goes past the key. CI runs it with Go's own fuzzing
 // (.github/workflows/ci.yml); the seeds are the examples of api/v1 and the frame's own refusals.
 func FuzzServe(f *testing.F) {
 	files, _ := filepath.Glob(filepath.Join("..", "..", "api", "v1", "examples", "*.json"))
@@ -25,7 +32,7 @@ func FuzzServe(f *testing.F) {
 			Request json.RawMessage `json:"request"`
 		}
 		if json.Unmarshal(data, &e) == nil {
-			for way := range 2 {
+			for way := range 3 {
 				f.Add(byte(way), []byte(e.Request))
 			}
 		}
@@ -33,8 +40,14 @@ func FuzzServe(f *testing.F) {
 	for _, seed := range []string{``, `{}`, `[]`, `{"verb":"whoami","params":{},"Params":{}}`,
 		`{"verb":"whoami","params":{"a":{"b":[1,{"c":"\u0000"}]}}}`, "{\"verb\":\"\xff\",\"params\":{}}",
 		`{"verb":"whoami","actor":{"service":"x"},"params":{}}`,
+		`{"verb":"whoami","program":{"key":"drbp_x"},"params":{}}`, `{"verb":"whoami","program":null,"params":{}}`,
+		`{"verb":"whoami","program":{},"params":{}}`, `{"verb":"whoami","program":{"key":"a","Key":"b"},"params":{}}`,
+		`{"verb":"users.list","program":{"key":"` + placeholder + `"},"params":{"` + placeholder + `":1}}`,
+		`{"verb":"users.list","program":{"key":"` + placeholder + `"},"request_id":"` + placeholder + `","params":{}}`,
 		`{"verb":"auth.login","params":{"person":"x","password":"y","channel":"local","address":"::1"}}`} {
-		f.Add(byte(0), []byte(seed))
+		for way := range 3 {
+			f.Add(byte(way), []byte(seed))
+		}
 	}
 	dir := f.TempDir()
 	s := New(filepath.Join(dir, "api"), filepath.Join(dir, "identity.json"), filepath.Join(dir, "jobs"))
@@ -45,14 +58,29 @@ func FuzzServe(f *testing.F) {
 	for name := range handlers {
 		s.Handlers[name] = stub(calls)
 	}
-	ways := []Way{Sudo, Socket}
+	generous(f)
+	ways := []Way{Sudo, Socket, Socket}
+	keys := make([]string, len(ways))
+	for i, in := range []programs.New{{Name: "Root's", Kind: identity.Console, Scopes: identity.Scopes},
+		{Name: "Web", Kind: identity.Console, Scopes: identity.Scopes},
+		{Name: "Shop", Kind: identity.Service, Scopes: identity.Scopes, Reach: identity.ReachAll}} {
+		var err error
+		if _, keys[i], err = s.Auth.Programs.Add(identity.Request{Channel: identity.Root}, in); err != nil {
+			f.Fatal(err)
+		}
+	}
 	f.Fuzz(func(t *testing.T, way byte, body []byte) {
 		before := len(calls)
 		total := 0
 		for _, n := range calls {
 			total += n
 		}
-		resp := s.Serve(ways[int(way)%len(ways)], body)
+		i := int(way) % len(ways)
+		body = bytes.ReplaceAll(body, []byte(placeholder), []byte(keys[i]))
+		resp := s.Serve(ways[i], body)
+		if out, _ := json.Marshal(resp); bytes.Contains(out, []byte(keys[i])) {
+			t.Fatalf("%q: the answer holds the key: %s", body, out)
+		}
 		if err := resp.Validate(); err != nil {
 			t.Fatalf("%q: %v: %+v", body, err, resp)
 		}

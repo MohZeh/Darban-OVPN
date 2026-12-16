@@ -11,7 +11,7 @@ import (
 
 // users.create (G20) and users.addon (G23, docs/design/users-and-profiles.md): darban user create and darban user addon,
 // the actions the menu runs, under the CA lock. Each is run for the caller (--caller), so the users' store checks the
-// person again, under its lock. What the store refuses is answered before any certificate is issued; a certificate
+// person, or the service, again, under its lock. What the store refuses is answered before any certificate is issued; a certificate
 // signed whose issue then failed is partial, never failed.
 func init() {
 	handlers["users.create"] = usersCreate
@@ -25,6 +25,8 @@ func callerOf(r identity.Request) (string, error) {
 		return "root", nil
 	case r.Channel == identity.ByPerson && identity.ValidID(r.Actor.Person):
 		return string(r.Channel) + ":" + r.Actor.Person, nil
+	case r.Channel == identity.ByProgram && identity.ValidID(r.Actor.Program):
+		return string(r.Channel) + ":" + r.Actor.Program, nil
 	}
 	return "", fmt.Errorf("%w: no caller darban can be told of", ErrInternal)
 }

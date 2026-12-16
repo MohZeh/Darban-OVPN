@@ -99,8 +99,8 @@ type User struct {
 	ID     string `json:"id"`
 	Name   string `json:"name"`
 	// Owner is the ID of the one whose user it is, or "" for the server's own. A caller whose decision is identity.Own
-	// reaches only the users with their ID here (reaches). Nothing sets it yet, and no verb shows it: it is the base of
-	// what a program may reach (#134).
+	// reaches only the users with their ID here (reaches). It is the service that made the user (Create, #134), and no
+	// verb shows it. One whose program is gone is the server's own: IDs are never used again.
 	Owner   string `json:"owner,omitempty"`
 	Status  string `json:"status"`
 	Version uint64 `json:"version"`
@@ -179,7 +179,7 @@ func (u *User) Validate() error {
 	case !ValidName(u.Name):
 		return errors.New("the name is not valid")
 	case u.Owner != "" && !identity.ValidID(u.Owner):
-		return errors.New("the owner is not a person's ID")
+		return errors.New("the owner is not an ID")
 	case u.Status != Active && u.Status != Suspended:
 		return fmt.Errorf("%q is not a state of a user", u.Status)
 	case u.Version < 1 || u.Created < 1:

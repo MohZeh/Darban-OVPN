@@ -36,17 +36,19 @@ program that has them keeps them (docs/design/core-boundary.md).
 
 ## The check
 
-Every verb goes through one function before its handler runs. It takes the channel and the actor:
+Every verb goes through one function before its handler runs. It takes the channel (`root`, `person` or `program`) and the
+actor:
 
 1. The actor, as the directory holds them now. A person who is not there, or is disabled, may do nothing. On the
-   `root` channel the actor is root itself and no person.
-2. The table of verbs: the role's access on that channel, `none`, `own` or `all`. `own` means every object the
-   handler reads or lists is limited to the caller's own, and any other is `not_found`. No role has `own` today; the
-   rule, and the owner a user's file can hold, are kept and tested for the programs of #134.
+   `root` channel the actor is root itself and no person. On the `program` channel it is a service, which acts for itself,
+   as its store holds it now; a person who came through a console also needs that console to be there and not disabled.
+2. The table of verbs. For a person, the role's access: `none` or `all`. For a service, the mark of the verb with the
+   service's scopes and reach (docs/design/program-access.md): `none`, `own` or `all`. `own` means every object the
+   handler reads or lists is limited to what the service made, and any other is `not_found`. No role has `own`.
 3. Whether the verb is built. A verb of the table that no group has built yet is refused, whoever asks.
 
-The decision also carries the verb's scope (`read`, `manage`, `settings`, `network`, `admin`), which the machine
-interface (G8b) intersects with the ceiling it gives the channel.
+Each verb has a scope (`read`, `manage`, `settings`, `network`, `admin`). It must be one of the scopes of the service that
+asks, or of the console the person came through.
 
 The table names every verb of issues #110 to #134, and lives only in the core. `whoami` returns the person, the role
 and the verbs they may use on their channel now, so a program builds its menus from it.
@@ -54,10 +56,9 @@ and the verbs they may use on their channel now, so a program builds its menus f
 Rules the table keeps:
 
 - Volume, duration, start and reset of a user, and group actions, are for owners and operators only.
-- `person-only` marks the verbs that only a person's own session, or root, may ever use: restore, account actions
-  (password, TOTP, sessions), sign-in, adding, removing or disabling persons and changing roles, and changing the backup
-  key. Every caller today is a person or root, so the mark refuses nothing yet; #134, which lets other programs in,
-  enforces it. A test holds which verbs have it.
+- A verb without a mark is never open to a service: sign-in, the account, persons, programs, group actions, the backup key,
+  the bytes of a backup and restores. A test holds the mark of every verb.
+- Only an owner manages programs, and root over SSH.
 
 Rules of the persons' verbs:
 

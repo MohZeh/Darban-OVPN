@@ -26,12 +26,11 @@ var handlers = map[string]Handler{
 	"auth.logout": authLogout,
 }
 
-// reachable are the verbs of names the call's way may use now: those its channel is open for, with a handler.
-func (s *Service) reachable(c *Call, names []string) []string {
+// reachable are the verbs of names that have a handler.
+func (s *Service) reachable(names []string) []string {
 	out := []string{}
 	for _, name := range names {
-		scope, ok := identity.ScopeOf(name)
-		if ok && s.Handlers[name] != nil && s.open(c.Request.Channel, scope) == nil {
+		if s.Handlers[name] != nil {
 			out = append(out, name)
 		}
 	}
@@ -39,7 +38,16 @@ func (s *Service) reachable(c *Call, names []string) []string {
 	return out
 }
 
-// hello is the verb hello: the contract's version, the core's, and the verbs the caller may use here.
+// itself is the program of a call, as hello and whoami show it: never its key.
+func itself(c *Call) *v1.Program {
+	if c.Decision.Program == nil {
+		return nil
+	}
+	p := apiProgram(*c.Decision.Program)
+	return &p
+}
+
+// hello is the verb hello: the contract's version, the core's, the verbs the caller may use here, and the program it is.
 func hello(s *Service, c *Call) (Outcome, error) {
 	var names []string
 	for _, name := range identity.Verbs() {
@@ -47,16 +55,16 @@ func hello(s *Service, c *Call) (Outcome, error) {
 			names = append(names, name)
 		}
 	}
-	return Outcome{Result: &v1.Hello{API: "v1", Version: buildinfo.Version, Verbs: s.reachable(c, names)}}, nil
+	return Outcome{Result: &v1.Hello{API: "v1", Version: buildinfo.Version, Verbs: s.reachable(names), Program: itself(c)}}, nil
 }
 
-// whoami is the verb whoami: the person, the role, and the verbs they may use on this channel, now.
+// whoami is the verb whoami: the person and the role, the program, and the verbs they may use on this channel, now.
 func whoami(s *Service, c *Call) (Outcome, error) {
 	me, err := s.Identity.Whoami(c.Request)
 	if err != nil {
 		return Outcome{}, err
 	}
-	out := v1.Me{Role: string(me.Role), Verbs: s.reachable(c, me.Verbs)}
+	out := v1.Me{Role: string(me.Role), Verbs: s.reachable(me.Verbs), Program: itself(c)}
 	if p := me.Person; p != nil {
 		out.Person = &v1.Person{ID: p.ID, Name: p.Name, Role: string(p.Role), Disabled: p.Disabled, Origin: p.Origin,
 			Version: p.Version, Created: p.Created, HasPassword: p.HasPassword, TOTP: p.TOTP}
@@ -105,7 +113,7 @@ func granted(g auth.Granted) *v1.Granted {
 func authLogin(s *Service, c *Call) (Outcome, error) {
 	p := c.Params.(*v1.AuthLoginParams)
 	g, err := s.Auth.Login(auth.Login{Person: p.Person, Password: p.Password, Code: p.Code, Channel: auth.Channel(p.Channel),
-		Address: p.Address})
+		Address: p.Address, Program: c.Program.ID})
 	if err != nil {
 		return Outcome{}, err
 	}
@@ -116,7 +124,8 @@ func authLogin(s *Service, c *Call) (Outcome, error) {
 // partial: the code is used, so the same request would only fail.
 func authSetup(s *Service, c *Call) (Outcome, error) {
 	p := c.Params.(*v1.AuthSetupParams)
-	g, err := s.Auth.Setup(auth.Setup{Code: p.Code, Password: p.Password, Channel: auth.Channel(p.Channel), Address: p.Address})
+	g, err := s.Auth.Setup(auth.Setup{Code: p.Code, Password: p.Password, Channel: auth.Channel(p.Channel), Address: p.Address,
+		Program: c.Program.ID})
 	if err != nil && g.Person != "" {
 		return Outcome{Result: granted(g), Target: g.Person, Partial: []v1.Partial{{What: partSession, ID: g.Person,
 			Detail: "the password is set, but no session was opened: sign in with it"}}}, nil

@@ -39,7 +39,10 @@ There is no default account and no default password. A server without persons re
   session after it, even when the reset lands between the check and the session (B4-02). A code taken does not change
   the stamp, so signing in on one device never ends another's session. A person's own change of password or TOTP ends
   their other sessions and gives the one that made it the new stamp.
-- `sessions.json` keeps only the SHA-256 of each token, with the session's public ID, the person, the channel, the
+- A session belongs to the console it was opened through: the machine interface passes the ID of the program, which no request
+  can name. A token used through another console is no session. Disabling or removing a console, or giving it a new key, ends
+  the sessions opened through it, and each use checks the console again (docs/design/program-access.md).
+- `sessions.json` keeps only the SHA-256 of each token, with the session's public ID, the person, the console, the channel, the
   last address, and when it began and was last used. Root's only, read strictly, written on the ledger layer.
 - A person has at most 20 sessions; the oldest ends when they open one more.
 - `account.sessions` lists the caller's own sessions; `account.sessions_end` ends one of them by its ID, or all but the
@@ -61,8 +64,8 @@ There is no default account and no default password. A server without persons re
 
 ## Asking again
 
-Changing the password, turning TOTP on or off or enrolling it again, adding or removing a person, and changing
-the backup key need the password again, plus the current code when TOTP is on. Every other verb needs only the
+Changing the password, turning TOTP on or off or enrolling it again, adding or removing a person, adding or removing a
+program, changing its access or its key, and changing the backup key need the password again, plus the current code when TOTP is on. Every other verb needs only the
 session.
 
 The table of verbs (`internal/identity/policy.go`) marks these verbs `recheck`, and the core's one check refuses them

@@ -17,11 +17,13 @@ and they adapt to it. The core does not know them by name, and waits for none of
 | The persons who manage the server, their roles and their sign-in | Which chat account belongs to which person |
 | Settings, the firewall, DNS, the certificate of the link page | A panel's own address, certificate and firewall rules |
 | Backup, restore and updates of the core, and sending a backup away | Backup and updates of the other program |
-| The way in for a program, and what each may do ([#134](https://github.com/MohZeh/Darban-VPN/issues/134), planned) | How a program decides what its own users may do |
+| The way in for a program, its key, and [what each may do](program-access.md) | How a program decides what its own users may do |
 
 ## How a program works with the core
 
 - It asks through `api/v1`, and never reads or writes the core's files.
+- It has a key of its own, from the owner, with the scopes it needs. A shop or a bot is a service, which acts for itself and
+  can be limited to the users it made. A web panel is a console, which persons sign in through.
 - It keeps its own data in its own place, and refers to the core's by ID: the price of a plan by the plan's ID, a
   customer by the user's ID.
 - It decides first, then asks. A shop takes the payment, then asks for the user. The core checks what it can know: the

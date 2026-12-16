@@ -73,6 +73,10 @@ func backupDownload(s *Service, c *Call) (Outcome, error) {
 	if err != nil {
 		return Outcome{}, err
 	}
+	person, err := c.person()
+	if err != nil {
+		return Outcome{}, err
+	}
 	id := c.Params.(*v1.BackupRef).Backup
 	list, err := backup.List(h.Backups)
 	if err != nil {
@@ -94,7 +98,7 @@ func backupDownload(s *Service, c *Call) (Outcome, error) {
 		if sum != b.SHA256 {
 			return Outcome{Target: id}, backupFault(backup.ErrChanged)
 		}
-		download, expires, err := s.openDownload(grant{Person: c.Decision.Person.ID, Archive: b.Name, Size: info.Size(),
+		download, expires, err := s.openDownload(grant{Person: person, Archive: b.Name, Size: info.Size(),
 			Modified: info.ModTime().UnixNano()})
 		if err != nil {
 			return Outcome{Target: id}, err
@@ -115,7 +119,11 @@ func backupDownloadPart(s *Service, c *Call) (Outcome, error) {
 		return Outcome{}, err
 	}
 	p := c.Params.(*v1.DownloadPartParams)
-	g, err := s.download(p.Download, c.Decision.Person.ID)
+	person, err := c.person()
+	if err != nil {
+		return Outcome{}, err
+	}
+	g, err := s.download(p.Download, person)
 	if err != nil {
 		return Outcome{}, err
 	}
@@ -150,8 +158,12 @@ func backupSetKey(s *Service, c *Call) (Outcome, error) {
 	if err := backup.CheckKey(key); err != nil {
 		return Outcome{}, fmt.Errorf("%w: %v", identity.ErrInvalid, err)
 	}
+	person, err := c.person()
+	if err != nil {
+		return Outcome{}, err
+	}
 	name := backup.KeyFingerprint(key)
-	partial, records, err := h.darban("backup", "set-key", []string{"--caller", "person:" + c.Decision.Person.ID}, key)
+	partial, records, err := h.darban("backup", "set-key", []string{"--caller", "person:" + person}, key)
 	if err != nil {
 		return Outcome{Target: name}, err
 	}

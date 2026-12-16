@@ -82,7 +82,7 @@ same screens and texts as before; its refusal is now a failure there too, and re
 1. **Every job has an ID, an actor and a generation.** The ID is 32 hexadecimal digits. All three are in the job's
    file (`internal/jobs`).
    - **The actor** of a job started through the machine interface is who the check accepted: `person:ID` (the console's
-     session), or `root` (no verb that starts a job is open to root's channel of
+     session), `program:ID` (a service that asked for itself), or `root` (no verb that starts a job is open to root's channel of
      the interface now: root starts one with `darban job start`). `darban-core api` passes it as `job start --actor`, an
      option before the `--` that every word of a request follows, so no body can set it. A job of the command line is
      the user that ran `sudo`, or `root`; no such name holds a colon. `jobs.get` gives it (`actor`), and the unit of
@@ -162,11 +162,13 @@ Taken in this order, never the other way round, and never twice in a process:
    write of the users, their profiles, the plans and the persons, and by a restore (`restore_locked`)
    around what it puts back. Always inside the CA lock, or by a command that needs none. The attempts lock of a channel of the console's
    sign-in (`attempts-CHANNEL.json.lock`, `internal/auth`) comes just before the identity lock: a sign-in holds it while
-   it checks the password, and takes the identity lock inside it, and nothing else.
+   it checks the password, and takes the identity lock inside it, and nothing else. `programs.json.lock`, beside them, is
+   held around each write of the programs, with no lock taken inside it: the sessions of a console are ended after it is let
+   go. Who reads the programs takes no lock, since a write replaces the whole file.
 6. **The lock of the link files**, `links_locked` (`$LINK_DIR/.lock`): the innermost of the manager's. The link service
    takes it and nothing else, and nothing run under it takes any lock above.
-7. **The console's sessions and the stores of the machine interface** (G8b, `docs/design/machine-api.md`):
-   `sessions.json.lock` beside the identity directory, and `access.json.lock`, `rate.json.lock`, `requests.json.lock`,
+7. **The consoles' sessions and the stores of the machine interface** (G8b, `docs/design/machine-api.md`):
+   `sessions.json.lock` beside the identity directory, and `rate.json.lock`, `requests.json.lock`,
    `downloads.json.lock` and `audit.jsonl.lock` in `/var/lib/darban/api`, and `upload.json.lock` in
    `/run/darban-restore`. Each is held for one read and one write of its own file (that of the upload also while one part is
    written, or the whole is read once), with no

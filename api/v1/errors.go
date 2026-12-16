@@ -7,7 +7,7 @@ type Area string
 
 // The areas of the codes.
 const (
-	AreaAuth Area = "AUTH" // sign-in, sessions, the password again, channels and roles
+	AreaAuth Area = "AUTH" // sign-in, sessions, the password again, programs and roles
 	AreaUser Area = "USER" // users, profiles and plans
 	AreaNet  Area = "NET"  // settings, plan, apply and confirm, DNS and country lists
 	AreaVPN  Area = "VPN"  // OpenVPN: sessions, shares, events, the CRL
@@ -60,11 +60,11 @@ var Errors = []ErrorDef{
 		[]string{"internal/identity.ErrPassword"}},
 	{"session_expired", "DRB-AUTH-201", "the session token is unknown, ended, or past its idle or total life",
 		[]string{"internal/auth.ErrSession"}},
-	{NotFound, "DRB-AUTH-204", "no such session of the caller", []string{"internal/identity.ErrNotFound"}},
+	{NotFound, "DRB-AUTH-204", "no such session of the caller, or no such program", []string{"internal/identity.ErrNotFound"}},
 	{"code_locked", "DRB-AUTH-301", "the code may not be tried now",
 		[]string{"reserved (G19b): wrong attempts never lock an account; the address is banned instead"}},
 	{"channel_not_allowed", "DRB-AUTH-302", "the verb's scope is not open for this way in",
-		[]string{"internal/api.ErrChannelClosed: the channel is closed, or the scope is above its ceiling"}},
+		[]string{"retired (#134): a program has scopes of its own, and answers program_not_allowed"}},
 	{"reauth_required", "DRB-AUTH-303", "the verb needs the password again, with the current code when TOTP is on",
 		[]string{"internal/identity.ErrRecheck"}},
 	{"role_forbidden", "DRB-AUTH-304", "the caller's role may not use the verb on this channel",
@@ -75,6 +75,10 @@ var Errors = []ErrorDef{
 		[]string{"internal/auth.ErrBanned"}},
 	{"slow_down", "DRB-AUTH-307", "too many wrong attempts on this account and channel; ask again after Until",
 		[]string{"internal/auth.ErrSlowDown"}},
+	{"program_refused", "DRB-AUTH-308", "no key of a program, a wrong one, or that of a program that is disabled or removed; never says which",
+		[]string{"internal/identity.ErrProgramRefused"}},
+	{"program_not_allowed", "DRB-AUTH-309", "the program is known, and its kind, its scopes or its reach do not allow the verb",
+		[]string{"internal/identity.ErrProgramNotAllowed"}},
 
 	// USER.
 	{"confirm_mismatch", "DRB-USER-101", "the confirmation typed is not the user's name or ID",

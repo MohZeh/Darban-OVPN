@@ -13,6 +13,7 @@ import (
 	v1 "github.com/MohZeh/Darban-VPN/api/v1"
 	"github.com/MohZeh/Darban-VPN/internal/auth"
 	"github.com/MohZeh/Darban-VPN/internal/identity"
+	"github.com/MohZeh/Darban-VPN/internal/programs"
 	"github.com/MohZeh/Darban-VPN/internal/strictjson"
 )
 
@@ -27,18 +28,22 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// fixture is the frame in a folder of its own, with a clock the test moves, and an owner signed in through a console.
+// fixture is the frame in a folder of its own, with a clock the test moves, a console with every scope, and an owner signed
+// in through it.
 type fixture struct {
 	*Service
-	t     *testing.T
-	now   time.Time
-	owner member
+	t       *testing.T
+	now     time.Time
+	console member
+	owner   member
 }
 
-// member is a person of the fixture: their ID and their console session.
+// member is who asks through the socket. A person of the fixture: their ID, their session and the key of the console it was
+// opened through. Or a program itself: its ID and its key, and no session.
 type member struct {
 	id    string
 	token string
+	key   string
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -55,12 +60,48 @@ func newFixture(t *testing.T) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g, err := f.Auth.Setup(auth.Setup{Code: code.Code, Password: password, Channel: auth.Local, Address: home})
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.owner = member{id: g.Person, token: g.Token}
+	f.console = f.program(programs.New{Name: "Web", Kind: identity.Console, Scopes: identity.Scopes})
+	f.owner = f.signUp(code.Code, f.console)
 	return f
+}
+
+// program is a program root makes: its ID and its key.
+func (f *fixture) program(in programs.New) member {
+	f.t.Helper()
+	p, key, err := f.Auth.Programs.Add(identity.Request{Channel: identity.Root}, in)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return member{id: p.ID, key: key}
+}
+
+// service is a service with a reach and scopes, every one when none is named.
+func (f *fixture) service(name string, reach identity.Reach, scopes ...identity.Scope) member {
+	f.t.Helper()
+	if len(scopes) == 0 {
+		scopes = identity.Scopes
+	}
+	return f.program(programs.New{Name: name, Kind: identity.Service, Scopes: scopes, Reach: reach})
+}
+
+// signUp is the person of a one-time code, signed in through a console.
+func (f *fixture) signUp(code string, console member) member {
+	f.t.Helper()
+	g, err := f.Auth.Setup(auth.Setup{Code: code, Password: password, Channel: auth.Local, Address: home, Program: console.id})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return member{id: g.Person, token: g.Token, key: console.key}
+}
+
+// signIn is a person signed in once more, through another console.
+func (f *fixture) signIn(m, console member) member {
+	f.t.Helper()
+	g, err := f.Auth.Login(auth.Login{Person: m.id, Password: password, Channel: auth.Local, Address: home, Program: console.id})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return member{id: g.Person, token: g.Token, key: console.key}
 }
 
 // add is one more person of role, added by the owner, signed in through a console.
@@ -71,29 +112,32 @@ func (f *fixture) add(role identity.Role) member {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	g, err := f.Auth.Setup(auth.Setup{Code: code.Code, Password: password, Channel: auth.Local, Address: home})
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	return member{id: g.Person, token: g.Token}
+	return f.signUp(code.Code, f.console)
 }
 
 // generous lifts the rate limits for a test that sends many requests at one time.
-func generous(t *testing.T) {
+func generous(t testing.TB) {
 	t.Helper()
-	savedCaller, savedPersons := callerRate, personRates
+	savedCaller, savedService, savedWrong, savedPersons := callerRate, serviceRate, wrongKeyRate, personRates
 	callerRate = rate{Burst: 1e9, PerSecond: 1e9}
+	serviceRate, wrongKeyRate = callerRate, callerRate
 	personRates = map[identity.Role]rate{}
 	for r := range savedPersons {
 		personRates[r] = callerRate
 	}
-	t.Cleanup(func() { callerRate, personRates = savedCaller, savedPersons })
+	t.Cleanup(func() {
+		callerRate, serviceRate, wrongKeyRate, personRates = savedCaller, savedService, savedWrong, savedPersons
+	})
 }
 
+// send gives the frame one request. One of the socket that names no program is the fixture's console's.
 func (f *fixture) send(way Way, req v1.Request) v1.Response {
 	f.t.Helper()
 	if req.Params == nil {
 		req.Params = json.RawMessage(`{}`)
+	}
+	if way == Socket && req.Program == nil {
+		req.Program = &v1.ProgramKey{Key: f.console.key}
 	}
 	body, err := json.Marshal(req)
 	if err != nil {
@@ -102,13 +146,32 @@ func (f *fixture) send(way Way, req v1.Request) v1.Response {
 	return f.Serve(way, body)
 }
 
+// session is the session of a person; a program itself has none.
 func session(m member) *v1.Session {
+	if m.token == "" {
+		return nil
+	}
 	return &v1.Session{Token: m.token, Channel: v1.ChannelLocal, Address: home}
 }
 
 func (f *fixture) as(m member, verb, params string) v1.Response {
 	f.t.Helper()
-	return f.send(Socket, v1.Request{Verb: verb, Session: session(m), Params: json.RawMessage(params)})
+	return f.by(m, v1.Request{Verb: verb, Params: json.RawMessage(params)})
+}
+
+// by gives the frame a request of m, over the socket.
+func (f *fixture) by(m member, req v1.Request) v1.Response {
+	f.t.Helper()
+	req.Session = session(m)
+	if m.key != "" {
+		req.Program = &v1.ProgramKey{Key: m.key}
+	}
+	return f.send(Socket, req)
+}
+
+// head is how a raw body of the owner over the socket goes on after its verb: the console's key and the session.
+func (f *fixture) head() string {
+	return fmt.Sprintf(`"program":{"key":%q},"session":{"token":%q,"channel":"local","address":%q}`, f.console.key, f.owner.token, home)
 }
 
 // code is the code of a name of the table.
@@ -148,27 +211,15 @@ func readExample(t *testing.T, verb string) example {
 	return e
 }
 
-// The role × channel × verb table (G8b): every verb of the table, asked by root and by each role through a console, with the
-// params of its example, is answered as the channel's ceiling, then the one check of internal/identity, then the
-// handler say, and in that order; no refused request reaches a handler. Each is asked with the whole ceiling, and with
-// one that leaves the scope admin out.
+// The table of who asks × verb (G8b, G24): every verb of the table, asked by root, by each role through a console of every
+// scope and through one without the scope admin, by a service of each reach, and by a service without each scope, with the
+// params of its example, is answered as the one check of internal/identity says (its tests say what that is for every verb),
+// and no refused request reaches a handler. The two verbs of signing in are never a service's.
 func TestEveryRoleChannelAndVerb(t *testing.T) {
-	for name, ceiling := range map[string][]identity.Scope{
-		"the whole ceiling": {identity.ScopeRead, identity.ScopeManage, identity.ScopeSettings, identity.ScopeAdmin},
-		"without admin":     {identity.ScopeRead, identity.ScopeManage, identity.ScopeSettings},
-	} {
-		t.Run(name, func(t *testing.T) { everyRoleChannelAndVerb(t, ceiling) })
-	}
-}
-
-func everyRoleChannelAndVerb(t *testing.T, ceiling []identity.Scope) {
 	f := newFixture(t)
 	generous(t)
-	if err := f.WriteAccess(identity.ByPerson, ChannelAccess{Open: true, Scopes: ceiling}); err != nil {
-		t.Fatal(err)
-	}
-	// Every verb the core has built gets a handler, the frame's own and those G8c will answer, so that root, whose
-	// verbs are the persons' and the users' only (internal/identity), is in the table too.
+	// Every verb the core has built gets a handler, the frame's own and those G8c answers, so that root, whose
+	// verbs are the persons', the programs' and the users' only (internal/identity), is in the table too.
 	calls := map[string]int{}
 	f.Handlers = map[string]Handler{}
 	for _, name := range identity.Verbs() {
@@ -184,21 +235,29 @@ func everyRoleChannelAndVerb(t *testing.T, ceiling []identity.Scope) {
 
 	type caller struct {
 		name string
-		way  Way
 		req  identity.Request
-		send func(verb string, params json.RawMessage) v1.Response
+		m    member
 	}
-	callers := []caller{{"root", Sudo, identity.Request{Channel: identity.Root},
-		func(verb string, params json.RawMessage) v1.Response {
-			return f.send(Sudo, v1.Request{Verb: verb, Params: params})
-		}}}
+	without := func(left identity.Scope) []identity.Scope {
+		return slices.DeleteFunc(slices.Clone(identity.Scopes), func(s identity.Scope) bool { return s == left })
+	}
+	callers := []caller{{name: "root", req: identity.Request{Channel: identity.Root}}}
+	small := f.program(programs.New{Name: "Small", Kind: identity.Console, Scopes: without(identity.ScopeAdmin)})
 	for _, role := range []identity.Role{identity.Owner, identity.Operator, identity.Viewer} {
 		m := f.add(role)
-		callers = append(callers,
-			caller{"person " + string(role), Socket, identity.Request{Channel: identity.ByPerson, Actor: identity.Actor{Person: m.id}},
-				func(verb string, params json.RawMessage) v1.Response {
-					return f.send(Socket, v1.Request{Verb: verb, Session: session(m), Params: params})
-				}})
+		for console, signed := range map[string]member{f.console.id: m, small.id: f.signIn(m, small)} {
+			callers = append(callers, caller{fmt.Sprintf("person %s through %s", role, console),
+				identity.Request{Channel: identity.ByPerson, Actor: identity.Actor{Person: m.id, Program: console}}, signed})
+		}
+	}
+	service := func(name string, m member) {
+		callers = append(callers, caller{"service " + name,
+			identity.Request{Channel: identity.ByProgram, Actor: identity.Actor{Program: m.id}}, m})
+	}
+	service("own", f.service("own", identity.ReachOwn))
+	service("all", f.service("all", identity.ReachAll))
+	for _, left := range identity.Scopes {
+		service("without "+string(left), f.service("no "+string(left), identity.ReachAll, without(left)...))
 	}
 
 	allowed := map[string]int{}
@@ -208,23 +267,25 @@ func everyRoleChannelAndVerb(t *testing.T, ceiling []identity.Scope) {
 		if !ok {
 			t.Fatalf("%s is not in api/v1", verb)
 		}
-		scope, _ := identity.ScopeOf(verb)
 		params := readExample(t, verb).Request.Params
 		for _, c := range callers {
-			if c.way == Socket && preSession[verb] {
+			if c.req.Channel == identity.ByPerson && preSession[verb] {
 				continue // TestSignInThroughAConsole
 			}
 			cases++
 			want := ""
-			if c.way != Sudo && !slices.Contains(ceiling, scope) {
-				want = code(t, "channel_not_allowed")
-			} else if _, err := f.Identity.Check(c.req, verb); err != nil {
+			if _, err := f.Identity.Check(c.req, verb); err != nil {
 				want = failure(err, v.Area, "").Code
 			} else if f.Handlers[verb] == nil {
 				want = code(t, "not_available")
 			}
 			before := calls[verb]
-			resp := c.send(verb, params)
+			var resp v1.Response
+			if c.req.Channel == identity.Root {
+				resp = f.send(Sudo, v1.Request{Verb: verb, Params: params})
+			} else {
+				resp = f.as(c.m, verb, string(params))
+			}
 			ran := calls[verb] > before
 			switch {
 			case want == "" && (resp.Status != v1.StatusOK || !ran):
@@ -237,7 +298,7 @@ func everyRoleChannelAndVerb(t *testing.T, ceiling []identity.Scope) {
 			}
 		}
 	}
-	if cases < len(identity.Verbs())*(len(callers)-1) {
+	if cases < (len(identity.Verbs())-len(preSession))*len(callers) {
 		t.Errorf("only %d cases", cases)
 	}
 	for _, c := range callers {
@@ -256,14 +317,14 @@ func TestSignInThroughAConsole(t *testing.T) {
 	if resp.Status != v1.StatusOK || json.Unmarshal(resp.Result, &g) != nil || g.Person != f.owner.id || len(g.Token) != 64 {
 		t.Fatalf("login: %+v", resp)
 	}
-	m := member{id: g.Person, token: g.Token}
+	m := member{id: g.Person, token: g.Token, key: f.console.key}
 	if resp := f.as(m, "whoami", `{}`); resp.Status != v1.StatusOK {
 		t.Errorf("whoami with the new session: %+v", resp)
 	}
 	if resp := f.send(Socket, v1.Request{Verb: "auth.login", Session: session(m), Params: json.RawMessage(login)}); resp.Code != code(t, "bad_request") {
 		t.Errorf("a login with a session: %+v", resp)
 	}
-	if resp := f.send(Socket, v1.Request{Verb: "whoami"}); resp.Code != code(t, "bad_request") {
+	if resp := f.send(Socket, v1.Request{Verb: "whoami"}); resp.Code != code(t, "program_not_allowed") {
 		t.Errorf("a verb without a session: %+v", resp)
 	}
 	wrong := strings.Replace(login, password, "amber lantern 7 field", 1)
@@ -281,7 +342,7 @@ func TestSignInThroughAConsole(t *testing.T) {
 	}
 }
 
-// The six verbs that need the password again pass the check through a console only with it, checked by internal/auth:
+// The verbs that need the password again pass the check through a console only with it, checked by internal/auth:
 // Request.Rechecked is set there, and never by the body (B4-09, item 7 of G8b).
 func TestThePasswordAgain(t *testing.T) {
 	f := newFixture(t)
@@ -314,8 +375,8 @@ func TestThePasswordAgain(t *testing.T) {
 	}
 	// "rechecked" in the body, at the top or in the params, in any case, is an unknown key.
 	for _, body := range []string{
-		fmt.Sprintf(`{"verb":"persons.add","rechecked":true,"session":{"token":%q,"channel":"local","address":%q},"params":%s}`, f.owner.token, home, params),
-		fmt.Sprintf(`{"verb":"persons.add","session":{"token":%q,"channel":"local","address":%q},"params":{"name":"Reza","role":"viewer","Rechecked":true}}`, f.owner.token, home),
+		fmt.Sprintf(`{"verb":"persons.add","rechecked":true,%s,"params":%s}`, f.head(), params),
+		fmt.Sprintf(`{"verb":"persons.add",%s,"params":{"name":"Reza","role":"viewer","Rechecked":true}}`, f.head()),
 	} {
 		if resp := f.Serve(Socket, []byte(body)); resp.Code != code(t, "bad_request") {
 			t.Errorf("%s: %+v", body, resp)
@@ -326,31 +387,21 @@ func TestThePasswordAgain(t *testing.T) {
 	}
 }
 
-// own is a handler that answers the persons given as callers whose access is Own. No role has it, until #134 gives it to
-// programs, so the check's decision is changed here by hand: what a handler does with it is what is tested.
-func own(h Handler, persons ...string) Handler {
-	return func(s *Service, c *Call) (Outcome, error) {
-		if c.Decision.Person != nil && slices.Contains(persons, c.Decision.Person.ID) {
-			c.Decision.Access = identity.Own
-		}
-		return h(s, c)
-	}
-}
-
-// What a call reaches, for a decision made by hand: with All everything, with Own only what its person owns, and never
-// what nobody owns; without an access, or a person, nothing.
+// What a call reaches, for a decision made by hand: with All everything, with Own only what the program made, and never
+// what nobody made; without an access, or a program, nothing. A person reaches nothing as their own.
 func TestWhatACallReaches(t *testing.T) {
 	me, other := strings.Repeat("a", 32), strings.Repeat("b", 32)
-	person := &identity.Person{ID: me}
+	program, person := &identity.Program{ID: me}, &identity.Person{ID: me}
 	for _, c := range []struct {
 		name              string
 		d                 identity.Decision
 		me, other, nobody bool
 	}{
-		{"all", identity.Decision{Access: identity.All, Person: person}, true, true, true},
-		{"own", identity.Decision{Access: identity.Own, Person: person}, true, false, false},
-		{"own without a person", identity.Decision{Access: identity.Own}, false, false, false},
-		{"no access", identity.Decision{Person: person}, false, false, false},
+		{"all", identity.Decision{Access: identity.All, Program: program}, true, true, true},
+		{"own", identity.Decision{Access: identity.Own, Program: program}, true, false, false},
+		{"own without a program", identity.Decision{Access: identity.Own}, false, false, false},
+		{"own of a person", identity.Decision{Access: identity.Own, Person: person}, false, false, false},
+		{"no access", identity.Decision{Program: program}, false, false, false},
 	} {
 		call := &Call{Decision: c.d}
 		if call.Reaches(me) != c.me || call.Reaches(other) != c.other || call.Reaches("") != c.nobody {
@@ -363,17 +414,17 @@ func TestWhatACallReaches(t *testing.T) {
 func TestAnObjectOfAnotherIsNotFound(t *testing.T) {
 	f := newFixture(t)
 	generous(t)
-	mine, theirs := f.add(identity.Operator), f.add(identity.Operator)
+	mine, theirs := f.service("Mine", identity.ReachOwn), f.service("Theirs", identity.ReachOwn)
 	owners := map[string]string{strings.Repeat("a", 32): mine.id, strings.Repeat("b", 32): theirs.id}
 	touched := 0
-	f.Handlers = map[string]Handler{"users.get": own(func(s *Service, c *Call) (Outcome, error) {
+	f.Handlers = map[string]Handler{"users.get": func(s *Service, c *Call) (Outcome, error) {
 		user := c.Params.(*v1.UserRef).User
 		if !c.Reaches(owners[user]) {
 			return Outcome{}, identity.ErrNotFound
 		}
 		touched++
 		return Outcome{Result: &v1.User{ID: user}, Target: user}, nil
-	}, mine.id, theirs.id)}
+	}}
 	ask := func(m member, user string) v1.Response {
 		return f.as(m, "users.get", fmt.Sprintf(`{"user":%q}`, user))
 	}
@@ -391,54 +442,13 @@ func TestAnObjectOfAnotherIsNotFound(t *testing.T) {
 	}
 }
 
-// The ceiling of a channel: the console reaches only the scopes root left open, and nothing once root closed it. The
-// interface itself has no verb that changes either.
-func TestTheCeilingOfAChannel(t *testing.T) {
-	f := newFixture(t)
-	if resp := f.as(f.owner, "audit.list", `{}`); resp.Status != v1.StatusOK {
-		t.Errorf("an admin verb on a console as it is installed: %+v", resp)
-	}
-	if err := f.WriteAccess(identity.ByPerson, ChannelAccess{Open: true, Scopes: []identity.Scope{identity.ScopeRead}}); err != nil {
-		t.Fatal(err)
-	}
-	if resp := f.as(f.owner, "audit.list", `{}`); resp.Code != code(t, "channel_not_allowed") {
-		t.Errorf("an admin verb on a console of read only: %+v", resp)
-	}
-	var me v1.Me
-	json.Unmarshal(f.as(f.owner, "whoami", `{}`).Result, &me)
-	if slices.Contains(me.Verbs, "audit.list") || !slices.Contains(me.Verbs, "whoami") {
-		t.Errorf("whoami lists the verbs above the ceiling: %v", me.Verbs)
-	}
-	if err := f.WriteAccess(identity.ByPerson, ChannelAccess{Open: false, Scopes: Scopes}); err != nil {
-		t.Fatal(err)
-	}
-	if resp := f.as(f.owner, "whoami", `{}`); resp.Code != code(t, "channel_not_allowed") {
-		t.Errorf("a closed console: %+v", resp)
-	}
-	if err := f.WriteAccess(identity.Root, ChannelAccess{Open: false, Scopes: []identity.Scope{}}); err == nil {
-		t.Error("root's channel has no access to set")
-	}
-	for _, damaged := range []string{`{"version":1,"person":{"open":true,"scopes":[]},"Person":{}}`,
-		`{"version":1,"person":{"open":true,"scopes":["read"]},"web":{"open":true,"scopes":["read"]}}`} {
-		os.WriteFile(filepath.Join(f.Dir, AccessFile), []byte(damaged), 0o600)
-		if resp := f.as(f.owner, "whoami", `{}`); resp.Code != code(t, "internal") {
-			t.Errorf("a damaged access file opens nothing: %+v", resp)
-		}
-	}
-	for _, verb := range identity.Verbs() {
-		if strings.HasPrefix(verb, "access") || strings.Contains(verb, "ceiling") {
-			t.Errorf("%s: the interface changes its own access", verb)
-		}
-	}
-}
-
 // H2: the frame refuses, before anything is decoded or done, a key it does not have, a key twice, and two keys that
 // differ only in letter case, in the frame and in the params; and a body that is not one JSON document.
 func TestTheParserRefusesBeforeDecoding(t *testing.T) {
 	f := newFixture(t)
 	calls := map[string]int{}
 	f.Handlers = map[string]Handler{"whoami": stub(calls)}
-	s := fmt.Sprintf(`"session":{"token":%q,"channel":"local","address":%q}`, f.owner.token, home)
+	s := f.head()
 	for _, body := range []string{
 		``, `[]`, `null`, `{"verb":"whoami"}`, `{} {}`,
 		`{"verb":"whoami",` + s + `,"params":{},"extra":1}`,
@@ -471,7 +481,7 @@ func TestARequestThatNamesAnActorIsRefused(t *testing.T) {
 	f := newFixture(t)
 	calls := map[string]int{}
 	f.Handlers = map[string]Handler{"whoami": stub(calls), "persons.list": stub(calls)}
-	s := fmt.Sprintf(`"session":{"token":%q,"channel":"local","address":%q},`, f.owner.token, home)
+	s := f.head() + ","
 	for _, actor := range []string{`{"service":"x"}`, `{"person":"` + f.owner.id + `"}`, `{}`, `null`, `"root"`} {
 		for way, body := range map[Way]string{
 			Socket: `{"verb":"whoami",` + s + `"actor":` + actor + `,"params":{}}`,
@@ -515,10 +525,15 @@ func TestNoRemovedVerbIsListed(t *testing.T) {
 func TestTheResponsesMatchTheExamples(t *testing.T) {
 	f := newFixture(t)
 	f.as(f.owner, "whoami", `{}`) // an entry for audit.list
-	for _, verb := range []string{"hello", "whoami", "audit.list", "jobs.list"} {
+	shop := f.service("Shop", identity.ReachOwn)
+	for _, verb := range []string{"hello", "whoami", "audit.list", "jobs.list", "programs.list"} {
 		e := readExample(t, verb)
-		e.Request.Session, e.Request.Recheck, e.Request.RequestID = session(f.owner), nil, ""
-		resp := f.send(Socket, e.Request)
+		e.Request.Recheck, e.Request.RequestID = nil, ""
+		m := f.owner
+		if e.Request.Session == nil {
+			m = shop // the example of a service
+		}
+		resp := f.by(m, e.Request)
 		if resp.Status != e.Response.Status {
 			t.Errorf("%s: %+v", verb, resp)
 			continue

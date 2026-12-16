@@ -8,14 +8,11 @@ import (
 	"io"
 	"os"
 	"os/user"
-	"regexp"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	v1 "github.com/MohZeh/Darban-VPN/api/v1"
-	"github.com/MohZeh/Darban-VPN/internal/identity"
 	"github.com/MohZeh/Darban-VPN/internal/strictjson"
 )
 
@@ -24,13 +21,11 @@ const Usage = `Usage:
   darban-core api [--dir DIR] [--identity FILE] [--jobs DIR] [the server's options]
       One request of the machine interface on stdin, one response on stdout, as root: the channel root.
   darban-core api --socket [--dir DIR] [--identity FILE] [--jobs DIR] [the server's options]
-      One connection of darban-api.socket, a console's: the peer must be root or of the group darban-api.
+      One connection of darban-api.socket, a program's: the peer must be root or of the group darban-api, and each
+      request holds the program's key (darban-core programs).
   The server's options, each with its default: --users /var/lib/darban/users, --events /var/lib/darban/events,
       --links /run/darban-links, --server-conf /etc/openvpn/server/server.conf, --darban /usr/local/sbin/darban,
       --backups /var/backups/darban-pki, --uploads /run/darban-restore.
-  darban-core api access [--dir DIR]
-  darban-core api access --channel person --open yes|no --scopes read,manage,... [--dir DIR]
-      Show, or set, whether the console's channel is open, and its ceiling: root's, from the SSH menu.
 The exit status is 0 for ok, 3 for partial, 1 for failed, and 2 for a mistake in the command.
 `
 
@@ -98,9 +93,6 @@ func Main(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 }
 
 func run(proc process, at paths, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	if len(args) > 0 && args[0] == "access" {
-		return accessCommand(proc, at, args[1:], stdout, stderr)
-	}
 	way, err := wayIn(proc, &at, args)
 	if errors.Is(err, flag.ErrHelp) {
 		fmt.Fprint(stdout, Usage)
@@ -190,74 +182,10 @@ func wayIn(proc process, at *paths, args []string) (Way, error) {
 // Refuse is the response failed for err, before the request is read: audited as any other.
 func (s *Service) Refuse(way Way, err error) v1.Response {
 	resp := failure(err, v1.AreaCore, "")
-	e := v1.AuditEntry{Time: s.now().Unix(), Caller: string(way), Channel: string(way.Channel()), Verb: "-",
+	e := v1.AuditEntry{Time: s.now().Unix(), Caller: string(way), Channel: way.channel(), Verb: "-",
 		Status: resp.Status, Code: resp.Code}
 	if aerr := s.audit(e); aerr != nil && s.AuditFailed != nil {
 		s.AuditFailed(aerr)
 	}
 	return resp
-}
-
-// accessCommand is darban-core api access: root shows or sets a channel's access.
-func accessCommand(proc process, at paths, args []string, stdout, stderr io.Writer) int {
-	flags := flag.NewFlagSet("darban-core api access", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	dir := flags.String("dir", at.dir, "")
-	channel := flags.String("channel", "", "")
-	open := flags.String("open", "", "")
-	scopes := flags.String("scopes", "", "")
-	if err := flags.Parse(args); err != nil || flags.NArg() > 0 {
-		fmt.Fprint(stderr, Usage)
-		return v1.ExitUsage
-	}
-	if proc.euid != 0 {
-		fmt.Fprintln(stderr, "ERROR: only root shows or sets the access of the machine interface")
-		return v1.ExitFailed
-	}
-	s := &Service{Dir: *dir}
-	if *channel != "" {
-		c, err := parseAccess(*open, *scopes)
-		if err != nil {
-			fmt.Fprintf(stderr, "ERROR: %v\n", err)
-			fmt.Fprint(stderr, Usage)
-			return v1.ExitUsage
-		}
-		if err := s.WriteAccess(identity.Channel(*channel), c); err != nil {
-			fmt.Fprintf(stderr, "ERROR: %v\n", err)
-			return v1.ExitFailed
-		}
-	} else if *open != "" || *scopes != "" {
-		fmt.Fprint(stderr, Usage)
-		return v1.ExitUsage
-	}
-	a, err := s.ReadAccess()
-	if err != nil {
-		fmt.Fprintf(stderr, "ERROR: %v\n", err)
-		return v1.ExitFailed
-	}
-	out, _ := json.MarshalIndent(a, "", "  ")
-	fmt.Fprintln(stdout, string(out))
-	return v1.ExitOK
-}
-
-var scopeList = regexp.MustCompile(`^[a-z]+(,[a-z]+)*$`)
-
-func parseAccess(open, scopes string) (ChannelAccess, error) {
-	c := ChannelAccess{Scopes: []identity.Scope{}}
-	switch open {
-	case "yes":
-		c.Open = true
-	case "no":
-	default:
-		return c, errors.New("--open is yes or no")
-	}
-	if scopes != "" {
-		if !scopeList.MatchString(scopes) {
-			return c, errors.New("--scopes is a list of scopes, separated by commas")
-		}
-		for _, sc := range strings.Split(scopes, ",") {
-			c.Scopes = append(c.Scopes, identity.Scope(sc))
-		}
-	}
-	return c, nil
 }

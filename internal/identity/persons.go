@@ -25,19 +25,20 @@ func (p *Person) view() View {
 		Created: p.Created, HasPassword: p.Password != nil, TOTP: p.TOTP != nil && p.TOTP.Active}
 }
 
-// Me is the answer of whoami: the person, the role, and the verbs they may use on this channel, so a program builds its
+// Me is the answer of whoami: the person and the role, the program, and the verbs they may use on this channel, so a program builds its
 // menus from the core's table.
 type Me struct {
-	Person *View    `json:"person,omitempty"`
-	Role   Role     `json:"role"`
-	Verbs  []string `json:"verbs"`
+	Person  *View    `json:"person,omitempty"`
+	Program *Program `json:"-"`
+	Role    Role     `json:"role"`
+	Verbs   []string `json:"verbs"`
 }
 
 // Whoami is the verb whoami.
 func (s *Store) Whoami(req Request) (Me, error) {
 	var me Me
 	err := s.read(req, "whoami", func(_ *directory, d Decision) error {
-		me.Role, me.Verbs = d.Role, allowed(d.Role, req.Channel)
+		me.Role, me.Program, me.Verbs = d.Role, d.Program, allowed(d, req.Channel)
 		if d.Person != nil {
 			v := d.Person.view()
 			me.Person = &v
@@ -118,7 +119,7 @@ func (s *Store) Add(req Request, in NewPerson) (View, *SetupCode, error) {
 }
 
 func (s *Store) newPerson(dir *directory, name string, role Role) (*Person, error) {
-	name, err := cleanName(name)
+	name, err := CleanName(name)
 	if err != nil {
 		return nil, err
 	}

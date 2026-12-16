@@ -51,16 +51,8 @@ func (s *Store) write(req identity.Request, verb string, fn func(identity.Decisi
 	return fn(d)
 }
 
-// reaches reports whether the decision reaches u: every user, or only those that belong to the person who asks.
-func reaches(d identity.Decision, u *User) bool {
-	switch d.Access {
-	case identity.All:
-		return true
-	case identity.Own:
-		return d.Person != nil && u.Owner == d.Person.ID
-	}
-	return false
-}
+// reaches reports whether the decision reaches u: every user, or only those that the service that asks made.
+func reaches(d identity.Decision, u *User) bool { return d.Reaches(u.Owner) }
 
 // user reads the user id for the decision. One it does not reach is not_found, as one that is not there (H5): the
 // answer is the same whatever the ID, so no rule relies on an ID being hard to guess.
@@ -269,18 +261,22 @@ type NewUser struct {
 	Reset, Start string
 }
 
-// Create is the verb users.create: a user with its profiles, each the certificate of one device.
+// Create is the verb users.create: a user with its profiles, each the certificate of one device. One that a service
+// makes belongs to it; any other is the server's own.
 func (s *Store) Create(req identity.Request, in NewUser) (UserView, error) {
 	var out UserView
 	name, err := cleanName(in.Name)
 	if err != nil {
 		return out, err
 	}
-	err = s.write(req, "users.create", func(identity.Decision) error {
+	err = s.write(req, "users.create", func(d identity.Decision) error {
 		now := s.now()
 		u, err := s.newUser(name, in, now)
 		if err != nil {
 			return err
+		}
+		if d.Person == nil && d.Program != nil {
+			u.Owner = d.Program.ID
 		}
 		ix, _, err := s.loadIndex()
 		if err != nil {

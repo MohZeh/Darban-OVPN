@@ -108,7 +108,7 @@ func usersExpiring(s *Service, c *Call) (Outcome, error) {
 		case err == nil:
 			holder, owner = u.ID, u.Owner
 		case !errors.Is(err, identity.ErrNotFound):
-			return Outcome{}, err
+			return Outcome{}, unreadable(c, err)
 		}
 		if c.reach(owner, holder != "") {
 			r.Certificates = append(r.Certificates, v1.CertificateEnd{ID: cert.ID, Name: cert.Name, User: holder,
@@ -121,7 +121,7 @@ func usersExpiring(s *Service, c *Call) (Outcome, error) {
 			continue
 		}
 		if err != nil {
-			return Outcome{}, err
+			return Outcome{}, unreadable(c, err)
 		}
 		if c.Reaches(u.Owner) {
 			r.Users = append(r.Users, v1.UserEnd{ID: e.ID, Name: e.Name, Duration: e.Duration, Ends: e.Ends,
@@ -129,6 +129,15 @@ func usersExpiring(s *Service, c *Call) (Outcome, error) {
 		}
 	}
 	return Outcome{Result: &r}, nil
+}
+
+// unreadable is the error of a user whose file cannot be read, met while every user is looked through: nobody can tell
+// whose they are, so a caller that does not reach every user is not told which (H5).
+func unreadable(c *Call, err error) error {
+	if c.Decision.Access == identity.All {
+		return err
+	}
+	return fmt.Errorf("%w: a file of the users cannot be read", ErrInternal)
 }
 
 // profilesDownload is the verb profiles.download: the whole file of one profile, through darban profile download. It is

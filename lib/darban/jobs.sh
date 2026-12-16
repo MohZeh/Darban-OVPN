@@ -11,7 +11,7 @@
 # Exit status of darban job: 0 done, 1 failed (a second job: busy), 2 usage, 3 a job run that did part of its work.
 #
 # "job start --actor WHO --gen GENERATION" is the machine interface's (darban-core api): who the request was accepted
-# from (root, person:ID or service:NAME) and the install it was accepted under. A job of the command line is the user
+# from (root, person:ID or program:ID) and the install it was accepted under. A job of the command line is the user
 # that ran sudo's, under the generation of the process that starts it.
 
 job_usage() {
@@ -302,8 +302,8 @@ job_command() {
         case $arg in
             --json) json=1 ;;
             --actor)
-                [[ $verb == start && ${1:-} =~ ^(root|person:[A-Za-z0-9_-]{1,64}|service:[a-z]{1,16})$ ]] \
-                    || { job_bad '--actor is for job start, and takes root, person:ID or service:NAME.'; return 2; }
+                [[ $verb == start && ${1:-} =~ ^(root|(person|program):[A-Za-z0-9_-]{1,64})$ ]] \
+                    || { job_bad '--actor is for job start, and takes root, person:ID or program:ID.'; return 2; }
                 JOB_FOR=$1
                 shift ;;
             --gen)

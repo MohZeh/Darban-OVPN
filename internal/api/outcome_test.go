@@ -47,7 +47,7 @@ func (f *fixture) kept() []kept {
 
 func (f *fixture) withID(m member, verb, id, params string) v1.Response {
 	f.t.Helper()
-	resp := f.send(Socket, v1.Request{Verb: verb, RequestID: id, Session: session(m), Params: json.RawMessage(params)})
+	resp := f.by(m, v1.Request{Verb: verb, RequestID: id, Params: json.RawMessage(params)})
 	if err := resp.Validate(); err != nil {
 		f.t.Errorf("%s: %v: %+v", verb, err, resp)
 	}

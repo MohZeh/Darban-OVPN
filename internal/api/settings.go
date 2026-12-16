@@ -369,7 +369,7 @@ func dnsLists(s *Service, c *Call) (Outcome, error) {
 func (h *Host) startJob(c *Call, kind string, args ...string) (Outcome, error) {
 	// Who the check accepted, and the install it was accepted under: options before "--", where no word of a request
 	// can stand.
-	opts := []string{"--actor", jobActor(c.Request.Actor)}
+	opts := []string{"--actor", jobActor(c.Request)}
 	if c.Gen != "" {
 		opts = append(opts, "--gen", c.Gen)
 	}
@@ -386,10 +386,13 @@ func (h *Host) startJob(c *Call, kind string, args ...string) (Outcome, error) {
 		Partial: unread(partial, kind, "the job was started, but its ID is not known: see jobs.list")}, nil
 }
 
-// jobActor is who asks, as a job keeps it: the person, or root.
-func jobActor(a identity.Actor) string {
-	if a.Person != "" {
-		return "person:" + a.Person
+// jobActor is who asks, as a job keeps it: the person, the service, or root.
+func jobActor(r identity.Request) string {
+	switch r.Channel {
+	case identity.ByPerson:
+		return "person:" + r.Actor.Person
+	case identity.ByProgram:
+		return "program:" + r.Actor.Program
 	}
 	return "root"
 }

@@ -1,0 +1,24 @@
+{
+  "request": {
+    "verb": "settings.set",
+    "request_id": "r-settings.set",
+    "program": {
+      "key": "drbp_(the key of the program)"
+    },
+    "params": {
+      "changes": [
+        {
+          "key": "link_hours",
+          "value": "48"
+        }
+      ]
+    }
+  },
+  "response": {
+    "request_id": "r-settings.set",
+    "status": "failed",
+    "error": "program_not_allowed",
+    "code": "DRB-AUTH-309",
+    "detail": "settings.set needs the scope settings, which the program does not have"
+  }
+}

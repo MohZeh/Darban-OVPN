@@ -18,9 +18,10 @@ import (
 	"github.com/MohZeh/Darban-VPN/internal/strictjson"
 )
 
-// RateFile is the name, in Dir, of the rate limits: one bucket of tokens for each caller and each person, kept by a
-// hash of who it is. Each request of the console takes a token from its caller's bucket before anything costly runs, and
-// one from its person's after the check. Root has none.
+// RateFile is the name, in Dir, of the rate limits: one bucket of tokens for each service, each address of a console and
+// each person, kept by a hash of who it is. Each request of a service takes a token from the service's bucket, and each of a
+// console one from its address's, before anything costly runs, and then one from its person's after the check. Root has
+// none.
 const RateFile = "rate.json"
 
 const (
@@ -35,8 +36,13 @@ type rate struct {
 	PerSecond float64
 }
 
-// callerRate is each caller's, an address of the console, before the session or the person is known.
-var callerRate = rate{Burst: 60, PerSecond: 2}
+// callerRate is of each address of a console, before the session or the person is known; serviceRate is each service's;
+// wrongKeyRate is of every request without the key of a program, together.
+var (
+	callerRate   = rate{Burst: 60, PerSecond: 2}
+	serviceRate  = rate{Burst: 120, PerSecond: 4}
+	wrongKeyRate = rate{Burst: 20, PerSecond: 0.2}
+)
 
 // personRates are each person's, by role, the tightest for viewers.
 var personRates = map[identity.Role]rate{
@@ -52,23 +58,32 @@ func personRate(role identity.Role) rate {
 	return personRates[identity.Viewer]
 }
 
-// callerKey is who a request says it comes from, before the core knows who it is: the console's address. Root's is empty:
-// root is not limited.
-func callerKey(way Way, req *v1.Request) string {
-	if way != Socket {
-		return ""
+// callerBucket is the bucket of a request of p, before the core knows which person it is for: the service's own, or the one
+// of the address a console says the person is at, which is that console's alone.
+func callerBucket(p *identity.Program, req *v1.Request) (string, rate) {
+	if p.Kind == identity.Service {
+		return "program:" + p.ID, serviceRate
 	}
+	var address string
 	if req.Session != nil {
-		return "console-address:" + req.Session.Address
+		address = req.Session.Address
+	} else {
+		// auth.login and auth.setup: the address is in their params, read here only for the bucket; they are parsed
+		// strictly next, and a wrong one is refused there.
+		address = preSessionAddress(req)
 	}
-	// auth.login and auth.setup: the address is in their params, read here only for the bucket; they are parsed
-	// strictly next, and a wrong one is refused there.
-	return "console-address:" + preSessionAddress(req)
+	return "console-address:" + p.ID + ":" + address, callerRate
 }
 
-// personKey is the person of an admitted call.
-func personKey(c *Call) string {
-	return "person:" + c.Request.Actor.Person
+// bucket is the bucket of who an admitted call is for: the person, or the service. Root has none.
+func (c *Call) bucket() (string, rate) {
+	switch c.Request.Channel {
+	case identity.ByPerson:
+		return "person:" + c.Request.Actor.Person, personRate(c.Decision.Role)
+	case identity.ByProgram:
+		return "program:" + c.Request.Actor.Program, serviceRate
+	}
+	return "", rate{}
 }
 
 type bucket struct {

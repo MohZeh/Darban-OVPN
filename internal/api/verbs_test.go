@@ -39,7 +39,7 @@ func (e *engine) End(id string) error {
 	return node.ErrNoConn
 }
 
-// server is a fixture with a host of its own: two persons whose access is Own (own), a user of each, and
+// server is a fixture with a host of its own: two services whose reach is own, a user of each, and
 // darban's commands answered by a fake that keeps what it was asked.
 type server struct {
 	*fixture
@@ -58,11 +58,7 @@ func newServer(t *testing.T) *server {
 	generous(t)
 	dir := t.TempDir()
 	srv := &server{fixture: f, engine: &engine{}}
-	srv.mine, srv.theirs = f.add(identity.Operator), f.add(identity.Operator)
-	f.Handlers = map[string]Handler{}
-	for name, h := range handlers {
-		f.Handlers[name] = own(h, srv.mine.id, srv.theirs.id)
-	}
+	srv.mine, srv.theirs = f.service("Mine", identity.ReachOwn), f.service("Theirs", identity.ReachOwn)
 	usersDir := filepath.Join(dir, "users")
 	if err := os.MkdirAll(usersDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -78,20 +74,18 @@ func newServer(t *testing.T) *server {
 		},
 		QR: func(string) (string, error) { return `<svg xmlns="http://www.w3.org/2000/svg"></svg>`, nil },
 	}
-	by := identity.Request{Channel: identity.ByPerson, Actor: identity.Actor{Person: f.owner.id}}
 	for _, u := range []struct {
 		to      *string
 		name    string
 		owner   string
 		profile string
 	}{{&srv.sara, "Sara", srv.mine.id, saraProfile}, {&srv.omid, "Omid", srv.theirs.id, omidProfile}} {
+		by := identity.Request{Channel: identity.ByProgram, Actor: identity.Actor{Program: u.owner}}
 		made, err := f.Host.Users.Create(by, users.NewUser{Name: u.name, Profiles: []users.NewProfile{{ID: u.profile}}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		*u.to = made.ID
-		// Nothing outside sets whose a user is: the store's own file does, until #134.
-		srv.set(made.ID, func(file map[string]any) { file["owner"] = u.owner })
 	}
 	srv.engine.conns = []node.Conn{
 		{ID: "17", Name: saraProfile, Transport: "udp", Address: "198.51.100.23", VPNAddress: "10.8.0.14", Since: 1796077800,
@@ -360,7 +354,7 @@ func TestTheResponsesOfG8cMatchTheExamples(t *testing.T) {
 		if err := json.Unmarshal([]byte(ids.Replace(string(raw))), &req); err != nil {
 			t.Fatal(err)
 		}
-		req.Session, req.RequestID = session(srv.owner), ""
+		req.Program, req.Session, req.RequestID = nil, session(srv.owner), ""
 		srv.answer = answers[verb]
 		resp := srv.send(Socket, req)
 		if resp.Status != e.Response.Status {

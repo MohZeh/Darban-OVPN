@@ -10,6 +10,7 @@ import (
 
 	"github.com/MohZeh/Darban-VPN/internal/identity"
 	"github.com/MohZeh/Darban-VPN/internal/ledger"
+	"github.com/MohZeh/Darban-VPN/internal/programs"
 	"github.com/MohZeh/Darban-VPN/internal/records"
 )
 
@@ -34,7 +35,8 @@ this server. DIR is the users' folder, FILE the identity directory. "-" stands f
          [--profile-name NAME] [--caller CALLER]
            a user, with the profile of a certificate issued already, whose CA its record names; prints "user ID".
            --bytes, --days, --reset (never|30d) and --start (first|created) win over the plan's values. CALLER is
-           who asked, checked again here as the machine interface checked them: root (the default) or person:ID
+           who asked, checked again here as the machine interface checked them: root (the default), person:ID
+           or program:ID
   rename --id USER --name NAME
   set-volume --id USER --bytes N             0 is no limit
   set-duration --id USER --days N            0 is no limit
@@ -100,7 +102,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 
 func refusal(err error) bool {
 	for _, e := range []error{identity.ErrForbidden, identity.ErrNotFound, identity.ErrInvalid, identity.ErrNotBuilt,
-		identity.ErrUnknownVerb, ErrInUse, ErrNoStore, ErrNotServable, ErrEnded} {
+		identity.ErrUnknownVerb, identity.ErrProgramRefused, identity.ErrProgramNotAllowed, ErrInUse, ErrNoStore, ErrNotServable, ErrEnded} {
 		if errors.Is(err, e) {
 			return true
 		}
@@ -180,6 +182,8 @@ func run(args []string, stdout io.Writer) error {
 	}
 	o := func(n string) string { return *opt[n] }
 	store := &Store{Dir: o("dir"), Identity: &identity.Store{Path: o("identity")}, Shares: o("shares")}
+	// The programs are kept beside the identity directory: --caller program:ID is one of them.
+	programs.Open(store.Identity)
 	root := identity.Request{Channel: identity.Root}
 	w := records.NewWriter(stdout)
 	changedUser := func(u UserView, err error) error {
@@ -515,15 +519,20 @@ func dash(s string) string {
 	return s
 }
 
-// caller is the request of --caller: root, or a person through a console. The machine interface gives it, so a verb it
+// caller is the request of --caller: root, a person through a console, or a service for itself. The machine interface gives it, so a verb it
 // admitted for a caller is checked here again, under the users' lock, for the same caller.
 func caller(text string) (identity.Request, error) {
 	if text == "root" {
 		return identity.Request{Channel: identity.Root}, nil
 	}
-	person, ok := strings.CutPrefix(text, string(identity.ByPerson)+":")
-	if !ok || !identity.ValidID(person) {
-		return identity.Request{}, errUsage
+	channel, id, _ := strings.Cut(text, ":")
+	if identity.ValidID(id) {
+		switch identity.Channel(channel) {
+		case identity.ByPerson:
+			return identity.Request{Channel: identity.ByPerson, Actor: identity.Actor{Person: id}}, nil
+		case identity.ByProgram:
+			return identity.Request{Channel: identity.ByProgram, Actor: identity.Actor{Program: id}}, nil
+		}
 	}
-	return identity.Request{Channel: identity.ByPerson, Actor: identity.Actor{Person: person}}, nil
+	return identity.Request{}, errUsage
 }

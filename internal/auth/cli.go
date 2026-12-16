@@ -18,7 +18,8 @@ const Usage = `
 darban-core auth VERB --dir DIR: the sign-in of persons (docs/design/sign-in.md). DIR holds identity.json,
   sessions.json and the attempts of each channel. Each verb reads one JSON object on standard input, so no secret is
   ever on a command line, and prints one JSON object. "channel" is local, vpn or internet; "address" is the IP address
-  of the caller's own connection.
+  of the caller's own connection. Each may hold "program", the ID of the console a session belongs to: a
+  session is of use only with the one it was opened with, and one opened without any is of use to no console.
   login                {person, password, code?, channel, address} -> {session, token, person, expires}
   setup                {code, password, channel, address} -> {session, token, person, expires}
   session              {token, channel, address} -> {session, person}
@@ -64,7 +65,7 @@ func refusal(err error) bool {
 	var bad *strictjson.Error
 	for _, e := range []error{ErrSignIn, ErrTOTPRequired, ErrSetup, ErrSession, ErrBanned, ErrSlowDown,
 		identity.ErrForbidden, identity.ErrNotFound, identity.ErrInvalid, identity.ErrPassword, identity.ErrNotBuilt,
-		identity.ErrRecheck} {
+		identity.ErrRecheck, identity.ErrProgramRefused, identity.ErrProgramNotAllowed} {
 		if errors.Is(err, e) {
 			return true
 		}

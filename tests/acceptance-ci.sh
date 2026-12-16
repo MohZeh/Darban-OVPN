@@ -1509,7 +1509,8 @@ echo "PASS: cert.get gets a new certificate from Pebble through systemd-run, and
 
 # G15 (#122): a job started through the core's socket, with darban-api restarted while it runs. The units are those of
 # docs/design/machine-api.md, which are installed here by hand; the client is a user of the group darban-api, as a program
-# is. The job is a real geo.refresh. It only loads the owner's own ranges again, and the test holds the CA lock, which
+# is. G24 (#134): root makes two programs. The owner signs in through the console, and every request of theirs holds its key;
+# the service asks for itself. The job is a real geo.refresh. It only loads the owner's own ranges again, and the test holds the CA lock, which
 # that needs, so it runs for as long as the restart takes (the job waits 15 seconds for the lock).
 cat >/run/systemd/system/darban-api.socket <<'UNIT'
 [Socket]
@@ -1530,9 +1531,14 @@ getent group darban-api >/dev/null || groupadd --system darban-api
 useradd --system --no-create-home --shell /usr/sbin/nologin --groups darban-api darban-program-ci
 systemctl daemon-reload
 systemctl start darban-api.socket
+api_made=$("$CORE" programs add --name 'CI console' --kind console --scopes read,manage,settings,network,admin)
+api_key=$(awk -F '\t' '$1 == "key" {print $2}' <<<"$api_made")
+api_console=$(awk -F '\t' '$1 == "program" {print $2}' <<<"$api_made")
+[[ $api_key == drbp_* && -n $api_console ]] || { echo 'FAIL: root made no console.'; exit 1; }
 api_send() {
-    # api_send <request>: one connection of the socket, as a program; prints the response.
-    printf '%s' "$1" | runuser -u darban-program-ci -- python3 -I -c '
+    # api_send <request> [<key>]: one connection of the socket, with the key of a program, the console's when none is given;
+    # prints the response.
+    printf '{"program":{"key":"%s"},%s' "${2:-$api_key}" "${1#\{}" | runuser -u darban-program-ci -- python3 -I -c '
 import socket, sys
 c = socket.socket(socket.AF_UNIX)
 c.settimeout(30)
@@ -1636,6 +1642,37 @@ connect "$LOG/api-download.ovpn" "$LOG/api-download-client.log" \
     || { echo 'FAIL: the file of profiles.download does not connect.'; tail -n 30 "$LOG/api-download-client.log"; exit 1; }
 disconnect
 echo 'PASS: the file from profiles.download connects.'
+# G24 (#134): a service that reaches only the users it made. It makes one, sees that one and no other, and is refused a
+# setting, a session and a sign-in; its user stays when the service is removed.
+api_made=$("$CORE" programs add --name 'CI shop' --kind service --scopes read,manage,settings --reach own)
+shop_key=$(awk -F '\t' '$1 == "key" {print $2}' <<<"$api_made")
+shop=$(awk -F '\t' '$1 == "program" {print $2}' <<<"$api_made")
+out=$(api_send '{"verb":"users.create","request_id":"acc-shop-1","params":{"name":"apishop"}}' "$shop_key")
+shop_user=$(api_field result.id <<<"$out") || { echo "FAIL: the service made no user: $out"; exit 1; }
+[[ $(api_field status <<<"$out") == ok ]] || { echo "FAIL: users.create of the service: $out"; exit 1; }
+out=$(api_send '{"verb":"users.list","params":{}}' "$shop_key")
+[[ $(api_field result.total <<<"$out") == 1 && $out == *"$shop_user"* ]] || { echo "FAIL: the service does not see its own user alone: $out"; exit 1; }
+out=$(api_send "{\"verb\":\"users.get\",\"params\":{\"user\":\"$dl_user\"}}" "$shop_key")
+[[ $(api_field error <<<"$out") == not_found ]] || { echo "FAIL: the service reads a user it did not make: $out"; exit 1; }
+out=$(api_send "{\"verb\":\"users.get\",\"session\":$api_session,\"params\":{\"user\":\"$shop_user\"}}")
+[[ $(api_field status <<<"$out") == ok ]] || { echo "FAIL: the owner does not see the user of the service: $out"; exit 1; }
+for request in '{"verb":"settings.set","params":{"changes":[{"key":"link_hours","value":"48"}]}}' '{"verb":"settings.get","params":{}}' \
+    "{\"verb\":\"users.list\",\"session\":$api_session,\"params\":{}}" \
+    "{\"verb\":\"auth.login\",\"params\":{\"person\":\"$api_person\",\"password\":\"$api_password\",\"channel\":\"local\",\"address\":\"127.0.0.1\"}}"; do
+    out=$(api_send "$request" "$shop_key")
+    [[ $(api_field error <<<"$out") == program_not_allowed ]] || { echo "FAIL: the service was not refused ${request%%,*}: $out"; exit 1; }
+done
+out=$(api_send '{"verb":"users.list","params":{}}')
+[[ $(api_field error <<<"$out") == program_not_allowed ]] || { echo "FAIL: the console acts without a session: $out"; exit 1; }
+"$CORE" programs remove --id "$shop"
+out=$(api_send '{"verb":"users.list","params":{}}' "$shop_key")
+[[ $(api_field error <<<"$out") == program_refused ]] || { echo "FAIL: the key of a removed program: $out"; exit 1; }
+"$CORE" users get --id "$shop_user" >/dev/null || { echo 'FAIL: the user of a removed service is gone.'; exit 1; }
+"$CORE" programs remove --id "$api_console"
+out=$(api_send "{\"verb\":\"whoami\",\"session\":$api_session,\"params\":{}}")
+[[ $(api_field error <<<"$out") == program_refused ]] || { echo "FAIL: a session through a removed console: $out"; exit 1; }
+if grep -rqF -e "${shop_key#drbp_}" -e "${api_key#drbp_}" /var/lib/darban /etc/darban; then echo 'FAIL: the key of a program is in a file.'; exit 1; fi
+echo 'PASS: a person signs in through a console, and a service makes a user, reaches only that one, and is refused a setting and a sign-in.'
 darban settings set 'blocked_addresses=' >>"$LOG/api-block.log"
 systemctl stop darban-api.socket
 # A response that is "failed" leaves its connection's service failed.

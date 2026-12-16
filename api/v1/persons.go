@@ -23,19 +23,22 @@ type Person struct {
 	TOTP        bool   `json:"totp"`
 }
 
-// Me is whoami's result: the person, or none for root, the role, and the verbs the role may use on this
-// channel, built, sorted. A program builds its menus from it.
+// Me is whoami's result: the person and the role, both empty for a service; the program that asks, itself; and the verbs
+// they may use, built, sorted. A console builds its menus from it.
 type Me struct {
-	Person *Person  `json:"person,omitempty"`
-	Role   string   `json:"role"`
-	Verbs  []string `json:"verbs"`
+	Person  *Person  `json:"person,omitempty"`
+	Program *Program `json:"program,omitempty"`
+	Role    string   `json:"role"`
+	Verbs   []string `json:"verbs"`
 }
 
-// Hello is hello's result: the contract's version, the core's, and every verb the core has built.
+// Hello is hello's result: the contract's version, the core's, the verbs the caller may use now, and the program that
+// asks, itself.
 type Hello struct {
 	API     string   `json:"api"`
 	Version string   `json:"version"`
 	Verbs   []string `json:"verbs"`
+	Program *Program `json:"program,omitempty"`
 }
 
 // Persons is persons.list's result.

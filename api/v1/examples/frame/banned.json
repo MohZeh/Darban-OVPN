@@ -2,6 +2,9 @@
   "request": {
     "verb": "auth.login",
     "request_id": "r-auth.login",
+    "program": {
+      "key": "drbp_(the key of the program)"
+    },
     "params": {
       "person": "0b8e4f2a6c1d49e7b3a5f8c2d6e04b19",
       "password": "wrong",

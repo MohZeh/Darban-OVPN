@@ -170,8 +170,8 @@ func TestAProfileIsDownloadedAndKeptNowhere(t *testing.T) {
 		{params, "auto", v1.TransportUDP},
 		{fmt.Sprintf(`{"user":%q,"profile":%q,"transport":"tcp"}`, srv.sara, saraProfile), "tcp", v1.TransportTCP},
 	} {
-		resp := srv.send(Socket, v1.Request{Verb: "profiles.download", RequestID: "d-" + c.protocol,
-			Session: session(srv.mine), Params: json.RawMessage(c.params)})
+		resp := srv.by(srv.mine, v1.Request{Verb: "profiles.download", RequestID: "d-" + c.protocol,
+			Params: json.RawMessage(c.params)})
 		var got v1.ProfileFile
 		result(t, resp, &got)
 		want := v1.ProfileFile{Profile: saraProfile, Name: got.Name, Engine: v1.EngineOpenVPN, FileType: v1.FileTypeOVPN,

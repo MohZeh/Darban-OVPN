@@ -2,6 +2,9 @@
   "request": {
     "verb": "audit.list",
     "request_id": "r-audit.list",
+    "program": {
+      "key": "drbp_(the key of the program)"
+    },
     "session": {
       "token": "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu",
       "channel": "vpn",
@@ -24,6 +27,7 @@
           "channel": "person",
           "person": "0b8e4f2a6c1d49e7b3a5f8c2d6e04b19",
           "role": "owner",
+          "program": "1b3d5f7a9c2e4068a1c3e5f7092b4d6f",
           "verb": "users.create",
           "target": "6f1c2a9e4b7d40e8a3c5f0b2d9e81a47",
           "status": "ok",

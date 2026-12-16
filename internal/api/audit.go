@@ -148,7 +148,7 @@ func auditList(s *Service, c *Call) (Outcome, error) {
 	for i := len(all) - 1; i >= 0; i-- {
 		e := all[i]
 		if p.Person != "" && e.Person != p.Person || p.Verb != "" && e.Verb != p.Verb || p.Code != "" && e.Code != p.Code ||
-			p.Channel != "" && e.Channel != p.Channel || p.Since != 0 && e.Time < p.Since || p.Until != 0 && e.Time > p.Until {
+			p.Channel != "" && e.Channel != p.Channel || p.Program != "" && e.Program != p.Program || p.Since != 0 && e.Time < p.Since || p.Until != 0 && e.Time > p.Until {
 			continue
 		}
 		match = append(match, e)

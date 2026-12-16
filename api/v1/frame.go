@@ -15,8 +15,8 @@ import (
 func Decode(data []byte, v any) error { return strictjson.Decode(data, v) }
 
 // Request is one request of the machine interface: one JSON document on stdin (sudo) or on the
-// core's socket. Who asks comes from the way in, never from the body alone: a console adds the session of the person it
-// serves, and root over sudo sends none.
+// core's socket. Who asks comes from the way in and the program's key: over the socket every request holds Program, and a
+// console adds the session of the person it serves; root over sudo sends neither.
 //
 // No field of a request carries the state of the server as the caller sees it: the core reads that itself, under
 // its lock, every time (N30-13). A request has no field that says the password was checked again: Recheck carries
@@ -25,10 +25,13 @@ type Request struct {
 	Verb string `json:"verb"`
 	// RequestID makes a retried request act once (G8b).
 	RequestID string `json:"request_id,omitempty"`
-	// Session is a console's: the core session token of the person signed in, and where they came from.
+	// Program is the key of the program that asks: always over the socket, never over sudo.
+	Program *ProgramKey `json:"program,omitempty"`
+	// Session is a console's, never a service's: the core session token of the person signed in, and where they came from.
 	Session *Session `json:"session,omitempty"`
 	// Recheck is the password again, with the current code when the person's TOTP is on, for the verbs that need it
-	// (account.password, account.totp_enroll, account.totp_disable, persons.add, persons.remove, backup.set_key).
+	// (account.password, account.totp_enroll, account.totp_disable, persons.add, persons.remove, backup.set_key,
+	// programs.add, programs.set_access, programs.new_key, programs.remove).
 	Recheck *Recheck `json:"recheck,omitempty"`
 	// Params are the verb's own, an object of the type Lookup(Verb).Params gives; {} for a verb without any.
 	Params json.RawMessage `json:"params"`

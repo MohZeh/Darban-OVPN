@@ -263,6 +263,8 @@ type Store struct {
 	// Origin gives this server's ID, recorded in each person added here.
 	Origin   func() (string, error)
 	Sessions Sessions
+	// Programs finds the program of a request (internal/programs). Without it, every program is refused.
+	Programs Programs
 	Now      func() time.Time
 }
 
@@ -290,7 +292,7 @@ func (s *Store) read(req Request, verb string, fn func(*directory, Decision) err
 	if err != nil {
 		return err
 	}
-	decision, err := check(d, req, verb)
+	decision, err := s.check(d, req, verb)
 	if err != nil {
 		return err
 	}
@@ -312,7 +314,7 @@ func (s *Store) write(req Request, verb string, fn func(*directory, Decision) er
 	if err != nil {
 		return err
 	}
-	decision, err := check(d, req, verb)
+	decision, err := s.check(d, req, verb)
 	if err != nil {
 		return err
 	}
@@ -325,8 +327,8 @@ func (s *Store) write(req Request, verb string, fn func(*directory, Decision) er
 // changed marks p as changed: its version grows by one.
 func changed(p *Person) { p.Version++ }
 
-// cleanName is a name as it is kept: without spaces around it.
-func cleanName(name string) (string, error) {
+// CleanName is the name of a person or a program as it is kept: without spaces around it.
+func CleanName(name string) (string, error) {
 	name = strings.TrimSpace(name)
 	if !utf8.ValidString(name) || !ValidName(name) {
 		return "", fmt.Errorf("%w: a name is 1 to 64 characters, none a control character", ErrInvalid)
@@ -342,11 +344,10 @@ func (s *Store) Check(req Request, verb string) (Decision, error) {
 	if err != nil {
 		return Decision{}, err
 	}
-	return check(d, req, verb)
+	return s.check(d, req, verb)
 }
 
-// Lookup is a person as the directory holds them now, for another package of the core that keeps a person's ID,
-// such as the owner of a user (internal/users). A person who is not there is ErrNotFound.
+// Lookup is a person as the directory holds them now, for another package of the core that keeps a person's ID. A person who is not there is ErrNotFound.
 func (s *Store) Lookup(id string) (View, error) {
 	d, err := load(s.Path)
 	if err != nil {

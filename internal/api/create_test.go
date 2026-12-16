@@ -103,7 +103,7 @@ func TestUsersAddonThroughTheInterface(t *testing.T) {
 	if resp.Status != v1.StatusOK || got.ID != srv.sara || got.Name != "Sara" {
 		t.Errorf("the add-on: %+v", resp)
 	}
-	if !slices.Equal(last(), []string{"user", "addon", "--json", "--caller", "person:" + srv.mine.id, "--", srv.sara, addon.ID}) {
+	if !slices.Equal(last(), []string{"user", "addon", "--json", "--caller", "program:" + srv.mine.id, "--", srv.sara, addon.ID}) {
 		t.Errorf("what darban was asked: %q", last())
 	}
 	// The owner reaches every user.

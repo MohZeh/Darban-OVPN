@@ -8189,7 +8189,7 @@ SH
     # A mistake in the command is exit 2, before anything is read.
     for args in user 'user create' 'user rename Kian' 'user add-days Kian abc' 'user add-days Kian 0' 'user create A --bogus' 'user create A B' \
         'profile add' 'profile revoke x' 'profile share x --protocol ftp' 'profile rename a' 'expiring --days x' 'expiring now' 'backup' 'backup set-key' 'backup set-key age1x' 'backup set-key AGE-SECRET-KEY-1X' "backup set-key $AGE_KEY --caller sales" \
-        "user create A --caller telegram:$(printf '%032d' 0)" "user create A --owner $(printf '%032d' 0)" \
+        "user create A --caller telegram:$(printf '%032d' 0)" 'user create A --caller program:shop' "user addon A B --caller service:shop" "backup set-key $AGE_KEY --caller program:$(printf '%032d' 0)" "user create A --owner $(printf '%032d' 0)" \
         "backup set-key $AGE_KEY --user x" 'crl' 'crl fix now' 'crl fix --yes --days 1' 'update list now' 'update list --days 1' 'update lists' '--json user create A'; do
         out=$(mgr $args); rc_is "usage: $args" 2 "$?"
     done
@@ -10589,7 +10589,12 @@ test_g15_a_job_keeps_who_asked_and_a_stale_generation_is_refused() {
     id=$(job_id_of "$out")
     has 'for the person' '"actor":"person:0b8e4f2a"' "$(mgr job get "$id" --json)"
     has 'and a person reads it' 'person:0b8e4f2a' "$(mgr job get "$id")"
-    mgr job start --actor alice geo.refresh >/dev/null; rc_is 'an actor of another form is a mistake' 2 "$?"
+    job_with 'act_update_lists() { :; }' "$id" geo.refresh >/dev/null
+    id=$(job_id_of "$(mgr job start --actor program:5c1d2e3f --gen g2:0 geo.refresh)")
+    has 'or for the program that asked for itself' '"actor":"program:5c1d2e3f"' "$(mgr job get "$id" --json)"
+    for out in alice service:shop program: 'program:a b'; do
+        mgr job start --actor "$out" geo.refresh >/dev/null; rc_is "an actor of another form is a mistake: $out" 2 "$?"
+    done
     mgr job get "$id" --actor root >/dev/null; rc_is 'and only a start takes one' 2 "$?"
 }
 test_g15_a_job_that_did_part_of_its_work_is_partial() {

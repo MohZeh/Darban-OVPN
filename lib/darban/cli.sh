@@ -57,7 +57,8 @@ what would be put back, and changes nothing. For a file on this server: darban r
 it needs --json. It keeps nothing on the server and makes no share: to keep a file, use "profile share".
 "update list" says which version is installed, which newer one the official release offers, and which one an update kept for
 going back. It asks GitHub at most once an hour, and installs nothing: for that, darban update.
-CALLER is for the machine interface: who asked, checked again as it checked them: root (the default) or person:ID.
+CALLER is for the machine interface: who asked, checked again as it checked them: root (the default), person:ID or
+program:ID.
 Exit status: 0 done, 1 failed, 2 usage, 3 done in part: the record "partial" says what is left.
 EOF
 }
@@ -127,8 +128,8 @@ cli_parse() {
     if [[ $CLI_RESET != '' && $CLI_RESET != never && $CLI_RESET != 30d ]]; then cli_bad '--reset is never or 30d.'; return 2; fi
     if [[ $CLI_START != '' && $CLI_START != first && $CLI_START != created ]]; then cli_bad '--start is first or created.'; return 2; fi
     case $CLI_PROTOCOL in auto|udp|tcp) ;; *) cli_bad '--protocol is auto, udp or tcp.'; return 2 ;; esac
-    if [[ $CLI_CALLER != '' && ! $CLI_CALLER =~ ^(root|person:[0-9a-f]{32})$ ]]; then
-        cli_bad '--caller is root or person:ID.'; return 2
+    if [[ $CLI_CALLER != '' && ! $CLI_CALLER =~ ^(root|(person|program):[0-9a-f]{32})$ ]]; then
+        cli_bad '--caller is root, person:ID or program:ID.'; return 2
     fi
     if [[ -n $CLI_LIFETIME ]]; then
         if [[ ! $CLI_LIFETIME =~ ^[0-9]{1,6}$ ]] || (( 10#$CLI_LIFETIME < 60 || 10#$CLI_LIFETIME > 604800 )); then

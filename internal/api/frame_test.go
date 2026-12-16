@@ -40,7 +40,7 @@ func TestARetryActsOnce(t *testing.T) {
 		},
 	}
 	ask := func(m member, verb, id, params string) v1.Response {
-		return f.send(Socket, v1.Request{Verb: verb, RequestID: id, Session: session(m), Params: json.RawMessage(params)})
+		return f.by(m, v1.Request{Verb: verb, RequestID: id, Params: json.RawMessage(params)})
 	}
 	first := ask(f.owner, "hello", "order-1", `{}`)
 	again := ask(f.owner, "hello", "order-1", `{}`)
@@ -122,7 +122,7 @@ func TestTheRequestIDsKeepNoSecret(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, secret := range []string{g.Token, password, f.owner.token, f.owner.id, "login-1"} {
+	for _, secret := range []string{g.Token, password, f.owner.token, f.owner.id, f.console.key, "login-1"} {
 		if bytes.Contains(data, []byte(secret)) {
 			t.Errorf("requests.json holds %q", secret)
 		}
@@ -250,7 +250,7 @@ func TestTheAudit(t *testing.T) {
 	if latest.Verb != "-" || latest.Code != code(t, "bad_request") || latest.Status != v1.StatusFailed {
 		t.Errorf("the latest: %+v", latest)
 	}
-	if first.Verb != "whoami" || first.Person != f.owner.id || first.Role != "owner" || first.Channel != "person" ||
+	if first.Verb != "whoami" || first.Person != f.owner.id || first.Program != f.console.id || first.Role != "owner" || first.Channel != "person" ||
 		first.Caller != "socket" || first.Status != v1.StatusOK || len(first.ID) != 32 {
 		t.Errorf("the first: %+v", first)
 	}
@@ -282,7 +282,7 @@ func TestTheAudit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, secret := range []string{f.owner.token, password, `"name":"x"`} {
+	for _, secret := range []string{f.owner.token, password, f.console.key, `"name":"x"`} {
 		if bytes.Contains(data, []byte(secret)) {
 			t.Errorf("the audit holds %q", secret)
 		}
@@ -406,8 +406,9 @@ func TestThePartialRecordIsTheFrames(t *testing.T) {
 // Every refusal of the frame stands for one code of api/v1's table, which names it.
 func TestTheFramesRefusalsAreInTheTable(t *testing.T) {
 	for name, err := range map[string]error{"internal/api.ErrBadRequest": ErrBadRequest,
-		"internal/api.ErrChannelClosed": ErrChannelClosed, "internal/api.ErrQuota": ErrQuota,
-		"internal/api.ErrRequestIDUsed": ErrRequestIDUsed, "internal/api.ErrRequestPending": ErrRequestPending} {
+		"internal/api.ErrQuota": ErrQuota, "internal/identity.ErrProgramRefused": identity.ErrProgramRefused,
+		"internal/identity.ErrProgramNotAllowed": identity.ErrProgramNotAllowed,
+		"internal/api.ErrRequestIDUsed":          ErrRequestIDUsed, "internal/api.ErrRequestPending": ErrRequestPending} {
 		var codes []string
 		for _, e := range v1.Errors {
 			for _, from := range e.From {
@@ -453,8 +454,7 @@ func TestAJobIsReadTheSameAfterTheInterfaceRestarts(t *testing.T) {
 	}
 	state := func(s *Service) string {
 		t.Helper()
-		resp := s.Serve(Socket, []byte(fmt.Sprintf(`{"verb":"jobs.get","session":{"token":%q,"channel":"local","address":%q},"params":{"id":%q}}`,
-			f.owner.token, home, j.ID)))
+		resp := s.Serve(Socket, []byte(fmt.Sprintf(`{"verb":"jobs.get",%s,"params":{"id":%q}}`, f.head(), j.ID)))
 		var got v1.Job
 		if resp.Status != v1.StatusOK || json.Unmarshal(resp.Result, &got) != nil {
 			t.Fatalf("jobs.get: %+v", resp)

@@ -96,6 +96,15 @@ var verbs = []Verb{
 	verb[NoParams, Enrolment]("account.totp_enroll", AreaAuth),
 	verb[AccountTOTPConfirmParams, Done]("account.totp_confirm", AreaAuth),
 	verb[NoParams, Done]("account.totp_disable", AreaAuth),
+	// G24: the programs that use the interface.
+	verb[NoParams, Programs]("programs.list", AreaAuth),
+	verb[ProgramRef, Program]("programs.get", AreaAuth),
+	verb[ProgramsAddParams, ProgramKeyed]("programs.add", AreaAuth),
+	verb[ProgramsSetAccessParams, Program]("programs.set_access", AreaAuth),
+	verb[ProgramRef, ProgramKeyed]("programs.new_key", AreaAuth),
+	verb[ProgramRef, Program]("programs.disable", AreaAuth),
+	verb[ProgramRef, Program]("programs.enable", AreaAuth),
+	verb[ProgramRef, Removed]("programs.remove", AreaAuth),
 	// G20: users, profiles and plans.
 	verb[UsersListParams, UsersPage]("users.list", AreaUser),
 	verb[UserRef, User]("users.get", AreaUser),
