@@ -113,7 +113,7 @@ For a script, or a program that manages this server, everything menu 2 does with
 
 ```bash
 sudo darban user create NAME [--plan ID] [--volume BYTES] [--days N] [--reset never|30d] [--start first|created] \
-    [--owner PERSON] [--profile-name NAME] [--caller CALLER]
+    [--profile-name NAME] [--caller CALLER]
 sudo darban user rename USER NAME
 sudo darban user add-days USER DAYS
 sudo darban user add-volume USER BYTES
@@ -134,11 +134,11 @@ sudo darban expiring [--days N]
 
 - **Choosing a user or a profile.** Give an ID, as menu 2 shows it. A user can also be given by name, found as menu 2 searches; a profile by name only together with `--user`, among that user's profiles. A name that two users, or two profiles, have is an error, never a guess: nothing is changed, and the command lists the IDs.
 - **Limits.** `user create` takes a plan, or the limits themselves (bytes, days, volume reset, when the days start); a value given with a plan wins over the plan's. `add-days` and `add-volume` add to what the user has when the command runs, never to what you last saw. A user with no limit has nothing to add to, and the command refuses.
-- **Owner and caller.** `--owner` gives the user to an agent or a buyer, by ID; `--profile-name` names its first profile. `--caller` is for the machine interface: the person or service that asked (`root`, the default, `sales`, `panel:PERSON` or `telegram:PERSON`), checked again under the lock. An agent sells only their own user, from a plan the owner opened for them, and pays the plan's cost from their units; a balance short of the cost, or a full cap, issues nothing.
-- **Add-ons.** `user addon` puts an add-on plan on a user: its bytes and days are added to the user's limits as they are when the command runs, and each profile it gives is a new certificate. A user with no volume limit, or no time limit, has nothing to add the add-on's bytes or days to, and the command refuses. An agent (`--caller`) puts only an add-on opened for them on their own user, and pays its cost; everything is checked before any certificate is issued.
+- **First profile and caller.** `--profile-name` names the user's first profile. `--caller` is for the machine interface: who asked (`root`, the default, or `panel:PERSON`), checked again under the lock.
+- **Add-ons.** `user addon` puts an add-on plan on a user: its bytes and days are added to the user's limits as they are when the command runs, and each profile it gives is a new certificate. A user with no volume limit, or no time limit, has nothing to add the add-on's bytes or days to, and the command refuses. Everything is checked before any certificate is issued.
 - **Suspend and resume.** `user suspend` refuses every profile of the user at connect, ends their open sessions and removes their open links, and revokes nothing. `user resume` lets the profiles that are not revoked connect again; it brings no link back. Both can be run again: the second run changes nothing, or finishes what the first left (the result then says what, with exit status 3).
 - **Groups.** `batch` runs one action on 1 to 50 users at once, each by ID and once, under one lock, and says what it did for each user. A user that fails does not stop the others; the exit status is 3 when any user is not done. A suspension writes the list of refused connections once for the whole group, before it ends any session. Without the management interface of OpenVPN a suspension is partial, because a session that is open cannot be ended or known to be absent: the users are suspended and refused at connect all the same, and each says so. There is no group revoke and no group renew.
-- **A certificate signed, and its issue unfinished.** If issuing fails after the CA signed, the result is partial, never failed: the certificate is valid, its user is not made, and no units are taken. Revoke it from menu 4 if it is not wanted.
+- **A certificate signed, and its issue unfinished.** If issuing fails after the CA signed, the result is partial, never failed: the certificate is valid, and its user is not made. Revoke it from menu 4 if it is not wanted.
 - **Nothing is asked.** `revoke` and `remove` are permanent, so they need `--yes`. Without it nothing is changed and the exit status is 2. A profile that is still valid is revoked first by `remove`.
 - **Names.** A name with a line break or any other control character is refused, and no file is made. A name never goes into the profile as a directive of OpenVPN.
 - **`profile share`** keeps the profile on the server, with the copy for the SSH user, and prints the commands that fetch it, as menu 5 does. Temporary links stay in the menu.

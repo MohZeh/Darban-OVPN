@@ -14,8 +14,7 @@
       "duration": 30,
       "reset": "never",
       "start": "first",
-      "profiles": 2,
-      "cost": 10
+      "profiles": 2
     }
   },
   "response": {
@@ -31,8 +30,7 @@
       "duration": 30,
       "reset": "never",
       "start": "first",
-      "profiles": 2,
-      "cost": 10
+      "profiles": 2
     }
   }
 }

@@ -43,7 +43,7 @@ func okItems(ids []string) string {
 // every user has an entry in the order asked.
 func TestGroupActionsRunOnceForTheGroup(t *testing.T) {
 	srv := newServer(t)
-	operator := srv.add(identity.Operator, 0)
+	operator := srv.add(identity.Operator)
 	ids := groupIDs(50)
 	srv.answer = doc("batch suspend", "ok", 0, "null", okItems(ids))
 	for _, who := range []member{srv.owner, operator} {
@@ -126,18 +126,17 @@ func TestAGroupWithMixedResultsIsPartial(t *testing.T) {
 	}
 }
 
-// Agents, viewers and buyers get no group action in v1.1; an operator does.
+// A viewer gets no group action; an operator does (TestGroupActionsRunOnceForTheGroup).
 func TestGroupActionsAreForOwnerAndOperatorOnly(t *testing.T) {
 	srv := newServer(t)
 	ids := groupIDs(2)
 	srv.answer = doc("batch suspend", "ok", 0, "null", okItems(ids))
+	viewer := srv.add(identity.Viewer)
 	before := len(srv.asked)
 	for verb, extra := range map[string]string{"groups.suspend": "", "groups.resume": "", "groups.add_days": `,"days":1`,
 		"groups.add_volume": `,"volume":1`} {
-		for _, who := range []member{srv.mine, srv.add(identity.Viewer, 0), srv.add(identity.Buyer, 0)} {
-			if resp := srv.panel(who, verb, groupParams(ids, extra)); resp.Code != code(t, "role_forbidden") {
-				t.Errorf("%s: %+v", verb, resp)
-			}
+		if resp := srv.panel(viewer, verb, groupParams(ids, extra)); resp.Code != code(t, "role_forbidden") {
+			t.Errorf("%s: %+v", verb, resp)
 		}
 	}
 	if len(srv.asked) != before {

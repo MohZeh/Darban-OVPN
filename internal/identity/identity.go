@@ -1,6 +1,6 @@
-// Package identity is the identity directory of a server: the persons who may use the web panel and the Telegram bot,
-// each with one role, and the one layer every permission check goes through. The panel and the bot never decide who
-// may do what; the core does, here, before any handler runs (H3).
+// Package identity is the identity directory of a server: the persons who may use it through the machine interface, each
+// with one role, and the one layer every permission check goes through. A program never decides who may do what; the
+// core does, here, before any handler runs (H3).
 //
 // The directory is one file, root's only (0600, /var/lib/darban/identity.json), read and written only by this
 // package, on the ledger layer of internal/ledger (H6): a file that is there but cannot be read stops the action and
@@ -36,20 +36,17 @@ const MaxSize = 4 << 20
 // SetupLife is how long a first sign-in code lasts.
 const SetupLife = 30 * time.Minute
 
-// Role is what a person may do. Sales is not a person's role: it is the service identity of the bot's payments.
+// Role is what a person may do.
 type Role string
 
 const (
 	Owner    Role = "owner"
 	Operator Role = "operator"
 	Viewer   Role = "viewer"
-	Agent    Role = "agent"
-	Buyer    Role = "buyer"
-	Sales    Role = "sales"
 )
 
 // Roles are the roles a person can have, from the most to the least.
-var Roles = []Role{Owner, Operator, Viewer, Agent, Buyer}
+var Roles = []Role{Owner, Operator, Viewer}
 
 // IsPersonRole reports whether r is a role a person can have.
 func IsPersonRole(r Role) bool {
@@ -75,9 +72,7 @@ type Person struct {
 	Created  int64     `json:"created"`
 	Password *Password `json:"password,omitempty"`
 	TOTP     *TOTP     `json:"totp,omitempty"`
-	// Telegram is the numeric Telegram ID, never a username; one person at most has it.
-	Telegram int64  `json:"telegram,omitempty"`
-	Setup    *Setup `json:"setup,omitempty"`
+	Setup    *Setup    `json:"setup,omitempty"`
 }
 
 // TOTP is the slot of a person's second factor (internal/auth). Active is set after the first correct code; LastStep
@@ -119,7 +114,7 @@ func (d *directory) Validate() error {
 	if d.Persons == nil {
 		return errors.New("the directory has no list of persons")
 	}
-	ids, telegram := map[string]bool{}, map[int64]bool{}
+	ids := map[string]bool{}
 	for i := range d.Persons {
 		p := &d.Persons[i]
 		if err := p.valid(); err != nil {
@@ -129,12 +124,6 @@ func (d *directory) Validate() error {
 			return fmt.Errorf("person %d: the ID %s appears twice", i+1, p.ID)
 		}
 		ids[p.ID] = true
-		if p.Telegram != 0 {
-			if telegram[p.Telegram] {
-				return fmt.Errorf("person %d: another person has the same Telegram ID", i+1)
-			}
-			telegram[p.Telegram] = true
-		}
 	}
 	return nil
 }
@@ -151,8 +140,6 @@ func (p *Person) valid() error {
 		return errors.New("the origin is not a server ID")
 	case p.Version < 1 || p.Created < 1:
 		return errors.New("no version or no time of creation")
-	case p.Telegram < 0:
-		return errors.New("the Telegram ID is negative")
 	case p.TOTP != nil && (!base32Key.MatchString(p.TOTP.Secret) || p.TOTP.LastStep < 0 ||
 		p.TOTP.Pending != "" && (!p.TOTP.Active || !base32Key.MatchString(p.TOTP.Pending))):
 		return errors.New("the TOTP secret is not base32")

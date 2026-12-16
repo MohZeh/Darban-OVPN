@@ -253,7 +253,7 @@ func TestADoneCommandWhoseUserCannotBeReadIsNotFailed(t *testing.T) {
 	}
 }
 
-// H5: a user who is another agent's once the command ended is not shown to the caller, by name or otherwise.
+// H5: a user who is another's once the command ended is not shown to the caller, by name or otherwise.
 func TestAUserHandedOnMeanwhileIsNotShown(t *testing.T) {
 	srv := newServer(t)
 	srv.Host.Darban = func(args ...string) ([]byte, error) {
@@ -522,7 +522,7 @@ func (r *racing) End(id string) error {
 	return r.engine.End(id)
 }
 
-// B5-03: what cannot be undone is checked again just before it happens. The profile became another agent's after the
+// B5-03: what cannot be undone is checked again just before it happens. The profile became another's after the
 // admission, and while the sessions were read: its session is not ended, and the caller learns nothing.
 func TestASessionOfAnotherSinceTheAdmissionIsNotEnded(t *testing.T) {
 	srv := newServer(t)

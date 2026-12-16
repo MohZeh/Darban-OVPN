@@ -17,11 +17,10 @@ const (
 	StartAt    = "at"
 )
 
-// User is one user: what the owner sells or gives. Volume is in bytes and Duration in days, 0 for no limit.
+// User is one user. Volume is in bytes and Duration in days, 0 for no limit.
 type User struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
-	Owner    string `json:"owner,omitempty"`
 	Engine   string `json:"engine"`
 	Status   string `json:"status"`
 	Version  uint64 `json:"version"`
@@ -88,11 +87,10 @@ type NewProfile struct {
 	Name string `json:"name,omitempty"`
 }
 
-// UsersCreateParams are users.create's. Owner is "" or the person, an agent or a buyer, whose user it is. Plan is
-// "" or a base plan whose values the user starts with; a value given here wins over the plan's.
+// UsersCreateParams are users.create's. Plan is "" or a base plan whose values the user starts with; a value given
+// here wins over the plan's.
 type UsersCreateParams struct {
 	Name     string       `json:"name"`
-	Owner    string       `json:"owner,omitempty"`
 	Plan     string       `json:"plan,omitempty"`
 	Profiles []NewProfile `json:"profiles,omitempty"`
 	Volume   *uint64      `json:"volume,omitempty"`
@@ -230,7 +228,7 @@ const (
 )
 
 // Plan is one plan kept in the core. Volume in bytes and Duration in days: what a base plan gives, 0 for no limit;
-// what an add-on adds. Reset and Start are a base plan's only. Cost is in the agents' units (G23).
+// what an add-on adds. Reset and Start are a base plan's only.
 type Plan struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
@@ -242,7 +240,6 @@ type Plan struct {
 	Reset    string `json:"reset,omitempty"`
 	Start    string `json:"start,omitempty"`
 	Profiles int    `json:"profiles"`
-	Cost     int    `json:"cost,omitempty"`
 }
 
 // PlansListParams are plans.list's: a kind, or "" for both.
@@ -250,7 +247,7 @@ type PlansListParams struct {
 	Kind string `json:"kind,omitempty"`
 }
 
-// Plans is plans.list's result. An agent sees only the plans opened for them.
+// Plans is plans.list's result.
 type Plans struct {
 	Plans []Plan `json:"plans"`
 }
@@ -270,7 +267,6 @@ type PlansCreateParams struct {
 	Reset    string `json:"reset,omitempty"`
 	Start    string `json:"start,omitempty"`
 	Profiles int    `json:"profiles"`
-	Cost     int    `json:"cost,omitempty"`
 }
 
 // PlansUpdateParams are plans.update's: each value given replaces the plan's; one left out stays.
@@ -282,7 +278,6 @@ type PlansUpdateParams struct {
 	Reset    *string `json:"reset,omitempty"`
 	Start    *string `json:"start,omitempty"`
 	Profiles *int    `json:"profiles,omitempty"`
-	Cost     *int    `json:"cost,omitempty"`
 }
 
 // Removed is the result of a verb that removes one object: its ID.
@@ -321,16 +316,9 @@ type GroupItem struct {
 	Code   string `json:"code,omitempty"`
 }
 
-// UsersAddonParams are users.addon's (G23): an add-on plan on a user, which costs an agent its units.
+// UsersAddonParams are users.addon's (G23): an add-on plan on a user, whose volume, days and profiles are
+// added to the user's.
 type UsersAddonParams struct {
 	UserRef
 	Plan string `json:"plan"`
-}
-
-// Addon is users.addon's result: the user, the cost taken, and the agent's balance after it; Balance is null when
-// no agent paid.
-type Addon struct {
-	User    User `json:"user"`
-	Cost    int  `json:"cost"`
-	Balance *int `json:"balance"`
 }

@@ -708,8 +708,8 @@ act_client_create() {
     # the new user) are checked before anything is issued. With CREATE_USER_STRICT a user that could not be made, or a
     # profile that could not be added to its user, is a partial result, never a success. Sets CREATED_ID. Records:
     # client <ID> created|created-again, user <ID> created, member <user> <ID> added, and partial <what> <ID> <detail>.
-    # ACT_INVALID: a name valid_client_name refuses, or a plan or a limit the store refuses; for an agent's sale,
-    # ACT_NOT_FOUND: a plan not opened for them, ACT_SHORT: a balance short of the cost, ACT_CAP: their cap full; ACT_CONFLICT: another session gave a valid client
+    # ACT_INVALID: a name valid_client_name refuses, or a plan or a limit the store refuses;
+    # ACT_NOT_FOUND: no such plan; ACT_CONFLICT: another session gave a valid client
     # this name meanwhile; 1: no certificate was signed; ACT_PARTIAL: one was, but its issue did not finish, or its
     # user, or its profile, was not made.
     local name=$1 reused=$2 user=${3:-} profile=${4:-} rc=0 id offered row names valid in_use used out unfinished=0
@@ -733,8 +733,6 @@ act_client_create() {
         out=$(users_core create-check --name "$name" "${CREATE_USER_OPTIONS[@]}" 2>&1 >/dev/null) || {
             users_say_refusal "$out"
             case $out in
-                'REFUSED: insufficient_credit'*) return "$ACT_SHORT" ;;
-                'REFUSED: agent_cap_reached'*) return "$ACT_CAP" ;;
                 'REFUSED: not_found'*) return "$ACT_NOT_FOUND" ;;
                 REFUSED:*) return "$ACT_INVALID" ;;
             esac
@@ -754,8 +752,7 @@ act_client_create() {
     critical_end
     if (( rc != 0 )); then
         # Signing is not the last step of an issue, so it can fail after the CA signed. A certificate the CA database
-        # lists as valid for this client is partial, never failed: its record stays, its user is not made, and so no
-        # agent pays for it (G23). The next migration makes it a user; revoke it if it is not wanted.
+        # lists as valid for this client is partial, never failed: its record stays, and its user is not made. The next migration makes it a user; revoke it if it is not wanted.
         if [[ $(client_index_status "$id") == V ]]; then
             fail "The certificate of $(safe_text "$name") was signed, but its issue did not finish, so its user was not made. Revoke it from menu 4 if it is not wanted."
             record partial profile "$id" 'the certificate is signed, and its user was not made'
@@ -805,8 +802,6 @@ act_client_create() {
 users_refusal_rc() {
     # users_refusal_rc <what darban-core users said>: the act_ status of a refusal of the store; 1 for anything else.
     case $1 in
-        'REFUSED: insufficient_credit'*) printf '%s\n' "$ACT_SHORT" ;;
-        'REFUSED: agent_cap_reached'*) printf '%s\n' "$ACT_CAP" ;;
         'REFUSED: not_found'*) printf '%s\n' "$ACT_NOT_FOUND" ;;
         REFUSED:*) printf '%s\n' "$ACT_INVALID" ;;
         *) printf '1\n' ;;
@@ -816,11 +811,11 @@ act_user_addon() {
     # act_user_addon <user> <plan>: the add-on plan on a user (G23), under the CA lock from the first check to the last
     # write. Everything is checked first (darban-core users addon-check, for ADDON_CALLER when it is set). Each profile
     # the add-on gives is a new certificate, issued then; then darban-core users addon puts the add-on on the user in
-    # one write: its volume and days on the user's as they are under the users' lock, its profiles, and for an agent
-    # its cost. Records: client <ID> created, member <user> <ID> added, limit <user> volume|duration <value>, charge
-    # <entry> <units>, partial. ACT_NOT_FOUND, ACT_INVALID, ACT_SHORT, ACT_CONFLICT, 1: nothing was changed;
+    # one write: its volume and days on the user's as they are under the users' lock, and its profiles. Records:
+    # client <ID> created, member <user> <ID> added, limit <user> volume|duration <value>, partial. ACT_NOT_FOUND,
+    # ACT_INVALID, ACT_CONFLICT, 1: nothing was changed;
     # ACT_PARTIAL: certificates were issued, or one was signed, and the add-on was not put on the user.
-    local user=$1 plan=$2 out name uname='' kind state rows valid in_use used reused client rc=0 line entry units
+    local user=$1 plan=$2 out name uname='' kind state rows valid in_use used reused client rc=0 line what value
     local -a caller=() names=() ids=() core_args=()
     if [[ -n ${ADDON_CALLER:-} ]]; then caller=(--caller "$ADDON_CALLER"); fi
     ca_lock || return 1
@@ -832,7 +827,7 @@ act_user_addon() {
     if (( ${#names[@]} )); then
         profile_preconditions || return 1
         out=$(users_core get --id "$user" 2>&1) || { users_say_refusal "$out"; return "$(users_refusal_rc "$out")"; }
-        while IFS=$'\t' read -r kind _ state _ _ _ _ _ _ _ _ name; do
+        while IFS=$'\t' read -r kind _ state _ _ _ _ _ _ _ name; do
             if [[ $kind == user ]]; then uname=$name; fi
         done <<<"$out"
         for name in "${names[@]}"; do
@@ -853,7 +848,7 @@ act_user_addon() {
         done
         if (( rc )); then
             if (( ${#ids[@]} )); then
-                warn "The add-on was not put on the user, and nothing was taken for it. Revoke its new certificates from menu 4 if they are not wanted."
+                warn "The add-on was not put on the user. Revoke its new certificates from menu 4 if they are not wanted."
                 record partial addon "$user" "${#ids[@]} certificate(s) issued for the add-on, and it was not put on the user"
                 return "$ACT_PARTIAL"
             fi
@@ -865,18 +860,15 @@ act_user_addon() {
     out=''
     if darban_failpoint users_addon || ! out=$(users_core addon --id "$user" --plan "$plan" "${caller[@]}" "${core_args[@]}" 2>&1); then
         if (( ${#ids[@]} )); then
-            warn "The certificates of the add-on are issued, but the add-on could not be put on the user, and nothing was taken for it."
+            warn "The certificates of the add-on are issued, but the add-on could not be put on the user."
             record partial addon "$user" "${#ids[@]} certificate(s) issued for the add-on, and it was not put on the user"
             return "$ACT_PARTIAL"
         fi
         users_say_refusal "${out:-REFUSED: the users could not be changed}"
         return "$(users_refusal_rc "${out:-}")"
     fi
-    while IFS=$'\t' read -r kind entry units; do
-        case $kind in
-            limit) record limit "$user" "$entry" "$units" ;;
-            charge) record charge "$entry" "$units" ;;
-        esac
+    while IFS=$'\t' read -r kind what value; do
+        if [[ $kind == limit ]]; then record limit "$user" "$what" "$value"; fi
     done <<<"$out"
     for line in "${ids[@]}"; do record member "$user" "$line" added; done
     audit "add-on $plan put on user $user"
@@ -1011,7 +1003,7 @@ act_profile_add() {
     # before anything is issued; then it is act_client_create. Sets CREATED_ID. Records as act_client_create's.
     # ACT_NOT_FOUND: no such user; ACT_INVALID: a name no profile can have, or a user that is not active; ACT_CONFLICT: a
     # client has that name; and what act_client_create returns.
-    local user=$1 pname=${2:-} out kind id state owner name uname='' ustate='' client rows valid in_use used reused=0
+    local user=$1 pname=${2:-} out kind id state name uname='' ustate='' client rows valid in_use used reused=0
     ca_lock || return 1
     profile_preconditions || return 1
     if ! out=$(users_core get --id "$user" 2>&1); then
@@ -1019,7 +1011,7 @@ act_profile_add() {
         case $out in 'REFUSED: not_found'*) return "$ACT_NOT_FOUND" ;; REFUSED:*) return "$ACT_INVALID" ;; esac
         return 1
     fi
-    while IFS=$'\t' read -r kind id state owner _ _ _ _ _ _ _ name; do
+    while IFS=$'\t' read -r kind id state _ _ _ _ _ _ _ name; do
         if [[ $kind == user ]]; then uname=$name ustate=$state; fi
     done <<<"$out"
     if [[ $ustate != active ]]; then

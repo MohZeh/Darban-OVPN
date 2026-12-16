@@ -1,5 +1,5 @@
 // Package api is the frame of the machine interface, darban-core api (G8b): one JSON request in, one JSON response
-// out, by one of three ways in, each a channel of internal/identity. Every request goes through one admission, in
+// out, by one of two ways in, each a channel of internal/identity. Every request goes through one admission, in
 // one order, before any handler runs, and no handler is reached any other way (docs/design/machine-api.md):
 //
 //  1. the way in names the channel; the body never does;
@@ -9,7 +9,7 @@
 //  4. the channel is open, and the verb's scope is within its ceiling;
 //  5. the caller's rate limit;
 //  6. the verb's params, parsed strictly;
-//  7. who asks: the panel's session (with the password again, when sent), the bot's actor, or root;
+//  7. who asks: the panel's session (with the password again, when sent), or root;
 //  8. the one check of internal/identity (H3): the person as the directory holds them now, their role, the channel,
 //     the password again, and how far they reach (all, or only their own);
 //  9. the person's rate limit;
@@ -23,7 +23,6 @@ package api
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"reflect"
 	"regexp"
@@ -52,8 +51,6 @@ const (
 	Sudo Way = "sudo"
 	// Socket is the web panel: one connection of darban-api.socket, from a process of the group darban-api.
 	Socket Way = "socket"
-	// Bot is the bot: SSH as the account darban-bot, whose key runs only darban-core api --bot, through sudo.
-	Bot Way = "bot"
 )
 
 // Channel is the channel of internal/identity a way in is.
@@ -63,8 +60,6 @@ func (w Way) Channel() identity.Channel {
 		return identity.Root
 	case Socket:
 		return identity.Panel
-	case Bot:
-		return identity.Telegram
 	}
 	return ""
 }
@@ -124,7 +119,7 @@ func (s *Service) signInBans() ([]v1.Ban, error) {
 type Call struct {
 	Way  Way
 	Verb v1.Verb
-	// Request is who asks, as the check saw them: set from the way in and the session or actor, never from the body.
+	// Request is who asks, as the check saw them: set from the way in and the session, never from the body.
 	Request identity.Request
 	// Decision is the check's answer. Access identity.Own means the handler reaches only the caller's own objects,
 	// and one of another is not_found (Reaches).
@@ -136,7 +131,7 @@ type Call struct {
 	Use     auth.Use
 	// Gen is the generation of the install the request was admitted under, "" when there is none.
 	Gen string
-	// RequestID is the request's request_id, "" when it sent none: for sales, the order ID of a payment (G23).
+	// RequestID is the request's request_id, "" when it sent none.
 	RequestID string
 }
 
@@ -170,7 +165,7 @@ type Handler func(s *Service, c *Call) (Outcome, error)
 var readOnly = map[string]bool{"hello": true, "whoami": true, "audit.list": true, "audit.get": true, "jobs.list": true,
 	"jobs.get": true, "status": true, "events.since": true, "sessions.list": true, "shares.list": true,
 	"settings.get": true, "settings.pending": true, "dns.lists": true, "plans.list": true, "plans.get": true,
-	"agents.credit_get": true, "agents.credit_ledger": true, "backup.list": true, "backup.download_part": true,
+	"backup.list": true, "backup.download_part": true,
 	"restore.preview": true, "update.list": true}
 
 var (
@@ -295,37 +290,26 @@ func (s *Service) admit(way Way, body []byte, entry *v1.AuditEntry) (*Call, *v1.
 }
 
 // fits refuses a request whose parts do not fit the way it came in: the panel sends a session (none before one
-// begins), the bot an actor, root neither; only the panel sends the password again.
+// begins), root none; only the panel sends the password again.
 func fits(way Way, req *v1.Request) error {
 	switch way {
 	case Sudo:
-		if req.Session != nil || req.Actor != nil || req.Recheck != nil {
-			return fmt.Errorf("%w: root sends no session, actor or recheck", ErrBadRequest)
+		if req.Session != nil || req.Recheck != nil {
+			return fmt.Errorf("%w: root sends no session or recheck", ErrBadRequest)
 		}
 	case Socket:
-		if req.Actor != nil {
-			return fmt.Errorf("%w: the panel sends no actor", ErrBadRequest)
-		}
 		if preSession[req.Verb] != (req.Session == nil) {
 			return fmt.Errorf("%w: the panel sends a session with every verb but auth.login and auth.setup", ErrBadRequest)
 		}
 		if req.Recheck != nil && !identity.NeedsRecheck(req.Verb) {
 			return fmt.Errorf("%w: recheck is sent only with a verb that needs the password again", ErrBadRequest)
 		}
-	case Bot:
-		if req.Session != nil || req.Recheck != nil {
-			return fmt.Errorf("%w: the bot sends an actor, and no session or recheck", ErrBadRequest)
-		}
-		if req.Actor == nil {
-			return fmt.Errorf("%w: the bot names its actor", ErrBadRequest)
-		}
 	}
 	return nil
 }
 
-// who sets the identity request of c: root; the panel's person, from their session, with the password checked
-// again by internal/auth when the request sends it; or the bot's actor, a person by their Telegram account or the
-// service sales. Request.Rechecked is set here only by internal/auth, never from the body.
+// who sets the identity request of c: root, or the panel's person, from their session, with the password checked
+// again by internal/auth when the request sends it. Request.Rechecked is set here only by internal/auth, never from the body.
 func (s *Service) who(c *Call, req *v1.Request) error {
 	switch c.Way {
 	case Sudo:
@@ -343,23 +327,6 @@ func (s *Service) who(c *Call, req *v1.Request) error {
 			return err
 		}
 		c.Request, c.Session = cur.Request, cur.Session
-	case Bot:
-		if req.Actor.Service != "" {
-			if identity.Role(req.Actor.Service) != identity.Sales {
-				return fmt.Errorf("%w: the only service is sales", ErrBadRequest)
-			}
-			c.Request = identity.Request{Channel: identity.Telegram, Actor: identity.Actor{Service: identity.Sales}}
-			return nil
-		}
-		person, err := s.Identity.ByTelegram(req.Actor.Telegram)
-		if errors.Is(err, identity.ErrNotFound) {
-			// A Telegram account no person holds may do nothing; which, it is not told.
-			return identity.ErrForbidden
-		}
-		if err != nil {
-			return err
-		}
-		c.Request = identity.Request{Channel: identity.Telegram, Actor: identity.Actor{Person: person}}
 	}
 	return nil
 }

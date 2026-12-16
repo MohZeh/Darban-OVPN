@@ -43,7 +43,6 @@ var root = Request{Channel: Root}
 func panel(id string) Request {
 	return Request{Channel: Panel, Actor: Actor{Person: id}, Rechecked: true}
 }
-func telegram(id string) Request { return Request{Channel: Telegram, Actor: Actor{Person: id}} }
 
 // staffed is a directory with an owner added by root, and one person of each other role added by that owner.
 func staffed(t *testing.T) (*Store, *revoked, map[Role]string) {
@@ -54,14 +53,20 @@ func staffed(t *testing.T) (*Store, *revoked, map[Role]string) {
 		t.Fatal(err)
 	}
 	ids := map[Role]string{Owner: owner.ID}
-	for i, role := range []Role{Operator, Viewer, Agent, Buyer} {
-		p, _, err := s.Add(panel(owner.ID), NewPerson{Name: string(role), Role: role, Telegram: int64(100 + i)})
-		if err != nil {
-			t.Fatalf("add %s: %v", role, err)
-		}
-		ids[role] = p.ID
+	for _, role := range []Role{Operator, Viewer} {
+		ids[role] = another(t, s, ids, role)
 	}
 	return s, r, ids
+}
+
+// another is one more person of role, added by the owner of ids.
+func another(t *testing.T, s *Store, ids map[Role]string, role Role) string {
+	t.Helper()
+	p, _, err := s.Add(panel(ids[Owner]), NewPerson{Name: string(role), Role: role})
+	if err != nil {
+		t.Fatalf("add %s: %v", role, err)
+	}
+	return p.ID
 }
 
 // TestOnlyAnOwnerGivesARoleAndNeverTheirOwn is the explicit test of the review: only an owner assigns roles, and
@@ -94,13 +99,13 @@ func TestRulesOfPersons(t *testing.T) {
 			return err
 		}, nil},
 		{"owner gives a role that is not a person's", func(s *Store, ids map[Role]string) error {
-			_, err := s.SetRole(panel(ids[Owner]), ids[Viewer], Sales)
+			_, err := s.SetRole(panel(ids[Owner]), ids[Viewer], "admin")
 			return err
 		}, ErrInvalid},
-		{"owner sets a role through Telegram", func(s *Store, ids map[Role]string) error {
-			_, err := s.SetRole(telegram(ids[Owner]), ids[Viewer], Operator)
+		{"a role by a person on a channel that is not there", func(s *Store, ids map[Role]string) error {
+			_, err := s.SetRole(Request{Channel: "web", Actor: Actor{Person: ids[Owner]}}, ids[Viewer], Operator)
 			return err
-		}, ErrNotTelegram},
+		}, ErrForbidden},
 		{"a role of nobody", func(s *Store, ids map[Role]string) error {
 			_, err := s.SetRole(panel(ids[Owner]), strings.Repeat("f", 32), Viewer)
 			return err
@@ -141,35 +146,27 @@ func TestRulesOfPersons(t *testing.T) {
 			_, _, err := s.Add(panel(ids[Operator]), NewPerson{Name: "x", Role: Viewer})
 			return err
 		}, ErrForbidden},
-		{"an owner adds a person through Telegram", func(s *Store, ids map[Role]string) error {
-			_, _, err := s.Add(telegram(ids[Owner]), NewPerson{Name: "x", Role: Buyer})
+		{"an owner adds a person of a role that is not there", func(s *Store, ids map[Role]string) error {
+			_, _, err := s.Add(panel(ids[Owner]), NewPerson{Name: "x", Role: "admin"})
 			return err
-		}, ErrNotTelegram},
-		{"sales adds a person", func(s *Store, ids map[Role]string) error {
-			_, _, err := s.Add(Request{Channel: Telegram, Actor: Actor{Service: Sales}}, NewPerson{Name: "x", Role: Buyer})
-			return err
-		}, ErrNotTelegram},
+		}, ErrInvalid},
 		{"root adds a person but an owner", func(s *Store, ids map[Role]string) error {
 			_, _, err := s.Add(root, NewPerson{Name: "x", Role: Viewer})
 			return err
 		}, ErrForbidden},
-		{"a Telegram ID of another person", func(s *Store, ids map[Role]string) error {
-			_, _, err := s.Add(panel(ids[Owner]), NewPerson{Name: "x", Role: Viewer, Telegram: 100})
-			return err
-		}, ErrTelegramUsed},
 		{"a name of nothing", func(s *Store, ids map[Role]string) error {
 			_, _, err := s.Add(panel(ids[Owner]), NewPerson{Name: "  ", Role: Viewer})
 			return err
 		}, ErrInvalid},
-		{"an agent removes a buyer", func(s *Store, ids map[Role]string) error {
-			return s.Remove(panel(ids[Agent]), ids[Buyer])
+		{"a viewer removes an operator", func(s *Store, ids map[Role]string) error {
+			return s.Remove(panel(ids[Viewer]), ids[Operator])
 		}, ErrForbidden},
 		{"a viewer lists the persons", func(s *Store, ids map[Role]string) error {
 			_, err := s.List(panel(ids[Viewer]))
 			return err
 		}, ErrForbidden},
 		{"an operator gets a person", func(s *Store, ids map[Role]string) error {
-			_, err := s.Get(panel(ids[Operator]), ids[Buyer])
+			_, err := s.Get(panel(ids[Operator]), ids[Viewer])
 			return err
 		}, nil},
 		{"someone not in the directory", func(s *Store, ids map[Role]string) error {
@@ -187,8 +184,8 @@ func TestRulesOfPersons(t *testing.T) {
 			_, err := check(mustLoad(s), panel(ids[Owner]), "users.renew")
 			return err
 		}, ErrNotBuilt},
-		{"sales in the panel", func(s *Store, ids map[Role]string) error {
-			_, err := s.Whoami(Request{Channel: Panel, Actor: Actor{Service: Sales}})
+		{"nobody on the panel", func(s *Store, ids map[Role]string) error {
+			_, err := s.Whoami(Request{Channel: Panel})
 			return err
 		}, ErrForbidden},
 		{"a person on the Root channel", func(s *Store, ids map[Role]string) error {
@@ -217,10 +214,11 @@ func mustLoad(s *Store) *directory {
 func TestSessionsEndWithEachChange(t *testing.T) {
 	s, r, ids := staffed(t)
 	owner := panel(ids[Owner])
+	disabled, removed := another(t, s, ids, Viewer), another(t, s, ids, Viewer)
 	steps := []func() error{
 		func() error { _, err := s.SetRole(owner, ids[Viewer], Operator); return err },
-		func() error { _, err := s.Disable(owner, ids[Agent]); return err },
-		func() error { return s.Remove(owner, ids[Buyer]) },
+		func() error { _, err := s.Disable(owner, disabled); return err },
+		func() error { return s.Remove(owner, removed) },
 		func() error { return s.ResetPassword(root, ids[Operator], "violet staple 4 river") },
 		func() error { return s.Reset2FA(root, ids[Operator]) },
 	}
@@ -229,11 +227,11 @@ func TestSessionsEndWithEachChange(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	want := []string{ids[Viewer], ids[Agent], ids[Buyer], ids[Operator], ids[Operator]}
+	want := []string{ids[Viewer], disabled, removed, ids[Operator], ids[Operator]}
 	if !slices.Equal(r.ids, want) {
 		t.Errorf("sessions ended for %v, want %v", r.ids, want)
 	}
-	if _, err := s.Get(owner, ids[Buyer]); !errors.Is(err, ErrNotFound) {
+	if _, err := s.Get(owner, removed); !errors.Is(err, ErrNotFound) {
 		t.Errorf("a removed person: %v", err)
 	}
 	if p, _ := s.Get(owner, ids[Viewer]); p.Role != Operator || p.Version != 2 {
@@ -257,22 +255,13 @@ func TestWhoami(t *testing.T) {
 			t.Errorf("an owner in the panel is told of %s", verb)
 		}
 	}
-	me, _ = s.Whoami(telegram(ids[Owner]))
-	if slices.Contains(me.Verbs, "persons.add") || !slices.Contains(me.Verbs, "persons.list") {
-		t.Errorf("an owner through Telegram: %v", me.Verbs)
-	}
-	me, _ = s.Whoami(panel(ids[Buyer]))
-	// G19b: a buyer signs in and keeps their own account. G20: they read their own users and act on their own
-	// profiles. G8b: hello. G8c: their own sessions, shares and events.
+	// A viewer reads, and keeps their own account (G19b); no verb that changes a user, a setting or a person.
+	me, _ = s.Whoami(panel(ids[Viewer]))
 	if !slices.Equal(me.Verbs, []string{"account.password", "account.sessions", "account.sessions_end",
 		"account.totp_confirm", "account.totp_disable", "account.totp_enroll", "auth.login", "auth.logout", "auth.setup",
-		"events.since", "hello", "profiles.rename", "profiles.revoke", "sessions.end", "sessions.list", "shares.create",
-		"shares.end", "shares.list", "users.get", "users.list", "whoami"}) {
-		t.Errorf("a buyer: %v", me.Verbs)
-	}
-	me, err = s.Whoami(Request{Channel: Telegram, Actor: Actor{Service: Sales}})
-	if err != nil || me.Person != nil || me.Role != Sales || !slices.Equal(me.Verbs, []string{"agents.credit_add", "hello", "users.addon", "users.create", "whoami"}) {
-		t.Errorf("sales: %+v, %v", me, err)
+		"dns.lists", "events.since", "hello", "jobs.get", "jobs.list", "plans.get", "plans.list", "sessions.list",
+		"settings.get", "settings.pending", "shares.list", "status", "users.get", "users.list", "whoami"}) {
+		t.Errorf("a viewer: %v", me.Verbs)
 	}
 }
 
@@ -304,14 +293,14 @@ func TestADamagedDirectoryStopsEverything(t *testing.T) {
 		"key in case":     bytes.Replace(good, []byte(`"persons"`), []byte(`"Persons"`), 1),
 		"key twice":       bytes.Replace(good, []byte(`"version": 1`), []byte(`"version": 1, "version": 1`), 1),
 		"another version": bytes.Replace(good, []byte(`"version": 1,`), []byte(`"version": 2,`), 1),
-		"an ID twice":     bytes.ReplaceAll(good, []byte(ids[Viewer]), []byte(ids[Agent])),
-		"a bad role":      bytes.Replace(good, []byte(`"role": "buyer"`), []byte(`"role": "sales"`), 1),
+		"an ID twice":     bytes.ReplaceAll(good, []byte(ids[Viewer]), []byte(ids[Operator])),
+		"a bad role":      bytes.Replace(good, []byte(`"role": "viewer"`), []byte(`"role": "admin"`), 1),
 	}
 	verbs := map[string]func() error{
 		"list":           func() error { _, err := s.List(root); return err },
 		"whoami":         func() error { _, err := s.Whoami(panel(ids[Owner])); return err },
 		"add":            func() error { _, _, err := s.Add(panel(ids[Owner]), NewPerson{Name: "x", Role: Viewer}); return err },
-		"set_role":       func() error { _, err := s.SetRole(panel(ids[Owner]), ids[Viewer], Agent); return err },
+		"set_role":       func() error { _, err := s.SetRole(panel(ids[Owner]), ids[Viewer], Operator); return err },
 		"disable":        func() error { _, err := s.Disable(panel(ids[Owner]), ids[Viewer]); return err },
 		"remove":         func() error { return s.Remove(panel(ids[Owner]), ids[Viewer]) },
 		"add_owner":      func() error { _, _, err := s.AddOwner(root, "Second", "", true); return err },

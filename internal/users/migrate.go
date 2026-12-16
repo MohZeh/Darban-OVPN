@@ -43,7 +43,7 @@ type Migration struct {
 // all of it is written, so a store that is there is a whole one. It is safe to run again: a client a user holds
 // already is not adopted twice. A user's file that cannot be read stops it, since the profiles of that user are not
 // known, and so does a CA database that cannot be read; nothing is written then. A client record is never written.
-// Root only: it is no verb of the panel or the bot.
+// Root only: it is no verb of the machine interface.
 func (s *Store) Migrate(req identity.Request, src Sources) (Migration, error) {
 	var out Migration
 	if req.Channel != identity.Root {

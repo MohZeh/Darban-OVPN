@@ -33,7 +33,7 @@ func TestCommandLine(t *testing.T) {
 		t.Fatalf("add-owner --setup-link: %d %q", rc, out)
 	}
 	rc, out, _ = call("", "list", "--file", file)
-	if rc != 0 || !strings.Contains(out, "person\t"+id+"\towner\tactive\t-\tAli\n") || strings.Count(out, "\n") != 2 {
+	if rc != 0 || !strings.Contains(out, "person\t"+id+"\towner\tactive\tAli\n") || strings.Count(out, "\n") != 2 {
 		t.Errorf("list: %d %q", rc, out)
 	}
 	if rc, _, _ := call("", "reset-2fa", "--file", file, "--id", id); rc != 0 {

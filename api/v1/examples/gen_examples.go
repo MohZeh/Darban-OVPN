@@ -24,8 +24,7 @@ const (
 	user2ID  = "a2d4f6b8c0e143a5b7c9d1e3f5a7b9c1"
 	user3ID  = "5e9c1a3f7b2d4e6a8c0f2b4d6e8a1c35"
 	ownerID  = "0b8e4f2a6c1d49e7b3a5f8c2d6e04b19"
-	agentID  = "9d3a7e1f5b2c48d6a0e4f7b1c3d5e826"
-	buyerID  = "e1f3a5c7b9d24f6e8a0c2b4d6f8e1a73"
+	personID = "9d3a7e1f5b2c48d6a0e4f7b1c3d5e826"
 	planID   = "3e7b1d9f2a4c46e8b0d5f3a7c9e1b240"
 	addonID  = "c4a8e2f6b0d14a7e9c3f5b1d7a2e8064"
 	serverID = "7a5c3e1f9b8d46a2c0e4f6b8d1a3c5e7"
@@ -49,7 +48,7 @@ var profiles = []v1.Profile{
 	{ID: profile2, Name: "Phone", Engine: v1.EngineOpenVPN, CAID: "ca1", Status: v1.ProfileActive, Created: now - 86400*20},
 }
 
-var user = v1.User{ID: userID, Name: "Sara", Owner: agentID, Engine: v1.EngineOpenVPN, Status: v1.UserActive,
+var user = v1.User{ID: userID, Name: "Sara", Engine: v1.EngineOpenVPN, Status: v1.UserActive,
 	Version: 7, Created: now - 86400*20, Plan: planID, Volume: 50 * gib, Reset: v1.ResetNever, Duration: 30,
 	Start: v1.StartFirst, Started: now - 86400*19, Profiles: profiles}
 
@@ -60,19 +59,14 @@ func userWith(change func(*v1.User)) v1.User {
 	return u
 }
 
-var person = v1.Person{ID: agentID, Name: "Reza", Role: v1.RoleAgent, Origin: serverID, Version: 3,
-	Created: now - 86400*40, HasPassword: true, TOTP: true, Telegram: 123456789}
+var person = v1.Person{ID: personID, Name: "Reza", Role: v1.RoleOperator, Origin: serverID, Version: 3,
+	Created: now - 86400*40, HasPassword: true, TOTP: true}
 
 var owner = v1.Person{ID: ownerID, Name: "Owner", Role: v1.RoleOwner, Origin: serverID, Version: 2,
 	Created: now - 86400*90, HasPassword: true, TOTP: true}
 
 var plan = v1.Plan{ID: planID, Name: "Monthly 50 GB", Kind: v1.PlanBase, Version: 1, Created: now - 86400*60,
-	Volume: 50 * gib, Duration: 30, Reset: v1.ResetNever, Start: v1.StartFirst, Profiles: 2, Cost: 10}
-
-var credit = v1.Credit{Agent: agentID, Balance: 140, Cap: ptr(40), ActiveUsers: 12, Plans: []string{planID, addonID}}
-
-var entry = v1.CreditEntry{ID: "f0e1d2c3b4a5469788796a5b4c3d2e1f", Time: now, Agent: agentID,
-	Kind: v1.CreditKindAdded, Units: 100, By: "sales", Order: "order-20261201-0042"}
+	Volume: 50 * gib, Duration: 30, Reset: v1.ResetNever, Start: v1.StartFirst, Profiles: 2}
 
 var job = v1.JobRef{Job: jobID}
 
@@ -101,7 +95,7 @@ var examples = map[string]ex{
 		Bans: []v1.Ban{{Channel: v1.ChannelInternet, Address: "203.0.113.9", Until: now + 3600, Bans: 2}}}},
 	"audit.get": {v1.IDParams{ID: "4d6f8a0c2e1b43d5a7c9e1f3b5d7a9c0"}, v1.AuditEntry{ID: "4d6f8a0c2e1b43d5a7c9e1f3b5d7a9c0",
 		Time: now, Caller: "panel", Channel: "panel", Person: ownerID, Role: v1.RoleOwner, Verb: "persons.set_role",
-		Target: agentID, Status: v1.StatusFailed, Code: "DRB-PERS-201", RequestID: "r-9a2b"}},
+		Target: personID, Status: v1.StatusFailed, Code: "DRB-PERS-201", RequestID: "r-9a2b"}},
 	"events.since": {v1.EventsSinceParams{Since: 1041, Limit: 100}, v1.Events{Next: 1043, Events: []v1.Event{
 		{Seq: 1042, Time: now, Kind: "connected", Node: v1.NodeLocal, Engine: v1.EngineOpenVPN, User: userID, Profile: profile1},
 		{Seq: 1043, Time: now + 60, Kind: "settings_rolled_back", Node: v1.NodeLocal, Engine: v1.EngineOpenVPN, Detail: "port"}}}},
@@ -181,19 +175,18 @@ var examples = map[string]ex{
 		Previous: &v1.Previous{Version: "1.0.1", Possible: false, Code: "DRB-UPD-201"}}},
 	"update.run":      {v1.VersionParams{Version: "1.1.1"}, job},
 	"update.rollback": {v1.NoParams{}, job},
-	"panel.update":    {v1.VersionParams{Version: "1.1.0"}, job},
 	"crl.fix":         {v1.NoParams{}, v1.CRLFixed{Revoked: 6, NextUpdate: now + 86400*30}},
 
-	"whoami":       {v1.NoParams{}, v1.Me{Person: &person, Role: v1.RoleAgent, Verbs: []string{"users.get", "users.list", "whoami"}}},
+	"whoami":       {v1.NoParams{}, v1.Me{Person: &person, Role: v1.RoleOperator, Verbs: []string{"users.get", "users.list", "whoami"}}},
 	"persons.list": {v1.NoParams{}, v1.Persons{Persons: []v1.Person{owner, person}}},
-	"persons.get":  {v1.PersonRef{Person: agentID}, person},
-	"persons.add": {v1.PersonsAddParams{Name: "Reza", Role: v1.RoleAgent, SetupLink: true},
-		v1.PersonAdded{Person: v1.Person{ID: agentID, Name: "Reza", Role: v1.RoleAgent, Origin: serverID, Version: 1, Created: now},
+	"persons.get":  {v1.PersonRef{Person: personID}, person},
+	"persons.add": {v1.PersonsAddParams{Name: "Reza", Role: v1.RoleOperator, SetupLink: true},
+		v1.PersonAdded{Person: v1.Person{ID: personID, Name: "Reza", Role: v1.RoleOperator, Origin: serverID, Version: 1, Created: now},
 			Setup: &v1.SetupCode{Code: "Zt7kQ2mW9xRb4nVc", Expires: now + 3600}}},
-	"persons.set_role": {v1.PersonsSetRoleParams{PersonRef: v1.PersonRef{Person: agentID, IfVersion: 3}, Role: v1.RoleOperator},
-		func() v1.Person { p := person; p.Role, p.Version = v1.RoleOperator, 4; return p }()},
-	"persons.disable": {v1.PersonRef{Person: agentID}, func() v1.Person { p := person; p.Disabled, p.Version = true, 4; return p }()},
-	"persons.remove":  {v1.PersonRef{Person: agentID}, v1.Removed{ID: agentID}},
+	"persons.set_role": {v1.PersonsSetRoleParams{PersonRef: v1.PersonRef{Person: personID, IfVersion: 3}, Role: v1.RoleViewer},
+		func() v1.Person { p := person; p.Role, p.Version = v1.RoleViewer, 4; return p }()},
+	"persons.disable": {v1.PersonRef{Person: personID}, func() v1.Person { p := person; p.Disabled, p.Version = true, 4; return p }()},
+	"persons.remove":  {v1.PersonRef{Person: personID}, v1.Removed{ID: personID}},
 	"persons.add_owner": {v1.PersonsAddOwnerParams{Name: "Owner", SetupLink: true},
 		v1.PersonAdded{Person: v1.Person{ID: ownerID, Name: "Owner", Role: v1.RoleOwner, Origin: serverID, Version: 1, Created: now},
 			Setup: &v1.SetupCode{Code: "Hq4vN8pX2kLm7tRz", Expires: now + 3600}}},
@@ -216,7 +209,7 @@ var examples = map[string]ex{
 	"users.list": {v1.UsersListParams{Search: "sara", Status: v1.UserActive, Page: 1, PerPage: 50},
 		v1.UsersPage{Users: []v1.User{user}, Total: 1, Page: 1, Pages: 1}},
 	"users.get": {v1.UserRef{User: userID}, user},
-	"users.create": {v1.UsersCreateParams{Name: "Sara", Owner: agentID, Plan: planID, Profiles: []v1.NewProfile{{}, {Name: "Phone"}}},
+	"users.create": {v1.UsersCreateParams{Name: "Sara", Plan: planID, Profiles: []v1.NewProfile{{}, {Name: "Phone"}}},
 		userWith(func(u *v1.User) { u.Version, u.Started, u.Created = 1, 0, now })},
 	"users.rename":       {v1.UsersRenameParams{UserRef: v1.UserRef{User: userID, IfVersion: 7}, Name: "Sara M."}, userWith(func(u *v1.User) { u.Version, u.Name = 8, "Sara M." })},
 	"users.set_volume":   {v1.UsersSetVolumeParams{UserRef: v1.UserRef{User: userID}, Volume: 100 * gib}, userWith(func(u *v1.User) { u.Version, u.Volume = 8, 100*gib })},
@@ -240,9 +233,9 @@ var examples = map[string]ex{
 		v1.ProfileFile{Profile: profile1, Name: "P1", Transport: v1.TransportUDP, File: "client\ndev tun\nproto udp\nremote vpn.example.com 1194\n"}},
 	"plans.list":   {v1.PlansListParams{Kind: v1.PlanBase}, v1.Plans{Plans: []v1.Plan{plan}}},
 	"plans.get":    {v1.PlanRef{Plan: planID}, plan},
-	"plans.create": {v1.PlansCreateParams{Name: "Monthly 50 GB", Kind: v1.PlanBase, Volume: 50 * gib, Duration: 30, Reset: v1.ResetNever, Start: v1.StartFirst, Profiles: 2, Cost: 10}, plan},
-	"plans.update": {v1.PlansUpdateParams{PlanRef: v1.PlanRef{Plan: planID, IfVersion: 1}, Cost: ptr(12)},
-		func() v1.Plan { p := plan; p.Version, p.Cost = 2, 12; return p }()},
+	"plans.create": {v1.PlansCreateParams{Name: "Monthly 50 GB", Kind: v1.PlanBase, Volume: 50 * gib, Duration: 30, Reset: v1.ResetNever, Start: v1.StartFirst, Profiles: 2}, plan},
+	"plans.update": {v1.PlansUpdateParams{PlanRef: v1.PlanRef{Plan: planID, IfVersion: 1}, Duration: ptr(60)},
+		func() v1.Plan { p := plan; p.Version, p.Duration = 2, 60; return p }()},
 	"plans.remove": {v1.PlanRef{Plan: planID}, v1.Removed{ID: planID}},
 
 	"usage.server": {v1.UsageServerParams{Hours: 2}, v1.ServerUsage{Node: v1.NodeLocal,
@@ -262,18 +255,7 @@ var examples = map[string]ex{
 		FreeAddresses: 231, Problems: []string{}}},
 
 	"users.addon": {v1.UsersAddonParams{UserRef: v1.UserRef{User: userID}, Plan: addonID},
-		v1.Addon{User: userWith(func(u *v1.User) { u.Version, u.Volume = 8, 60*gib }), Cost: 3, Balance: ptr(137)}},
-	"agents.credit_get":    {v1.AgentRef{Agent: agentID}, credit},
-	"agents.credit_ledger": {v1.AgentsCreditLedgerParams{AgentRef: v1.AgentRef{Agent: agentID}, Page: 1}, v1.CreditLedger{Entries: []v1.CreditEntry{entry}, Total: 1, Page: 1, Pages: 1}},
-	"agents.credit_add": {v1.AgentsCreditAddParams{AgentRef: v1.AgentRef{Agent: agentID}, Units: 100},
-		v1.CreditAdded{Entry: entry, Credit: credit}},
-	"agents.set_cap":   {v1.AgentsSetCapParams{AgentRef: v1.AgentRef{Agent: agentID}, Cap: ptr(40)}, credit},
-	"agents.set_plans": {v1.AgentsSetPlansParams{AgentRef: v1.AgentRef{Agent: agentID}, Plans: []string{planID, addonID}}, credit},
-
-	"buyers.create": {v1.BuyersCreateParams{Telegram: 987654321, Name: "Ali"}, v1.Person{ID: buyerID, Name: "Ali",
-		Role: v1.RoleBuyer, Origin: serverID, Version: 1, Created: now, Telegram: 987654321}},
-	"telegram.link": {v1.NoParams{}, v1.TelegramLink{URL: "https://t.me/darban_example_bot?start=Kd8sQ2vX7mP4", Expires: now + 600}},
-	"telegram.bind": {v1.TelegramBindParams{Code: "Kd8sQ2vX7mP4", Telegram: 123456789}, person},
+		userWith(func(u *v1.User) { u.Version, u.Volume = 8, 60*gib })},
 }
 
 const (
@@ -294,10 +276,8 @@ func groupOK(users ...string) v1.GroupResult {
 	return r
 }
 
-// botOnly are the verbs only the bot sends; rootOnly are root's over SSH. Every other verb's example comes from the
-// panel, with a session.
+// rootOnly are the verbs of root alone, over SSH. Every other verb's example comes from the panel, with a session.
 var (
-	botOnly  = map[string]bool{"buyers.create": true, "telegram.bind": true}
 	rootOnly = map[string]bool{"persons.add_owner": true, "persons.reset_password": true, "persons.reset_2fa": true}
 	// recheck are identity.NeedsRecheck's verbs; a test of api/v1 holds the examples to it.
 	recheck = map[string]bool{"account.password": true, "account.totp_enroll": true, "account.totp_disable": true,
@@ -315,11 +295,6 @@ func raw(v any) json.RawMessage {
 func request(name string, params any) v1.Request {
 	req := v1.Request{Verb: name, RequestID: "r-" + name, Params: raw(params)}
 	switch {
-	case botOnly[name] && name == "buyers.create":
-		req.Actor = &v1.Actor{Service: v1.RoleSales}
-		req.RequestID = "order-20261201-0042"
-	case botOnly[name]:
-		req.Actor = &v1.Actor{Telegram: 123456789}
 	case rootOnly[name]:
 	case name == "auth.login" || name == "auth.setup":
 	default:

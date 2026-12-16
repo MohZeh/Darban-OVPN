@@ -413,14 +413,14 @@ func TestCheckRefusesManifests(t *testing.T) {
 		edit func(string) string
 		want string
 	}{
-		"unknown key":   {func(s string) string { return strings.Replace(s, `"schema"`, `"extra": 1, "schema"`, 1) }, "unknown key"},
-		"key in case":   {func(s string) string { return strings.Replace(s, `"host"`, `"Host"`, 1) }, "differs only in case"},
-		"key twice":     {func(s string) string { return strings.Replace(s, `"host": "vpn1"`, `"host": "vpn1", "host": "x"`, 1) }, "twice"},
-		"schema":        {func(s string) string { return strings.Replace(s, `"schema": 1`, `"schema": 2`, 1) }, "schema this version does not know"},
-		"not JSON":      {func(string) string { return "{" }, "manifest.json is not valid"},
-		"identity":      {func(s string) string { return strings.Replace(s, `"identity": 1`, `"identity": 2`, 1) }, "identity directory of version 2"},
-		"credit":        {func(s string) string { return strings.Replace(s, `"credit": 0`, `"credit": 3`, 1) }, "credit ledger of version 3"},
-		"bad server ID": {func(s string) string { return strings.Replace(s, `"server_id": "`, `"server_id": "x`, 1) }, "server ID"},
+		"unknown key":     {func(s string) string { return strings.Replace(s, `"schema"`, `"extra": 1, "schema"`, 1) }, "unknown key"},
+		"key in case":     {func(s string) string { return strings.Replace(s, `"host"`, `"Host"`, 1) }, "differs only in case"},
+		"key twice":       {func(s string) string { return strings.Replace(s, `"host": "vpn1"`, `"host": "vpn1", "host": "x"`, 1) }, "twice"},
+		"schema":          {func(s string) string { return strings.Replace(s, `"schema": 1`, `"schema": 2`, 1) }, "schema this version does not know"},
+		"not JSON":        {func(string) string { return "{" }, "manifest.json is not valid"},
+		"identity":        {func(s string) string { return strings.Replace(s, `"identity": 1`, `"identity": 2`, 1) }, "identity directory of version 2"},
+		"a store no more": {func(s string) string { return strings.Replace(s, `"identity": 1`, `"credit": 1, "identity": 1`, 1) }, "unknown key"},
+		"bad server ID":   {func(s string) string { return strings.Replace(s, `"server_id": "`, `"server_id": "x`, 1) }, "server ID"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {

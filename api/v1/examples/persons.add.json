@@ -13,7 +13,7 @@
     },
     "params": {
       "name": "Reza",
-      "role": "agent",
+      "role": "operator",
       "setup_link": true
     }
   },
@@ -24,7 +24,7 @@
       "person": {
         "id": "9d3a7e1f5b2c48d6a0e4f7b1c3d5e826",
         "name": "Reza",
-        "role": "agent",
+        "role": "operator",
         "disabled": false,
         "origin": "7a5c3e1f9b8d46a2c0e4f6b8d1a3c5e7",
         "version": 1,

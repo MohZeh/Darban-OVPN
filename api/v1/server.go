@@ -218,7 +218,7 @@ const (
 // Job is one long-running job (G15): a refresh, a backup, a restore, an update. State is queued, running, done, failed,
 // partial or interrupted. Output is its last lines, never a token or a link's address. Percent is null when not known; Error is what a failed job
 // could not do, or what a partial one left undone; Code is a failed job's. Actor is who started it: "root",
-// "person:ID", "service:NAME", or for a job of the command line the user that ran sudo.
+// "person:ID", or for a job of the command line the user that ran sudo.
 // Facts are what the job found, by name, for the outcomes its result and code do not tell apart; absent when none
 // (cert.get: address, outcome, valid_until, counted, reason, retry_after; docs/design/jobs.md).
 type Job struct {
@@ -508,7 +508,7 @@ type RestorePreview struct {
 	Unverified    bool     `json:"unverified"`
 }
 
-// Release is a version of Darban or of the panel that the official release offers. Published is 0 when it is not known.
+// Release is a version of Darban that the official release offers. Published is 0 when it is not known.
 // RaisesDataFormat: going back from it to the version before is refused (data_format_newer).
 type Release struct {
 	Version          string `json:"version"`
@@ -548,7 +548,7 @@ type Updates struct {
 	Previous *Previous `json:"previous"`
 }
 
-// VersionParams are update.run's and panel.update's: a version the official release offers; never a URL.
+// VersionParams are update.run's: a version the official release offers; never a URL.
 type VersionParams struct {
 	Version string `json:"version"`
 }

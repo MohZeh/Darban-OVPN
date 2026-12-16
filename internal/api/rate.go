@@ -19,8 +19,8 @@ import (
 )
 
 // RateFile is the name, in Dir, of the rate limits: one bucket of tokens for each caller and each person, kept by a
-// hash of who it is. Each request of the panel and of the bot takes a token from its caller's bucket before anything
-// costly runs, and one from its person's after the check. Root has none.
+// hash of who it is. Each request of the panel takes a token from its caller's bucket before anything costly runs, and
+// one from its person's after the check. Root has none.
 const RateFile = "rate.json"
 
 const (
@@ -35,51 +35,39 @@ type rate struct {
 	PerSecond float64
 }
 
-// callerRate is each caller's: an address of the panel, or an actor of the bot, before the session or the person is
-// known.
+// callerRate is each caller's, an address of the panel, before the session or the person is known.
 var callerRate = rate{Burst: 60, PerSecond: 2}
 
-// personRates are each person's, by role, the tightest for buyers; sales is the bot's service identity.
+// personRates are each person's, by role, the tightest for viewers.
 var personRates = map[identity.Role]rate{
 	identity.Owner:    {Burst: 120, PerSecond: 4},
 	identity.Operator: {Burst: 120, PerSecond: 4},
 	identity.Viewer:   {Burst: 60, PerSecond: 2},
-	identity.Agent:    {Burst: 60, PerSecond: 1},
-	identity.Buyer:    {Burst: 20, PerSecond: 0.2},
-	identity.Sales:    {Burst: 60, PerSecond: 1},
 }
 
 func personRate(role identity.Role) rate {
 	if r, ok := personRates[role]; ok {
 		return r
 	}
-	return personRates[identity.Buyer]
+	return personRates[identity.Viewer]
 }
 
-// callerKey is who a request says it comes from, before the core knows who it is: the panel's address, or the bot's
-// actor. Root's is empty: root is not limited.
+// callerKey is who a request says it comes from, before the core knows who it is: the panel's address. Root's is empty:
+// root is not limited.
 func callerKey(way Way, req *v1.Request) string {
-	switch way {
-	case Socket:
-		if req.Session != nil {
-			return "panel-address:" + req.Session.Address
-		}
-		// auth.login and auth.setup: the address is in their params, read here only for the bucket; they are parsed
-		// strictly next, and a wrong one is refused there.
-		return "panel-address:" + preSessionAddress(req)
-	case Bot:
-		if req.Actor != nil {
-			return fmt.Sprintf("bot-actor:%d:%s", req.Actor.Telegram, req.Actor.Service)
-		}
+	if way != Socket {
+		return ""
 	}
-	return ""
+	if req.Session != nil {
+		return "panel-address:" + req.Session.Address
+	}
+	// auth.login and auth.setup: the address is in their params, read here only for the bucket; they are parsed
+	// strictly next, and a wrong one is refused there.
+	return "panel-address:" + preSessionAddress(req)
 }
 
-// personKey is the person of an admitted call, or the service.
+// personKey is the person of an admitted call.
 func personKey(c *Call) string {
-	if c.Request.Actor.Service != "" {
-		return "service:" + string(c.Request.Actor.Service)
-	}
 	return "person:" + c.Request.Actor.Person
 }
 
@@ -150,7 +138,7 @@ func (s *Service) takeN(key string, r rate, n float64) error {
 	var mine *bucket
 	kept := f.Buckets[:0]
 	for _, b := range f.Buckets {
-		// A bucket unused for an hour is full again (the slowest fills in 100 seconds), the same as none: it goes.
+		// A bucket unused for an hour is full again (the slowest fills in 30 seconds), the same as none: it goes.
 		if b.Key != hash && now-b.At > 3_600_000 {
 			continue
 		}

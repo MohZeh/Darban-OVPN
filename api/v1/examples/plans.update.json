@@ -10,7 +10,7 @@
     "params": {
       "plan": "3e7b1d9f2a4c46e8b0d5f3a7c9e1b240",
       "if_version": 1,
-      "cost": 12
+      "duration": 60
     }
   },
   "response": {
@@ -23,11 +23,10 @@
       "version": 2,
       "created": 1790899200,
       "volume": 53687091200,
-      "duration": 30,
+      "duration": 60,
       "reset": "never",
       "start": "first",
-      "profiles": 2,
-      "cost": 12
+      "profiles": 2
     }
   }
 }

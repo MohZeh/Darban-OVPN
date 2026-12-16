@@ -1,6 +1,6 @@
 # The machine interface: the frame (G8b)
 
-`darban-core api` is how the web panel, the bot and root's own scripts ask Darban for something: one JSON request in,
+`darban-core api` is how the web panel and root's own scripts ask Darban for something: one JSON request in,
 one JSON response out. The types, the verbs and the error codes are the contract in `api/v1` (G8a). This document is
 the frame around them (G8b, `internal/api`): the ways in, the one admission every request goes through, the request
 IDs, the rate limits, the audit, and the rule of a result. The verbs themselves, beyond the frame's own, come with G8c.
@@ -12,9 +12,12 @@ names it, and a body whose parts do not fit its way in is `bad_request`.
 
 | Way in | How | Channel | Who asks |
 | --- | --- | --- | --- |
-| sudo | `darban-core api`, run as root | `root` | root; the body sends no session, actor or recheck |
+| sudo | `darban-core api`, run as root | `root` | root; the body sends no session or recheck |
 | socket | one connection of `darban-api.socket`, from a process of the group `darban-api` or root | `panel` | the person of the session the panel sends |
-| bot | SSH as `darban-bot`, whose key runs only `darban-core api --bot`, through sudo | `telegram` | the actor the bot names, within the channel's ceiling |
+
+No request names who asks in a field of its own: `actor` is an unknown key, and is refused. A way in for other programs,
+each with its own access, is [#134](https://github.com/MohZeh/Darban-OVPN/issues/134); what such a program is, and what
+stays outside the core, is in `docs/design/core-boundary.md`.
 
 ### The panel's socket
 
@@ -43,37 +46,12 @@ is root or of the group `darban-api`. The panel writes one request, closes its s
 response. When the socket does not answer, the panel shows `core_unavailable` (DRB-CORE-501); the core never raises
 that code. These units are installed with the web panel.
 
-### The bot's SSH command (SSH-02)
-
-- A system account, `darban-bot`, with its password locked and no shell of its own to offer: `sshd` runs the forced
-  command whatever the client asks. G24 installs it, and tests the SSH side: no shell, no PTY, no `-L`, `-R` or `-D`.
-- Its one key, in `~darban-bot/.ssh/authorized_keys`, is the line `BotKeyLine` makes:
-  `restrict,command="sudo -n /usr/local/lib/darban/darban-core api --bot" <key> darban-bot`. `restrict` closes the
-  PTY, every forwarding, the agent and X11. A key with options or a comment of its own is refused.
-- `/etc/sudoers.d/darban-bot` lets the account run exactly that command, and keeps `SSH_ORIGINAL_COMMAND`, so the core
-  sees it:
-
-  ```text
-  Defaults:darban-bot env_keep += "SSH_ORIGINAL_COMMAND"
-  darban-bot ALL=(root) NOPASSWD: /usr/local/lib/darban/darban-core api --bot
-  ```
-
-- `darban-core api --bot` takes no other argument; runs only as root, started by sudo for `darban-bot` (`SUDO_UID`);
-  refuses, without reading anything, a non-empty `SSH_ORIGINAL_COMMAND` (a command the client asked for); and reads the
-  request from stdin alone. The account cannot use plain `darban-core api` to reach root's channel.
-- The channel is the account and the key. The `actor` a request names (a Telegram account, or the service `sales`) acts
-  only within the channel's ceiling, and with its own role. A Telegram account no person holds may do nothing.
-- Turning the channel off in the SSH menu closes it (`darban-core api access --channel telegram --open no`) and removes
-  the key (G24).
-
 ## Scopes and ceilings
 
 Every verb of the table (`internal/identity/policy.go`) needs one of five scopes: `read`, `manage`, `settings`,
 `network`, `admin`. Each channel but root's has a ceiling, the scopes it may use, kept in `/var/lib/darban/api/access.json`:
 
-- the panel: open, with every scope;
-- the bot: closed until root opens it, then `read`, `manage` and `settings`; `network` and `admin` only when root opens
-  them from the SSH menu.
+- the panel: open, with every scope.
 
 Only root writes the file (`darban-core api access`); no verb of the interface does, so the interface never changes
 its own access. A file that is there but cannot be read closes every channel but root's (H6). Root's channel has no
@@ -90,10 +68,10 @@ Every request goes through these steps, in this order, before any handler runs. 
 | 2 | The body is parsed strictly (H2): one JSON document, no unknown key, no key twice, no two keys that differ only in case, valid UTF-8, at most 1 MiB; its parts fit the way in. | `bad_request` |
 | 3 | The verb is one of the table. | `unknown_verb` |
 | 4 | The channel is open, and the verb's scope is within its ceiling. | `channel_not_allowed` |
-| 5 | The caller's rate limit: the panel's address, or the bot's actor. | `quota_exhausted` |
+| 5 | The caller's rate limit: the panel's address. | `quota_exhausted` |
 | 6 | The verb's params are parsed strictly, then checked. | `bad_request`, `invalid` |
-| 7 | Who asks: the panel's session (`internal/auth`), with the password again when the request sends it; the bot's actor; or root. | `session_expired`, `address_banned`, `bad_credentials`, `code_required`, `slow_down`, `role_forbidden` |
-| 8 | The one check of `internal/identity` (H3): the person as the directory holds them now, their role on this channel, the password again, and how far they reach. | `role_forbidden`, `never_from_telegram`, `reauth_required`, `not_available` |
+| 7 | Who asks: the panel's session (`internal/auth`), with the password again when the request sends it; or root. | `session_expired`, `address_banned`, `bad_credentials`, `code_required`, `slow_down`, `role_forbidden` |
+| 8 | The one check of `internal/identity` (H3): the person as the directory holds them now, their role on this channel, the password again, and how far they reach. | `role_forbidden`, `reauth_required`, `not_available` |
 | 9 | The person's rate limit, by role. | `quota_exhausted` |
 | 10 | The request ID. | `request_id_used`, `request_pending` |
 | 11 | The handler; what it did becomes `ok`, `partial` or `failed`. | the handler's |
@@ -108,8 +86,7 @@ The six verbs marked `recheck` in the table (`account.password`, `account.totp_e
 `persons.add`, `persons.remove`, `backup.set_key`) pass step 8 on the panel only with `Request.Rechecked`. Only
 `internal/auth` sets it, after it checked the password, and the current code when the person's TOTP is on, sent in the
 request's `recheck`. No JSON sets it: the field has no JSON name, and a body that names it is refused as an unknown key.
-A `recheck` sent with any other verb is `bad_request`, so the core never hashes a password for nothing. Through
-Telegram these verbs are `never_from_telegram`, whatever the ceiling.
+A `recheck` sent with any other verb is `bad_request`, so the core never hashes a password for nothing.
 
 ### Costly work after admission (B4-10)
 
@@ -121,10 +98,10 @@ internet.
 
 ## Request IDs
 
-A request may carry a `request_id` (1 to 64 letters, digits and `. _ : -`; for `sales`, the order ID). A retry with the
+A request may carry a `request_id` (1 to 64 letters, digits and `. _ : -`). A retry with the
 same ID acts once.
 
-- **Scope.** An ID is the caller's own: the channel and the actor (root, a person, the service `sales`, or, before a
+- **Scope.** An ID is the caller's own: the channel and the actor (root, a person, or, before a
   session, the panel's address). Two callers may use the same ID.
 - **Store.** `/var/lib/darban/api/requests.json`, root's only, read strictly and written whole (H6). Each request is
   kept by an HMAC-SHA256 of its caller and its ID, with an HMAC of its verb and its params, and its response. The key
@@ -167,11 +144,9 @@ Root has none.
 
 | Bucket | Size | Fills at |
 | --- | --- | --- |
-| a caller: the panel's address, or the bot's actor | 60 | 2 a second |
+| a caller: the panel's address | 60 | 2 a second |
 | an owner or an operator | 120 | 4 a second |
 | a viewer | 60 | 2 a second |
-| an agent, or the service `sales` | 60 | 1 a second |
-| a buyer | 20 | 1 every 5 seconds |
 
 A refusal is `quota_exhausted`, with `until`. A bucket unused for an hour is full again, and is dropped.
 

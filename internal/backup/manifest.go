@@ -33,9 +33,7 @@ type Member struct {
 //
 //   - identity: the identity directory, darban/identity, of identity.FormatVersion.
 //   - users: the users and the plans, users/<ID>.json and users/plans.json, of users.FormatVersion.
-//   - credit: the agents' credit and its ledger, darban/credit, of users.CreditFormat (G23).
 type Stores struct {
-	Credit   int `json:"credit"`
 	Identity int `json:"identity"`
 	Users    int `json:"users"`
 }
@@ -121,9 +119,6 @@ func (s *Stores) check() error {
 	}
 	if s.Users != 0 && s.Users != users.FormatVersion {
 		return refuse("the backup holds users of version %d, which this version cannot restore", s.Users)
-	}
-	if s.Credit != 0 && s.Credit != users.CreditFormat {
-		return refuse("the backup holds a credit ledger of version %d, which this version cannot restore", s.Credit)
 	}
 	return nil
 }

@@ -1,6 +1,6 @@
 # Users and profiles
 
-A user is what the owner sells or gives. A profile is the certificate of one of the user's devices: one certificate
+A user is whom the server serves. A profile is the certificate of one of the user's devices: one certificate
 for each device, and the number of profiles is the user's device limit. There is no `duplicate-cn`, so a second
 connection with the same profile ends the first. The code is `internal/users`; root reaches it over SSH with
 `darban-core users`, as the menu does.
@@ -30,7 +30,7 @@ connection with the same profile ends the first. The code is `internal/users`; r
 | --- | --- |
 | `id` | 128 random bits, as 32 hexadecimal digits. Global: no two servers make the same one. |
 | `name` | 1 to 64 characters of any script, renamable. Never used to find or merge a user. |
-| `owner` | None, or the ID of the person, an agent or a buyer, whose user it is. |
+| `owner` | None. Kept for the programs of #134: whose user it is. Nothing outside the core sets it or sees it today. |
 | `engine` | `openvpn`. A second VPN engine could be added later without changing the shared parts. |
 | `status` | `active`, or `suspended` (G10). |
 | `version` | Grows by one at each change of the user. |
@@ -64,7 +64,7 @@ enforces them, and a renewal (G10) resets the counted volume.
 
 `users.suspend` sets the user's `status` to `suspended`; `users.resume` sets it back to `active`. Nothing is revoked:
 every certificate stays valid, and a revoked or removed profile stays so after a resume. A suspended user still counts
-toward an agent's cap (docs/design/agent-credit.md). Suspending ends the user's open sessions and removes the open
+as an active one (below). Suspending ends the user's open sessions and removes the open
 links of their profiles at that moment; a resume brings no link back (B5-06).
 
 A new connection is refused by `bin/darban-ovpn-event`, which OpenVPN runs at each connection. It reads
@@ -76,6 +76,14 @@ that a suspension takes too), so the list needs no write for one. A file that is
 start with that line refuses nothing, so the script never holds up a connection for any other reason. It works only
 while the connection events are on in `server.conf`; a suspension on a server where they are off is `partial`.
 
+### Who is an active user
+
+`active` (`internal/users/active.go`) counts the active users of one owner, by one rule (`counts`): a user counts while
+at least one of their profiles is `active` and their days have not ended, suspended or not. No verb gives the number
+yet: #134 uses it for the cap of a program.
+
+### Names
+
 A free name, of a user or of a profile, never goes into a line of a profile's file: the file is built from the list
 of allowed directives (G4), and named by the common name, or offered under an ASCII-safe name (G5). A name with a line
 break, a carriage return or any other control character is refused before anything is written.
@@ -83,27 +91,35 @@ break, a carriage return or any other control character is refused before anythi
 ## Plans
 
 `plans.json` holds the plans, each with a random, global ID. A `base` plan gives a new user its volume, duration,
-reset, start and number of profiles; an `add-on` adds volume, days or profiles (G23). A plan's cost in the agents'
-units is kept with their credit, not in `plans.json` (docs/design/agent-credit.md). Either gives defaults only: the
-owner and operators change any user's values afterwards, and a user keeps them when the plan changes or goes.
+reset, start and number of profiles; an `add-on` adds volume, days or profiles. Either gives defaults only: the
+owner and operators change any user's values afterwards, and a user keeps them when the plan changes or goes. A plan has
+no price: a program that sells keeps the price itself, by the plan's ID (docs/design/core-boundary.md).
+
+### An add-on on a user
+
+`users.addon` puts an add-on on a user. Its volume and days are added to the limits the user has under the lock, never to
+those the caller last saw. A user without a volume limit has nothing to add volume to, and one without a time limit
+nothing to add days to: both are refused. Each profile it gives is a new certificate, named with the next of `P1`,
+`P2`...; such an add-on is refused for a suspended user. Everything is checked under the CA lock before any certificate is issued, and
+again under the users' lock when the user is written. The user, its limits and its new profiles are one write, so an
+add-on is on the user whole or not at all. A certificate issued before a write that failed is valid and no user's: the
+result is partial and names it.
 
 ## The verbs
 
 Every verb goes through the check of the identity directory with its channel (docs/design/identity-directory.md).
-Ownership limits every list and every lookup: an agent or a buyer reaches only the users they own, and any other is
-`not_found`, the same answer as for one that is not there. An agent makes a user only by selling one of their own from
-a plan the owner opened for them (`agents.set_plans`), each with its cost, which the sale takes from their units
-(G23, `docs/design/agent-credit.md`); an agent adds nothing to a user outside an add-on.
+Ownership limits every list and every lookup: a caller whose access is `own` reaches only the users they own, and any
+other is `not_found`, the same answer as for one that is not there. No role has that access today; the tests give it by
+hand, and #134 builds on it.
 
 | Verb | Who |
 | --- | --- |
-| `users.list`, `users.get` | owner, operator, viewer; agent and buyer their own |
-| `users.create` | owner, operator; `sales` through the bot, for a buyer; agent their own, from a plan opened for them (G23) |
-| `users.addon` | owner, operator; `sales` for a buyer; agent their own, with an add-on opened for them (G23) |
+| `users.list`, `users.get` | owner, operator, viewer |
+| `users.create`, `users.addon` | owner, operator |
 | `users.rename`, `users.set_volume`, `users.set_duration`, `users.set_start`, `users.set_reset` | owner, operator |
-| `profiles.rename`, `profiles.revoke` | owner, operator; agent and buyer their own |
+| `profiles.rename`, `profiles.revoke` | owner, operator |
 | `profiles.add`, `profiles.remove` | owner, operator |
-| `plans.list`, `plans.get` | owner, operator, viewer; agent their own (G23) |
+| `plans.list`, `plans.get` | owner, operator, viewer |
 | `plans.create`, `plans.update`, `plans.remove` | owner, operator |
 
 `users.list` searches by a user's ID, part of a name in any letter case, a profile's ID, or the ID of a share of a

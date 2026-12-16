@@ -74,7 +74,6 @@ var verbs = []Verb{
 	verb[NoParams, Updates]("update.list", AreaUpd),
 	verb[VersionParams, JobRef]("update.run", AreaUpd),
 	verb[NoParams, JobRef]("update.rollback", AreaUpd),
-	verb[VersionParams, JobRef]("panel.update", AreaUpd),
 	verb[NoParams, CRLFixed]("crl.fix", AreaVPN),
 	// G19a: persons and roles.
 	verb[NoParams, Me]("whoami", AreaPers),
@@ -123,17 +122,8 @@ var verbs = []Verb{
 	verb[NoParams, Addresses]("overview.addresses", AreaCore),
 	verb[NoParams, Attention]("overview.attention", AreaCore),
 	verb[NoParams, Health]("overview.health", AreaCore),
-	// G23: agent credit.
-	verb[UsersAddonParams, Addon]("users.addon", AreaUser),
-	verb[AgentRef, Credit]("agents.credit_get", AreaCred),
-	verb[AgentsCreditLedgerParams, CreditLedger]("agents.credit_ledger", AreaCred),
-	verb[AgentsCreditAddParams, CreditAdded]("agents.credit_add", AreaCred),
-	verb[AgentsSetCapParams, Credit]("agents.set_cap", AreaCred),
-	verb[AgentsSetPlansParams, Credit]("agents.set_plans", AreaCred),
-	// G24: the bot's channel.
-	verb[BuyersCreateParams, Person]("buyers.create", AreaPers),
-	verb[NoParams, TelegramLink]("telegram.link", AreaPers),
-	verb[TelegramBindParams, Person]("telegram.bind", AreaPers),
+	// G23: the add-ons.
+	verb[UsersAddonParams, User]("users.addon", AreaUser),
 }
 
 // Verbs are the names of every verb, sorted.

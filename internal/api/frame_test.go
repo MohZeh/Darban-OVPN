@@ -48,7 +48,7 @@ func TestARetryActsOnce(t *testing.T) {
 		again.RequestID != "order-1" || calls["hello"] != 1 {
 		t.Errorf("a retry: %+v, %+v, ran %d times", first, again, calls["hello"])
 	}
-	other := f.add(identity.Viewer, 0)
+	other := f.add(identity.Viewer)
 	if resp := ask(other, "hello", "order-1", `{}`); resp.Status != v1.StatusOK || calls["hello"] != 2 {
 		t.Errorf("the same ID of another caller is theirs: %+v, ran %d times", resp, calls["hello"])
 	}
@@ -174,32 +174,36 @@ func TestAStoreThatLacksAKeyIsNotEmpty(t *testing.T) {
 	}
 }
 
-// Rate limits: per caller and per person, the tightest for buyers, and none for root. A refusal says until when.
+// Rate limits: per caller and per person, the tightest for viewers, and none for root. A refusal says until when.
 func TestRateLimits(t *testing.T) {
 	f := newFixture(t)
-	buyer := f.add(identity.Buyer, 0)
-	r := personRates[identity.Buyer]
+	viewer := f.add(identity.Viewer)
+	r := personRates[identity.Viewer]
 	for role, other := range personRates {
-		if role != identity.Buyer && (other.Burst <= r.Burst || other.PerSecond <= r.PerSecond) {
-			t.Errorf("%s is not looser than a buyer: %+v", role, other)
+		if role != identity.Viewer && (other.Burst <= r.Burst || other.PerSecond <= r.PerSecond) {
+			t.Errorf("%s is not looser than a viewer: %+v", role, other)
 		}
 	}
 	calls := map[string]int{}
 	f.Handlers = map[string]Handler{"whoami": stub(calls), "persons.list": stub(calls)}
+	// Everyone here is at one address, whose own limit is looked at last.
+	address := callerRate
+	callerRate = rate{Burst: 1e9, PerSecond: 1e9}
+	t.Cleanup(func() { callerRate = address })
 	for i := range int(r.Burst) {
-		if resp := f.panel(buyer, "whoami", `{}`); resp.Status != v1.StatusOK {
+		if resp := f.panel(viewer, "whoami", `{}`); resp.Status != v1.StatusOK {
 			t.Fatalf("request %d: %+v", i+1, resp)
 		}
 	}
-	resp := f.panel(buyer, "whoami", `{}`)
+	resp := f.panel(viewer, "whoami", `{}`)
 	if resp.Code != code(t, "quota_exhausted") || resp.Until <= f.now.Unix() {
 		t.Errorf("one more: %+v", resp)
 	}
 	if resp := f.panel(f.owner, "whoami", `{}`); resp.Status != v1.StatusOK {
-		t.Errorf("another person is not limited by the buyer's: %+v", resp)
+		t.Errorf("another person is not limited by the viewer's: %+v", resp)
 	}
 	f.now = time.Unix(resp.Until, 0)
-	if resp := f.panel(buyer, "whoami", `{}`); resp.Status != v1.StatusOK {
+	if resp := f.panel(viewer, "whoami", `{}`); resp.Status != v1.StatusOK {
 		t.Errorf("after the wait: %+v", resp)
 	}
 	for i := range 300 {
@@ -209,6 +213,7 @@ func TestRateLimits(t *testing.T) {
 	}
 	// The caller's limit comes before the session is read: an address that sends too much is stopped before any
 	// session or password is looked at.
+	callerRate = address
 	stranger := member{token: strings.Repeat("cd", 32)}
 	var last v1.Response
 	for range int(callerRate.Burst) + 1 {

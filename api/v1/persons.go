@@ -1,16 +1,13 @@
 package v1
 
-// Persons, roles, sign-in and the person's own account: G19a, G19b, G23, G24 (#129, #126, #133, #134). The shapes
-// are those of internal/identity and internal/auth.
+// Persons, roles, sign-in and the person's own account: G19a and G19b (#129, #126). The shapes are those of
+// internal/identity and internal/auth.
 
-// Roles, and the service identity sales, which is no person.
+// The roles of a person.
 const (
 	RoleOwner    = "owner"
 	RoleOperator = "operator"
 	RoleViewer   = "viewer"
-	RoleAgent    = "agent"
-	RoleBuyer    = "buyer"
-	RoleSales    = "sales"
 )
 
 // Person is one person of the identity directory: never a password hash, a TOTP secret or a sign-in code.
@@ -24,11 +21,10 @@ type Person struct {
 	Created     int64  `json:"created"`
 	HasPassword bool   `json:"has_password"`
 	TOTP        bool   `json:"totp"`
-	Telegram    int64  `json:"telegram,omitempty"`
 }
 
-// Me is whoami's result: the person, or none for root and sales, the role, and the verbs the role may use on this
-// channel, built, sorted. The panel and the bot build their menus from it.
+// Me is whoami's result: the person, or none for root, the role, and the verbs the role may use on this
+// channel, built, sorted. A program builds its menus from it.
 type Me struct {
 	Person *Person  `json:"person,omitempty"`
 	Role   string   `json:"role"`
@@ -58,7 +54,6 @@ type PersonRef struct {
 type PersonsAddParams struct {
 	Name      string `json:"name"`
 	Role      string `json:"role"`
-	Telegram  int64  `json:"telegram,omitempty"`
 	SetupLink bool   `json:"setup_link,omitempty"`
 }
 
@@ -160,97 +155,4 @@ type Enrolment struct {
 // AccountTOTPConfirmParams are account.totp_confirm's: a code of the secret just enrolled.
 type AccountTOTPConfirmParams struct {
 	Code string `json:"code"`
-}
-
-// AgentRef names one agent.
-type AgentRef struct {
-	Agent string `json:"agent"`
-}
-
-// Credit is an agent's credit (G23): the balance in units, the optional cap on active users, how many are active,
-// and the plans opened for them.
-type Credit struct {
-	Agent       string   `json:"agent"`
-	Balance     int      `json:"balance"`
-	Cap         *int     `json:"cap"`
-	ActiveUsers int      `json:"active_users"`
-	Plans       []string `json:"plans"`
-}
-
-// AgentsCreditLedgerParams are agents.credit_ledger's: one agent's entries, the latest first, paged.
-type AgentsCreditLedgerParams struct {
-	AgentRef
-	Page    int `json:"page,omitempty"`
-	PerPage int `json:"per_page,omitempty"`
-}
-
-// Credit entry kinds.
-const (
-	CreditKindAdded    = "added"
-	CreditKindTaken    = "taken"
-	CreditKindReversed = "reversed"
-)
-
-// CreditEntry is one change of a balance. By is the person, or "sales"; Order is the order ID of sales.
-type CreditEntry struct {
-	ID    string `json:"id"`
-	Time  int64  `json:"time"`
-	Agent string `json:"agent"`
-	Kind  string `json:"kind"`
-	Units int    `json:"units"`
-	Plan  string `json:"plan,omitempty"`
-	User  string `json:"user,omitempty"`
-	By    string `json:"by"`
-	Order string `json:"order,omitempty"`
-}
-
-// CreditLedger is agents.credit_ledger's result.
-type CreditLedger struct {
-	Entries []CreditEntry `json:"entries"`
-	Total   int           `json:"total"`
-	Page    int           `json:"page"`
-	Pages   int           `json:"pages"`
-}
-
-// AgentsCreditAddParams are agents.credit_add's: units added. For sales the request's ID is the order ID.
-type AgentsCreditAddParams struct {
-	AgentRef
-	Units int `json:"units"`
-}
-
-// CreditAdded is agents.credit_add's result: the entry and the credit after it.
-type CreditAdded struct {
-	Entry  CreditEntry `json:"entry"`
-	Credit Credit      `json:"credit"`
-}
-
-// AgentsSetCapParams are agents.set_cap's: null for no cap.
-type AgentsSetCapParams struct {
-	AgentRef
-	Cap *int `json:"cap"`
-}
-
-// AgentsSetPlansParams are agents.set_plans's: the plans, base and add-on, the agent may sell.
-type AgentsSetPlansParams struct {
-	AgentRef
-	Plans []string `json:"plans"`
-}
-
-// BuyersCreateParams are buyers.create's, sales' only: a buyer on their first message, by the numeric from.id.
-type BuyersCreateParams struct {
-	Telegram int64  `json:"telegram"`
-	Name     string `json:"name"`
-}
-
-// TelegramLink is telegram.link's result: the one-time t.me link, valid for 10 minutes and usable once.
-type TelegramLink struct {
-	URL     string `json:"url"`
-	Expires int64  `json:"expires"`
-}
-
-// TelegramBindParams are telegram.bind's, the bot's only: the code of the link, and the numeric from.id of the
-// account that opened it, never a username.
-type TelegramBindParams struct {
-	Code     string `json:"code"`
-	Telegram int64  `json:"telegram"`
 }

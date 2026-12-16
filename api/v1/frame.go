@@ -14,24 +14,22 @@ import (
 // the type's own Validate when it has one.
 func Decode(data []byte, v any) error { return strictjson.Decode(data, v) }
 
-// Request is one request of the machine interface: one JSON document on stdin (sudo and the bot's SSH command) or
-// on the panel's socket. Who asks comes from the way in, never from the body alone: the panel adds the session of
-// the person it serves, the bot names its actor, and root over sudo sends neither.
+// Request is one request of the machine interface: one JSON document on stdin (sudo) or on the panel's
+// socket. Who asks comes from the way in, never from the body alone: the panel adds the session of the person it
+// serves, and root over sudo sends none.
 //
 // No field of a request carries the state of the server as the caller sees it: the core reads that itself, under
 // its lock, every time (N30-13). A request has no field that says the password was checked again: Recheck carries
 // the password itself, and only the core decides.
 type Request struct {
 	Verb string `json:"verb"`
-	// RequestID makes a retried request act once (G8b). For sales it is the order ID, so a payment acts once.
+	// RequestID makes a retried request act once (G8b).
 	RequestID string `json:"request_id,omitempty"`
 	// Session is the panel's: the core session token of the person signed in, and where they came from.
 	Session *Session `json:"session,omitempty"`
 	// Recheck is the password again, with the current code when the person's TOTP is on, for the verbs that need it
 	// (account.password, account.totp_enroll, account.totp_disable, persons.add, persons.remove, backup.set_key).
 	Recheck *Recheck `json:"recheck,omitempty"`
-	// Actor is the bot's: the Telegram account that wrote, or the service identity sales.
-	Actor *Actor `json:"actor,omitempty"`
 	// Params are the verb's own, an object of the type Lookup(Verb).Params gives; {} for a verb without any.
 	Params json.RawMessage `json:"params"`
 }
@@ -56,14 +54,7 @@ type Recheck struct {
 	Code     string `json:"code,omitempty"`
 }
 
-// Actor is who writes through the bot: a Telegram account by its numeric ID, or the service identity "sales".
-// Exactly one of the two.
-type Actor struct {
-	Telegram int64  `json:"telegram,omitempty"`
-	Service  string `json:"service,omitempty"`
-}
-
-// Validate is the frame's own check, after Decode: a verb, params that are an object, and at most one way in.
+// Validate is the frame's own check, after Decode: a verb, params that are an object, and a channel that is one.
 func (r *Request) Validate() error {
 	if r.Verb == "" {
 		return errors.New("no verb")
@@ -71,18 +62,12 @@ func (r *Request) Validate() error {
 	if p := bytes.TrimSpace(r.Params); len(p) == 0 || p[0] != '{' {
 		return errors.New("params is not an object")
 	}
-	if r.Session != nil && r.Actor != nil {
-		return errors.New("a request comes from the panel or from the bot, not both")
-	}
 	if r.Session != nil {
 		switch r.Session.Channel {
 		case ChannelLocal, ChannelVPN, ChannelInternet:
 		default:
 			return fmt.Errorf("no channel %q", r.Session.Channel)
 		}
-	}
-	if r.Actor != nil && (r.Actor.Telegram == 0) == (r.Actor.Service == "") {
-		return errors.New("an actor is a Telegram ID or a service, exactly one")
 	}
 	return nil
 }

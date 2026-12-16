@@ -11,7 +11,7 @@
    which make sure every file it sourced comes from one install. Every other module only defines functions.
 4. A change whose title is a refactor ("refactor: ..." or "refactor(scope): ...") keeps the same set of functions as
    the commit it starts from: code moved between files, nothing gained or lost. This needs that commit and the
-   title: TITLE='refactor: ...' python3 scripts/check-modules.py <base>. Without them, only 1, 2, 3 and 5 run.
+   title: TITLE='refactor: ...' python3 scripts/check-modules.py <base>. Without them, all the others run.
 5. What only OpenVPN has is used only behind the engine boundary: lib/darban/engine.sh and the modules it owns,
    lib/darban/sessions.sh and lib/darban/pki.sh. Anywhere else in the manager, outside comments, none of these
    appears: Easy-RSA, the management interface (mgmt_*), the parsing of its status (connected_rows,
@@ -23,6 +23,10 @@
    /dev/tty. The calls are found by name in each body, outside comments, quoted text and here-documents; a function
    called by a name held in a variable is not followed. --self-test plants such calls, two deep among them, and
    fails unless each is caught and the reads from files, here-strings and pipes are not.
+7. The core runs the VPN server and sells nothing (docs/design/core-boundary.md). In the files of CORE, tests and
+   comments included, no word of selling (SALES) appears, no "telegram" and no panel's name, whole or as a part of a
+   name in code (AgentCredit, agent_credit). CORE_ALLOWED is the whole list of the lines where one stands for something
+   else, each with its reason; an entry that no line needs any more is a problem too. --self-test plants such words.
 """
 import collections
 import os
@@ -360,6 +364,73 @@ def action_problems(files):
     return problems
 
 
+CORE = ('api', 'internal', 'lib', 'bin', 'cmd')
+SALES = {'agent', 'agents', 'buyer', 'buyers', 'seller', 'sellers', 'reseller', 'resellers', 'sale', 'sales', 'credit',
+         'credits', 'balance', 'balances', 'price', 'prices', 'invoice', 'invoices', 'wallet', 'wallets'}
+OTHERS = {'telegram', 'webpanel'}
+# The words of a name: agent_credit, AgentCredit and agentCredit are each "agent" and "credit".
+WORD = re.compile(r'[A-Z]+(?![a-z])|[A-Z]?[a-z]+')
+RETIRED = re.compile(r'DRB-(?:AUTH-305|PERS-203|CRED-[0-9]{3})\b')
+EVERY_LINE = re.compile('')
+# (file, the lines of it, the words, why). The words are those the lines may hold, and no other.
+CORE_ALLOWED = [
+    ('api/v1/CHANGES.md', EVERY_LINE, SALES | OTHERS, 'the history of the contract, which says what was removed and when'),
+    ('api/v1/errors.go', RETIRED, SALES | OTHERS, 'the retired rows of the error table, which is append only'),
+    ('api/v1/testdata/codes.txt', RETIRED, SALES | OTHERS, 'the same rows'),
+    ('bin/darban-backup-send', EVERY_LINE, {'telegram'}, 'it sends a backup to Telegram'),
+    ('lib/darban/delivery.sh', EVERY_LINE, {'telegram'}, 'the screens that set that up'),
+    ('lib/darban/paths.sh', re.compile('^DELIVERY_SENDERS='), {'telegram'}, 'the senders of a backup'),
+    ('bin/darban', re.compile('^  backup-send  '), {'telegram'}, 'the help of that command'),
+    ('internal/linkd/page.go', EVERY_LINE, {'agent'}, 'the User-Agent of a browser'),
+    ('internal/linkd/server.go', re.compile('User-Agent'), {'agent'}, 'the User-Agent of a browser'),
+    ('internal/backup/formats.go', re.compile(r'^\t3: \{'), {'credit'}, 'data format 3, as it was'),
+    ('internal/backup/backup_test.go', re.compile('"a store no more"'), {'credit'}, 'a test that format 3 is refused'),
+    ('internal/backup/format3_test.go', EVERY_LINE, {'agents', 'credit'}, 'a test that format 3 is refused'),
+    ('internal/api/api_test.go', re.compile('"agents", "buyers", "telegram"'), {'agents', 'buyers', 'telegram'},
+     'a test that no removed verb is listed'),
+]
+
+
+def core_files():
+    for folder in CORE:
+        for path in sorted((ROOT / folder).rglob('*')):
+            if path.is_file():
+                try:
+                    yield path.relative_to(ROOT).as_posix(), path.read_text(encoding='utf-8')
+                except UnicodeDecodeError:
+                    continue
+
+
+def core_problems(files, allowed):
+    """No word of selling, no "telegram" and no panel's name in the core, but where the list allows it."""
+    problems = []
+    needed = set()
+    for path, text in files:
+        for number, line in enumerate([path, *text.splitlines()]):
+            words = {word.lower() for word in WORD.findall(line.replace('WebPanel', 'Webpanel'))} & (SALES | OTHERS)
+            for entry, (where, lines, may, _) in enumerate(allowed):
+                if where == path and words & may and lines.search(line):
+                    needed.add(entry)
+                    words -= may
+            if words:
+                place = f'{path}:{number}' if number else f'{path}: its name'
+                problems.append(f'{place}: says {", ".join(sorted(words))}: the core sells nothing and knows no program that '
+                                f'uses it by name (docs/design/core-boundary.md)')
+    for entry, (where, lines, _, why) in enumerate(allowed):
+        if entry not in needed:
+            problems.append(f'CORE_ALLOWED: no line of {where} needs "{lines.pattern}" ({why}) any more: remove the entry')
+    return problems
+
+
+CORE_SELF_TEST = [
+    ('internal/planted.go', 'type AgentRef struct{}\nvar maxCredit = 1\n// the buyer pays\nconst a = "insufficient_credit"\n'
+                            '// a User-Agent\nfunc Telegram() {}\n// Darban-WebPanel\n'),
+    ('lib/agent.sh', 'echo fine\n'),
+    ('lib/clean.sh', '# Salesforce, accredited, rebalanced, the web panel and an agenda are other words.\n'),
+    ('lib/sender.sh', 'SENDERS=(telegram)\nSENDERS=(telegram sales)\n'),
+]
+
+
 SELF_TEST = {
     'lib/ui.sh': '''ask() {
     read -r -p "$1" REPLY
@@ -406,6 +477,24 @@ EOF
 }
 
 
+def core_self_test():
+    """A planted word of selling is caught, alone or in a name; a word that only holds one is not."""
+    allowed = [('lib/sender.sh', re.compile('^SENDERS='), {'telegram'}, 'planted'),
+               ('lib/gone.sh', EVERY_LINE, {'agent'}, 'planted')]
+    problems = core_problems(CORE_SELF_TEST, allowed)
+    wanted = ['internal/planted.go:1: says agent', 'internal/planted.go:2: says credit', 'internal/planted.go:3: says buyer',
+              'internal/planted.go:4: says credit', 'internal/planted.go:5: says agent', 'internal/planted.go:6: says telegram',
+              'internal/planted.go:7: says webpanel', 'lib/agent.sh: its name: says agent', 'lib/sender.sh:2: says sales:',
+              'CORE_ALLOWED: no line of lib/gone.sh']
+    failed = [want for want in wanted if not any(problem.startswith(want) for problem in problems)]
+    if len(problems) != len(wanted):
+        failed.append(f'{len(problems)} problems, not {len(wanted)}: {problems}')
+    for problem in failed:
+        print(f'ERROR: self-test: {problem}', file=sys.stderr)
+    print(f'Self-test of the check of the core: {len(wanted)} planted; {len(failed)} problem(s).')
+    return 1 if failed else 0
+
+
 def self_test():
     """A planted prompt two calls deep, and a read, select and /dev/tty, are caught; reads from files are not."""
     problems = action_problems(SELF_TEST)
@@ -427,7 +516,7 @@ def self_test():
 
 def main():
     if sys.argv[1:] == ['--self-test']:
-        return self_test()
+        return self_test() | core_self_test()
     base = sys.argv[1] if len(sys.argv) > 1 else ''
     title = os.environ.get('TITLE', '').strip().splitlines()[0:1]
     title = title[0] if title else ''
@@ -438,6 +527,7 @@ def main():
     problems += global_problems(files)
     problems += engine_problems(files)
     problems += action_problems(files)
+    problems += core_problems(core_files(), CORE_ALLOWED)
     compared = 'not compared with a base'
     if base and not re.fullmatch(r'0+', base) and REFACTOR.match(title):
         before = base_functions(base)

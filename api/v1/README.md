@@ -19,16 +19,21 @@ Decided by the owner on 2026-12-06:
 - **From `v1.1.0` on,** nothing that exists changes: no field, type, verb, name or meaning. The contract only grows,
   with new verbs, new optional fields and new codes. A change that cannot be made that way is a new version, `v2`.
 
+## What belongs here
+
+The contract is how another program uses the VPN server. It has no cost, no customer and no chat account: a program that
+sells or chats keeps those itself. [The boundary of the core](../../docs/design/core-boundary.md) says what is inside,
+what is outside, and how to decide where something new goes.
+
 ## The frame
 
 One request is one JSON document (`Request`), and it gets one answer (`Response`).
 
 - `verb` names the verb and `params` holds its parameters, of the type `Lookup(verb).Params` gives (`{}` when it
   has none).
-- `request_id` makes a retried request act once. For `sales` it is the order ID.
+- `request_id` makes a retried request act once.
 - Who asks comes from the way in. The panel adds `session` (the core session token, the channel and the address
-  from its own connection). The bot adds `actor` (`{"telegram": <from.id>}` or `{"service": "sales"}`). Root over
-  `sudo` sends neither.
+  from its own connection). Root over `sudo` sends none. A request cannot name who asks: `actor` is an unknown key.
 - `recheck` is the password again, with the current code when the person's TOTP is on, for the six verbs that need
   it. No request has a field that says the password was checked; only the core decides that.
 - No request carries the state of the server as the caller sees it. The core reads it under its lock every time.
@@ -62,8 +67,9 @@ The table is `Errors` in [errors.go](errors.go). Every code is `DRB-<AREA>-<NNN>
   internal fault.
 - `204` is `not_found` in every area, and nothing else. It is also the answer for an object the caller does not own.
   A verb's `not_found` is that of its area (`Verb.Area`).
-- Each row says which refusals of the core it stands for now: a Go error, a status of the commands of `darban`, or
-  "reserved" with the group that will raise it.
+- Each row says which refusals of the core it stands for now: a Go error, a status of the commands of `darban`,
+  "reserved" with the group that will raise it, or "retired" with the issue that removed what raised it. A retired code
+  is never raised again and never used for something else.
 - To add a code: a new row in `errors.go` and a new line in `testdata/codes.txt`, in the same pull request, with
   the next free number of its range.
 

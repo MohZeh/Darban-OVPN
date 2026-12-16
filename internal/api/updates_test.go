@@ -20,7 +20,7 @@ func TestWhatCanBeUpdatedTo(t *testing.T) {
 	previous := `,{"kind":"previous","fields":{"version":"1.0.1","possible":"no"}}`
 	srv.answer = doc("update list", "ok", 0, "null", versions("new", "1796082600")+release+previous)
 	var got v1.Updates
-	result(t, srv.panel(srv.add(identity.Operator, 0), "update.list", `{}`), &got)
+	result(t, srv.panel(srv.add(identity.Operator), "update.list", `{}`), &got)
 	if got.Current != "1.1.0" || got.State != v1.UpdatesNew || got.Checked != 1796082600 ||
 		!slices.Equal(got.Offered, []v1.Release{{Version: "1.1.1", Published: 1796076000}}) ||
 		got.Previous == nil || *got.Previous != (v1.Previous{Version: "1.0.1", Code: "DRB-UPD-201"}) {
@@ -82,7 +82,7 @@ func TestAnUpdateAndTheWayBackAreJobs(t *testing.T) {
 	refused("update.rollback", `{}`, "data_format_newer", "previous_version", "data_format_newer", "DRB-UPD-201")
 	refused("update.rollback", `{}`, "conflict", "change_waiting", "conflict", code(t, "conflict"))
 	refused("update.rollback", `{}`, "unavailable", "restore_unfinished", "unavailable", code(t, "unavailable"))
-	operator := srv.add(identity.Operator, 0)
+	operator := srv.add(identity.Operator)
 	for verb, params := range map[string]string{"update.run": `{"version":"1.1.1"}`, "update.rollback": `{}`} {
 		want(t, verb+" by an operator", "role_forbidden", srv.panel(operator, verb, params))
 	}

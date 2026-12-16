@@ -18,16 +18,15 @@ type View struct {
 	Created     int64  `json:"created"`
 	HasPassword bool   `json:"has_password"`
 	TOTP        bool   `json:"totp"`
-	Telegram    int64  `json:"telegram,omitempty"`
 }
 
 func (p *Person) view() View {
 	return View{ID: p.ID, Name: p.Name, Role: p.Role, Disabled: p.Disabled, Origin: p.Origin, Version: p.Version,
-		Created: p.Created, HasPassword: p.Password != nil, TOTP: p.TOTP != nil && p.TOTP.Active, Telegram: p.Telegram}
+		Created: p.Created, HasPassword: p.Password != nil, TOTP: p.TOTP != nil && p.TOTP.Active}
 }
 
-// Me is the answer of whoami: the person (none for Sales), the role, and the verbs they may use on this channel, so
-// the panel and the bot build their menus from the core's table.
+// Me is the answer of whoami: the person, the role, and the verbs they may use on this channel, so a program builds its
+// menus from the core's table.
 type Me struct {
 	Person *View    `json:"person,omitempty"`
 	Role   Role     `json:"role"`
@@ -85,7 +84,6 @@ func (s *Store) Get(req Request, id string) (View, error) {
 type NewPerson struct {
 	Name      string
 	Role      Role
-	Telegram  int64
 	SetupLink bool
 }
 
@@ -103,7 +101,7 @@ func (s *Store) Add(req Request, in NewPerson) (View, *SetupCode, error) {
 		if !IsPersonRole(in.Role) {
 			return fmt.Errorf("%w: %q is not a role of a person", ErrInvalid, in.Role)
 		}
-		p, err := s.newPerson(dir, in.Name, in.Role, in.Telegram)
+		p, err := s.newPerson(dir, in.Name, in.Role)
 		if err != nil {
 			return err
 		}
@@ -119,20 +117,10 @@ func (s *Store) Add(req Request, in NewPerson) (View, *SetupCode, error) {
 	return out, code, err
 }
 
-func (s *Store) newPerson(dir *directory, name string, role Role, telegram int64) (*Person, error) {
+func (s *Store) newPerson(dir *directory, name string, role Role) (*Person, error) {
 	name, err := cleanName(name)
 	if err != nil {
 		return nil, err
-	}
-	if telegram < 0 {
-		return nil, fmt.Errorf("%w: a Telegram ID is a positive number", ErrInvalid)
-	}
-	if telegram != 0 {
-		for _, other := range dir.Persons {
-			if other.Telegram == telegram {
-				return nil, ErrTelegramUsed
-			}
-		}
 	}
 	if s.Origin == nil {
 		return nil, fmt.Errorf("%w: no server ID to record as the origin", ErrInvalid)
@@ -145,8 +133,7 @@ func (s *Store) newPerson(dir *directory, name string, role Role, telegram int64
 	if err != nil {
 		return nil, err
 	}
-	return &Person{ID: id, Name: name, Role: role, Origin: origin, Version: 1, Created: s.now().Unix(),
-		Telegram: telegram}, nil
+	return &Person{ID: id, Name: name, Role: role, Origin: origin, Version: 1, Created: s.now().Unix()}, nil
 }
 
 // setup gives p a new first sign-in code, which replaces any earlier one, and returns it.
@@ -257,7 +244,7 @@ func (s *Store) AddOwner(req Request, name, password string, setupLink bool) (Vi
 		}
 	}
 	err := s.write(req, "persons.add_owner", func(dir *directory, _ Decision) error {
-		p, err := s.newPerson(dir, name, Owner, 0)
+		p, err := s.newPerson(dir, name, Owner)
 		if err != nil {
 			return err
 		}

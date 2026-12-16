@@ -59,7 +59,7 @@ func whoami(s *Service, c *Call) (Outcome, error) {
 	out := v1.Me{Role: string(me.Role), Verbs: s.reachable(c, me.Verbs)}
 	if p := me.Person; p != nil {
 		out.Person = &v1.Person{ID: p.ID, Name: p.Name, Role: string(p.Role), Disabled: p.Disabled, Origin: p.Origin,
-			Version: p.Version, Created: p.Created, HasPassword: p.HasPassword, TOTP: p.TOTP, Telegram: p.Telegram}
+			Version: p.Version, Created: p.Created, HasPassword: p.HasPassword, TOTP: p.TOTP}
 	}
 	return Outcome{Result: &out}, nil
 }

@@ -82,7 +82,7 @@ same screens and texts as before; its refusal is now a failure there too, and re
 1. **Every job has an ID, an actor and a generation.** The ID is 32 hexadecimal digits. All three are in the job's
    file (`internal/jobs`).
    - **The actor** of a job started through the machine interface is who the check accepted: `person:ID` (the panel's
-     session, or the bot's actor), `service:NAME`, or `root` (no verb that starts a job is open to root's channel of
+     session), or `root` (no verb that starts a job is open to root's channel of
      the interface now: root starts one with `darban job start`). `darban-core api` passes it as `job start --actor`, an
      option before the `--` that every word of a request follows, so no body can set it. A job of the command line is
      the user that ran `sudo`, or `root`; no such name holds a colon. `jobs.get` gives it (`actor`), and the unit of
@@ -159,8 +159,8 @@ Taken in this order, never the other way round, and never twice in a process:
    each take the CA lock, and its pending record is the mark of a change not yet confirmed or rolled back, as the journal
    is of a restore. Confirm and rollback holding the same lock is what lets only one of them end a change.
 5. **The users' lock and the identity lock** (`$USERS_DIR.lock`, `$IDENTITY_FILE.lock`): taken by `darban-core` around each
-   write of the users, their profiles, the plans, the agents' credit and the persons, and by a restore (`restore_locked`)
-   around what it puts back; the merge of the credit (`darban-core users credit-merge`) takes the users' lock itself. Always inside the CA lock, or by a command that needs none. The attempts lock of a channel of the panel's
+   write of the users, their profiles, the plans and the persons, and by a restore (`restore_locked`)
+   around what it puts back. Always inside the CA lock, or by a command that needs none. The attempts lock of a channel of the panel's
    sign-in (`attempts-CHANNEL.json.lock`, `internal/auth`) comes just before the identity lock: a sign-in holds it while
    it checks the password, and takes the identity lock inside it, and nothing else.
 6. **The lock of the link files**, `links_locked` (`$LINK_DIR/.lock`): the innermost of the manager's. The link service

@@ -39,8 +39,8 @@ func (e *engine) End(id string) error {
 	return node.ErrNoConn
 }
 
-// server is a fixture with a host of its own: two agents, a user of each, and darban's commands answered by a fake
-// that keeps what it was asked.
+// server is a fixture with a host of its own: two persons whose access is Own (own), a user of each, and
+// darban's commands answered by a fake that keeps what it was asked.
 type server struct {
 	*fixture
 	engine       *engine
@@ -58,7 +58,11 @@ func newServer(t *testing.T) *server {
 	generous(t)
 	dir := t.TempDir()
 	srv := &server{fixture: f, engine: &engine{}}
-	srv.mine, srv.theirs = f.add(identity.Agent, 0), f.add(identity.Agent, 0)
+	srv.mine, srv.theirs = f.add(identity.Operator), f.add(identity.Operator)
+	f.Handlers = map[string]Handler{}
+	for name, h := range handlers {
+		f.Handlers[name] = own(h, srv.mine.id, srv.theirs.id)
+	}
 	usersDir := filepath.Join(dir, "users")
 	if err := os.MkdirAll(usersDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -81,11 +85,13 @@ func newServer(t *testing.T) *server {
 		owner   string
 		profile string
 	}{{&srv.sara, "Sara", srv.mine.id, saraProfile}, {&srv.omid, "Omid", srv.theirs.id, omidProfile}} {
-		made, err := f.Host.Users.Create(by, users.NewUser{Name: u.name, Owner: u.owner, Profiles: []users.NewProfile{{ID: u.profile}}})
+		made, err := f.Host.Users.Create(by, users.NewUser{Name: u.name, Profiles: []users.NewProfile{{ID: u.profile}}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		*u.to = made.ID
+		// Nothing outside sets whose a user is: the store's own file does, until #134.
+		srv.set(made.ID, func(file map[string]any) { file["owner"] = u.owner })
 	}
 	srv.engine.conns = []node.Conn{
 		{ID: "17", Name: saraProfile, Transport: "udp", Address: "198.51.100.23", VPNAddress: "10.8.0.14", Since: 1796077800,
@@ -150,7 +156,7 @@ func TestSessionsAreTheCallersOwn(t *testing.T) {
 	result(t, srv.panel(srv.mine, "sessions.list", `{}`), &list)
 	if len(list.Sessions) != 1 || list.Sessions[0].User != srv.sara || list.Sessions[0].Node != "local" ||
 		list.Sessions[0].Engine != "openvpn" || list.Sessions[0].Address != "198.51.100.23" {
-		t.Errorf("an agent's sessions: %+v", list)
+		t.Errorf("the caller's own sessions: %+v", list)
 	}
 	result(t, srv.panel(srv.owner, "sessions.list", `{}`), &list)
 	if len(list.Sessions) != 2 {
@@ -194,7 +200,7 @@ func TestSharesAreTheCallersOwn(t *testing.T) {
 	var list v1.Shares
 	result(t, srv.panel(srv.mine, "shares.list", `{}`), &list)
 	if len(list.Shares) != 1 || list.Shares[0].ID != saraLink || list.Shares[0].Transport != "tcp" || list.Shares[0].URL != "" {
-		t.Errorf("an agent's shares: %+v", list)
+		t.Errorf("the caller's own shares: %+v", list)
 	}
 	result(t, srv.panel(srv.owner, "shares.list", fmt.Sprintf(`{"profile":%q}`, omidProfile)), &list)
 	if len(list.Shares) != 1 || list.Shares[0].User != srv.omid || list.Shares[0].Transport != "udp" {
@@ -305,7 +311,7 @@ func TestEventsAreTheCallersOwn(t *testing.T) {
 	var got v1.Events
 	result(t, srv.panel(srv.mine, "events.since", `{"since":0}`), &got)
 	if len(got.Events) != 2 || got.Events[0].Seq != 1 || got.Events[1].Seq != 4 || got.Next != 4 {
-		t.Errorf("an agent's events: %+v", got)
+		t.Errorf("the caller's own events: %+v", got)
 	}
 	result(t, srv.panel(srv.owner, "events.since", `{"since":1,"limit":2}`), &got)
 	if len(got.Events) != 2 || got.Events[0].Seq != 2 || got.Events[1].Detail != "port" || got.Next != 3 {

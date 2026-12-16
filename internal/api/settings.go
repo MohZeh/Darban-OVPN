@@ -386,13 +386,10 @@ func (h *Host) startJob(c *Call, kind string, args ...string) (Outcome, error) {
 		Partial: unread(partial, kind, "the job was started, but its ID is not known: see jobs.list")}, nil
 }
 
-// jobActor is who asks, as a job keeps it: the person, the service, or root.
+// jobActor is who asks, as a job keeps it: the person, or root.
 func jobActor(a identity.Actor) string {
-	switch {
-	case a.Person != "":
+	if a.Person != "" {
 		return "person:" + a.Person
-	case a.Service != "":
-		return "service:" + string(a.Service)
 	}
 	return "root"
 }

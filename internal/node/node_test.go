@@ -31,7 +31,7 @@ func (f *fake) End(id string) error {
 	return ErrNoConn
 }
 
-// owners: p1 and p2 are user u1's, of the agent a1; p3 is u2's, of the owner; p9 is no user's.
+// owners: p1 and p2 are user u1's, whom a1 owns; p3 is u2's, whom nobody owns; p9 is no user's.
 func owners(profile string) (string, string, bool) {
 	switch profile {
 	case "p1", "p2":
@@ -42,8 +42,8 @@ func owners(profile string) (string, string, bool) {
 	return "", "", false
 }
 
-func all(string, bool) bool               { return true }
-func agent(person string, held bool) bool { return held && person == "a1" }
+func all(string, bool) bool             { return true }
+func own(person string, held bool) bool { return held && person == "a1" }
 
 func newFake() (*Node, *fake) {
 	f := &fake{conns: []Conn{
@@ -76,9 +76,9 @@ func TestEverySessionNamesItsNodeAndEngine(t *testing.T) {
 
 func TestACallerSeesOnlyTheSessionsItReaches(t *testing.T) {
 	n, _ := newFake()
-	list, _ := n.Sessions(owners, agent, "", "")
+	list, _ := n.Sessions(owners, own, "", "")
 	if len(list) != 2 || list[0].Profile != "p1" || list[1].Profile != "p2" {
-		t.Errorf("an agent sees %+v, want only p1 and p2", list)
+		t.Errorf("a caller who reaches only their own sees %+v, want only p1 and p2", list)
 	}
 	list, _ = n.Sessions(owners, all, "", "p3")
 	if len(list) != 1 || list[0].ID != "9" {
@@ -102,21 +102,21 @@ func TestAnEngineThatCannotSayIsAnError(t *testing.T) {
 // now gone, or another caller's, ends nothing.
 func TestEndReadsTheSessionsAgainFirst(t *testing.T) {
 	n, f := newFake()
-	if _, err := n.End(owners, agent, "9"); !errors.Is(err, ErrNoConn) {
+	if _, err := n.End(owners, own, "9"); !errors.Is(err, ErrNoConn) {
 		t.Errorf("another's session: %v, want ErrNoConn", err)
 	}
-	if _, err := n.End(owners, agent, "4"); !errors.Is(err, ErrNoConn) {
+	if _, err := n.End(owners, own, "4"); !errors.Is(err, ErrNoConn) {
 		t.Errorf("a session of no user: %v, want ErrNoConn", err)
 	}
 	if len(f.ended) != 0 {
 		t.Fatalf("ended %v", f.ended)
 	}
-	c, err := n.End(owners, agent, "3")
+	c, err := n.End(owners, own, "3")
 	if err != nil || c.Name != "p1" || len(f.ended) != 1 {
 		t.Fatalf("own session: %v %+v %v", err, c, f.ended)
 	}
 	// The caller still lists 3, but it has ended since.
-	if _, err := n.End(owners, agent, "3"); !errors.Is(err, ErrNoConn) {
+	if _, err := n.End(owners, own, "3"); !errors.Is(err, ErrNoConn) {
 		t.Errorf("a session that ended since: %v, want ErrNoConn", err)
 	}
 	if len(f.ended) != 1 {

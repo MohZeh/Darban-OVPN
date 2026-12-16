@@ -7,7 +7,7 @@
 scr_users() {
     # Menu 2: the users, a page at a time. A number opens one; any other text searches by a name, part of one, a
     # user's ID or a profile's; > and < turn the pages.
-    local search='' page=1 pages=1 total=0 data kind id state count owner name n
+    local search='' page=1 pages=1 total=0 data kind id state count name n
     local -a ids=() find=()
     users_ready || true
     info 'A user is a person. Each of its profiles is one device, with a certificate of its own.'
@@ -21,7 +21,7 @@ scr_users() {
         ids=()
         n=0
         say
-        while IFS=$'\t' read -r kind id state count owner name; do
+        while IFS=$'\t' read -r kind id state count name; do
             case $kind in
                 user)
                     if (( n == 0 )); then printf '  %s     %-28s %-9s %s%s\n' "$C_BOLD" USER PROFILES STATE "$C_RESET" || true; fi
@@ -85,7 +85,7 @@ users_limit_text() {
 }
 scr_user() {
     # scr_user <ID>: one user, its profiles, and what can be done with them.
-    local user=$1 data kind id state owner plan volume reset duration start started version name uname='' limits rc
+    local user=$1 data kind id state plan volume reset duration start started version name uname='' limits rc
     local -a profiles=() pnames=() pstates=()
     while :; do
         if ! data=$(users_core get --id "$user" 2>&1); then
@@ -93,14 +93,14 @@ scr_user() {
             return 1
         fi
         profiles=() pnames=() pstates=()
-        while IFS=$'\t' read -r kind id state owner plan volume reset duration start started version name; do
+        while IFS=$'\t' read -r kind id state plan volume reset duration start started version name; do
             if [[ $kind == user ]]; then
                 uname=$name
                 limits=$(users_limit_text "$volume" "$reset" "$duration" "$start" "$started")
             fi
         done <<<"$data"
         # A profile's line: profile ID STATUS CA_ID NAME.
-        while IFS=$'\t' read -r kind id state owner name; do
+        while IFS=$'\t' read -r kind id state _ name; do
             if [[ $kind == profile ]]; then profiles+=("$id") pstates+=("$state") pnames+=("$name"); fi
         done <<<"$data"
         clear_screen
