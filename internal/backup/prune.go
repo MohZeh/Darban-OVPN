@@ -105,7 +105,7 @@ func Value(path, archive, field string, stdout io.Writer) error {
 	values := map[string]string{
 		"archive": m.Archive, "archive_sha256": m.ArchiveSHA256, "ca_fingerprint": m.CAFingerprint,
 		"content": m.Content, "created": m.Created, "encryption": m.Encryption, "host": m.Host,
-		"schema": strconv.Itoa(m.Schema), "sequence": strconv.FormatUint(m.Sequence, 10), "server_id": m.ServerID,
+		"recipient": m.Recipient, "schema": strconv.Itoa(m.Schema), "sequence": strconv.FormatUint(m.Sequence, 10), "server_id": m.ServerID,
 		"tool": m.Tool, "version": m.Version,
 	}
 	value, known := values[field]

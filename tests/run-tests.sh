@@ -8183,7 +8183,8 @@ SH
 
     # A mistake in the command is exit 2, before anything is read.
     for args in user 'user create' 'user rename Kian' 'user add-days Kian abc' 'user add-days Kian 0' 'user create A --bogus' 'user create A B' \
-        'profile add' 'profile revoke x' 'profile share x --protocol ftp' 'profile rename a' 'expiring --days x' 'expiring now' '--json user create A'; do
+        'profile add' 'profile revoke x' 'profile share x --protocol ftp' 'profile rename a' 'expiring --days x' 'expiring now' 'backup' 'backup set-key' 'backup set-key age1x' 'backup set-key AGE-SECRET-KEY-1X' "backup set-key $AGE_KEY --caller sales" \
+        "backup set-key $AGE_KEY --user x" 'crl' 'crl fix now' 'crl fix --yes --days 1' '--json user create A'; do
         out=$(mgr $args); rc_is "usage: $args" 2 "$?"
     done
     has 'it shows how the commands are used' 'Usage: darban user create' "$(mgr user)"
@@ -12352,6 +12353,113 @@ test_g17_settings_that_were_not_checked_never_build_the_rules() {
     cmp -s "$E/cfg/blocked.v4" "$E/blocked.before"; rc_is 'the blocked destinations are as they were' 0 "$?"
     cmp -s "$E/cfg/config" "$E/config.before"; rc_is 'the settings file is as it was' 0 "$?"
     lacks 'nothing claims the rules are back' 'so the previous rules were put back' "$out"
+}
+
+# ---------- G18: backup and the blocklist through the machine interface ----------
+api_run() { DARBAN_CALLER=api bash "$E/manager.sh" "$@" 2>"$E/api.err" </dev/null; }
+test_g18_the_backup_key_without_the_menu() {
+    # darban backup set-key writes the key, when it was set and who set it, by their ID; the same key again changes
+    # nothing. A private key is refused, and repeated nowhere.
+    local out rc conf=$E/cfg/backup.conf other who=0123456789abcdef0123456789abcdef before
+    template_server
+    other=age1$(printf 'p%.0s' $(seq 1 58))
+    out=$(cli_stdout backup set-key "$AGE_KEY" --json); rc=$?
+    rc_is 'a key is set' 0 "$rc"
+    [[ $(json_at 'd["command"] + " " + d["status"] + " " + d["records"][0]["kind"]' <<<"$out") == 'backup set-key ok backup_key' ]]; rc_is 'its document has the key' 0 "$?"
+    [[ $(json_at 'd["records"][0]["fields"]["fingerprint"]' <<<"$out") =~ ^SHA256:[0-9a-f]{12}$ ]]; rc_is 'by a short fingerprint' 0 "$?"
+    has 'the key is kept' "BACKUP_RECIPIENT=$AGE_KEY" "$(cat "$conf")"
+    has 'with who set it' 'BACKUP_KEY_BY=root' "$(cat "$conf")"
+    has 'the file is for root only' 'mode 600' "mode $(stat -c %a "$conf")"
+    out=$(mgr status)
+    has 'Diagnostics say when it was set, and by whom' 'by root' "$(grep 'The backup key is SHA256:' <<<"$out")"
+    lacks 'the first key is no change' 'The backup key was changed' "$out"
+    before=$(cat "$conf")
+    cli_stdout backup set-key "$AGE_KEY" --caller "panel:$who" --json >/dev/null; rc_is 'the same key again' 0 "$?"
+    [[ $(cat "$conf") == "$before" ]]; rc_is 'changes nothing' 0 "$?"
+    : > "$STUB_LOG"
+    cli_stdout backup set-key "$other" --caller "panel:$who" --json >/dev/null; rc_is 'another key from the panel' 0 "$?"
+    has 'is kept' "BACKUP_RECIPIENT=$other" "$(cat "$conf")"
+    has 'with the ID of the person' "BACKUP_KEY_BY=person:$who" "$(cat "$conf")"
+    has 'and the key it replaced, by its fingerprint' 'BACKUP_KEY_REPLACED=SHA256:' "$(cat "$conf")"
+    has 'Diagnostics warn of it' "by person:$who" "$(grep 'The backup key was changed' <<<"$(mgr status)")"
+    sed -i 's/^BACKUP_KEY_CHANGED=.*/BACKUP_KEY_CHANGED=1700000000/' "$conf"
+    out=$(mgr status)
+    lacks 'for a week' 'The backup key was changed' "$out"
+    has 'then they only name it' 'The backup key is SHA256:' "$out"
+    before=$(cat "$conf")
+    out=$(mgr backup set-key "AGE-SECRET-KEY-1$(printf 'Q%.0s' $(seq 1 58))"); rc_is 'a private key is refused' 2 "$?"
+    lacks 'and not repeated' 'QQQQ' "$out"
+    [[ $(cat "$conf") == "$before" ]]; rc_is 'the key stays' 0 "$?"
+    # A file of v1.0, with the key only: nothing is said of when, and the same key reads 0.
+    backup_key_set
+    lacks 'a key with no time says nothing' 'The backup key is SHA256:' "$(mgr status)"
+    out=$(cli_stdout backup set-key "$AGE_KEY" --json)
+    [[ $(json_at 'd["records"][0]["fields"]["changed"]' <<<"$out") == 0 ]]; rc_is 'and 0 as the time' 0 "$?"
+}
+test_g18_a_new_key_makes_a_new_automatic_backup() {
+    # The newest backup opens only with the key it was locked for: after a change of the key the daily one makes another,
+    # though nothing else changed, and then none again.
+    local other
+    template_server
+    backup_key_set
+    other=age1$(printf 'p%.0s' $(seq 1 58))
+    mgr backup-auto daily >/dev/null
+    has 'a first backup' 'made 1' "made $(backups)"
+    has 'its manifest names the key by a fingerprint' 'SHA256:' "$(manifest_value recipient)"
+    lacks 'and not the key' "$AGE_KEY" "$(cat "$E/pki-backups/latest.manifest.json")"
+    mgr backup-auto daily >/dev/null
+    has 'none when nothing changed' 'made 1' "made $(backups)"
+    cli_stdout backup set-key "$other" >/dev/null; rc_is 'another key' 0 "$?"
+    has 'which makes no backup by itself' 'made 1' "made $(backups)"
+    : > "$STUB_LOG"
+    mgr backup-auto daily >/dev/null
+    has 'the next daily one makes it' 'made 2' "made $(backups)"
+    grep -q -- "age -r $other -o " "$STUB_LOG"; rc_is 'locked for the new key' 0 "$?"
+    mgr backup-auto daily >/dev/null
+    has 'once' 'made 2' "made $(backups)"
+}
+test_g18_the_blocklist_is_fixed_without_a_question() {
+    local out rc serial
+    serial=$(serial_of "$PKI/issued/alice.crt")
+    printf '4\nalice\nalice\n0\n' | FAIL_GENCRL=1 bash "$E/manager.sh" >/dev/null 2>&1
+    out=$(FAIL_GENCRL=1 bash "$E/manager.sh" crl fix --json 2>/dev/null </dev/null); rc=$?
+    rc_is 'a repair that fails' 1 "$rc"
+    [[ $(json_at 'd["status"] + " " + d["reason"]' <<<"$out") == 'failed unavailable' ]]; rc_is 'is unavailable' 0 "$?"
+    out=$(cli_stdout crl fix --json); rc=$?
+    rc_is 'the repair' 0 "$rc"
+    ok_if 'the CRL lists the client' crl_lists "$CRL" "$serial"
+    [[ $(json_at '[r["fields"]["what"] for r in d["records"] if r["kind"] == "repair"][0]' <<<"$out") == crl ]]; rc_is 'it says what it repaired' 0 "$?"
+    [[ $(json_at '[r["fields"]["revoked"] for r in d["records"] if r["kind"] == "crl"][0]' <<<"$out") == "$(crl_count "$CRL")" ]]; rc_is 'and how many the list has' 0 "$?"
+    [[ $(json_at 'int([r["fields"]["next_update"] for r in d["records"] if r["kind"] == "crl"][0]) > 1700000000' <<<"$out") == True ]]; rc_is 'and until when it holds' 0 "$?"
+    out=$(cli_stdout crl fix --json); rc_is 'a second one has nothing to do' 0 "$?"
+    [[ $(json_at '[r["fields"]["what"] for r in d["records"] if r["kind"] == "repair"][0]' <<<"$out") == none ]]; rc_is 'and says so' 0 "$?"
+    has 'a person reads it too' 'The blocklist lists' "$(mgr crl fix)"
+}
+test_g18_a_request_of_the_interface_never_finishes_a_restore() {
+    # A restore stopped half way: the interface is refused, with a word that says why, and nothing moves; the command
+    # line finishes it first, as before.
+    local out rc before cmd
+    backed_up_server
+    out=$(api_run job start backup.now --json); rc_is 'a backup job with a key starts' 0 "$?"
+    rm -rf "$E/varlib/jobs"
+    mv "$E/cfg/backup.conf" "$E/backup.conf.saved"
+    out=$(api_run job start backup.now --json); rc_is 'without a key no job is made' 1 "$?"
+    [[ $(json_at 'd["reason"] + " " + d["records"][0]["fields"]["word"]' <<<"$out") == 'unavailable no_key' ]]; rc_is 'and it says why' 0 "$?"
+    has 'no job is there' 'No job' "$(mgr job list)"
+    mv "$E/backup.conf.saved" "$E/cfg/backup.conf"
+    : > "$PKI/old-pki"
+    printf '2\n' | DARBAN_TEST_RESTORE_STOP=2 bash "$E/manager.sh" restore "$E/backup.tar" --ca-fingerprint "$(ca_fp)" >/dev/null 2>&1; rc_is 'a restore stops half way' 99 "$?"
+    before=$(cat "$E/varlib/restore.journal")
+    for cmd in 'crl fix' "backup set-key $AGE_KEY" 'user create Nima' 'profile end-link x'; do
+        out=$(api_run $cmd --json); rc=$?
+        rc_is "refused: $cmd" 1 "$rc"
+        [[ $(json_at 'd["reason"] + " " + d["records"][0]["fields"]["word"]' <<<"$out") == 'unavailable restore_unfinished' ]]; rc_is "with the word: $cmd" 0 "$?"
+    done
+    out=$(api_run job start backup.now --json); rc_is 'no backup is made meanwhile' 1 "$?"
+    [[ $(json_at 'd["records"][0]["fields"]["word"]' <<<"$out") == restore_unfinished ]]; rc_is 'for the same reason' 0 "$?"
+    [[ $(cat "$E/varlib/restore.journal") == "$before" ]]; rc_is 'the restore is where it stopped' 0 "$?"
+    mgr crl fix >/dev/null
+    ok_if 'the command line finishes it first' test ! -e "$E/varlib/restore.journal"
 }
 
 # RUN_TESTS_EXTRA=<file>: more tests, for Lint's checks of this runner itself.

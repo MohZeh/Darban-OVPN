@@ -322,7 +322,7 @@ func TestEveryVerbThatActsKnowsADeadCommand(t *testing.T) {
 		{"shares.end", fmt.Sprintf(`{"share":%q}`, key)},
 		{"settings.set", `{"changes":[{"key":"link_hours","value":"6"}]}`},
 		{"settings.apply", plan}, {"settings.confirm", plan}, {"dns.refresh", `{}`}, {"geo.refresh", `{}`},
-		{"cert.get", `{}`},
+		{"cert.get", `{}`}, {"backup.now", `{}`}, {"crl.fix", `{}`},
 	}
 	for i, c := range verbs {
 		resp := srv.withID(srv.owner, c.verb, c.verb, c.params)
@@ -390,6 +390,8 @@ func TestHowACommandEnds(t *testing.T) {
 		"echo d; exit 3": {"d\n", false, true},
 		"echo d":         {"d\n", false, true},
 		"true":           {"", false, true},
+		// darban knows a request of the interface from root's own command.
+		"echo $DARBAN_CALLER": {"api\n", false, true},
 	} {
 		out, err := runCommand("/bin/sh", "-c", script)
 		if string(out) != want.out || errors.Is(err, errNotRun) != want.notRun || (err == nil) != want.ok {

@@ -71,7 +71,8 @@ func (w Way) Channel() identity.Channel {
 
 // Service is the frame on one server.
 type Service struct {
-	// Dir holds the frame's own stores: access.json, rate.json, requests.json and requests.key, audit.jsonl.
+	// Dir holds the frame's own stores: access.json, rate.json, requests.json and requests.key, audit.jsonl,
+	// downloads.json.
 	Dir      string
 	Identity *identity.Store
 	Auth     *auth.Service
@@ -169,7 +170,7 @@ type Handler func(s *Service, c *Call) (Outcome, error)
 var readOnly = map[string]bool{"hello": true, "whoami": true, "audit.list": true, "audit.get": true, "jobs.list": true,
 	"jobs.get": true, "status": true, "events.since": true, "sessions.list": true, "shares.list": true,
 	"settings.get": true, "settings.pending": true, "dns.lists": true, "plans.list": true, "plans.get": true,
-	"agents.credit_get": true, "agents.credit_ledger": true}
+	"agents.credit_get": true, "agents.credit_ledger": true, "backup.list": true, "backup.download_part": true}
 
 var (
 	requestIDForm = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`)

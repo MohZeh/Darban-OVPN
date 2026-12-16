@@ -207,3 +207,29 @@ why, and that the panel agreed. Additions are written here too. After `v1.1.0` t
   and `partial` when some are not, with `partial` naming what is left. A group counts against the person's rate limit as
   one request for each user, and is refused whole with `quota_exhausted` when the bucket is short. There is no group
   revoke and no group renew. This is an addition; the panel's agreement is asked in the pull request.
+
+## 2026-12-16
+
+- G18 part 1 (#125), the backups and the blocklist. One verb is added, `backup.download_part`, with its types
+  `DownloadPartParams` (`download`, `offset`) and `DownloadPart` (`download`, `offset`, `size`, `data` in base64), and the
+  constant `DownloadPartSize` (512 KiB): an answer is one JSON document of at most 1 MiB, so the bytes of a backup need a
+  way out, and a backup of a large server is larger than one answer. Its row of the policy table is that of
+  `backup.download`: the owner, no password again. `backup.now`, `backup.list`, `backup.download`, `backup.set_key` and
+  `crl.fix` have handlers now; no field of theirs changed.
+- `backup.download` was said to be served once. It is now read by `backup.download_part`, by the person who asked for it
+  only, as often as they ask until `expires` (10 minutes); a person has at most four open, and a fifth ends their oldest.
+  The next part starts at `offset` plus the length of `data`, and the last one ends at `size`; check the whole against
+  `sha256`. A backup that was pruned meanwhile, or an ID past its time, is `not_found`, and a file that was replaced or
+  damaged is `conflict`: begin again from `backup.list`. An offset outside the file is `invalid`. The rate limits are the
+  usual ones: on `quota_exhausted`, wait until `until` and ask for the same offset. A part is not kept for a retry of its
+  `request_id` (`request_id_used`): ask again without one, or with a new one.
+- `backup.set_key`: a key that is not a public key of age, checksum included, or is a private key, is `invalid`, and is not
+  repeated. The key that is already set changes nothing; its `changed` is 0 when it was set before the time was written
+  down. No backup is made by it: offer `backup.now` next.
+- `crl.fix`: a connection of a revoked client that could not be ended is a `partial` with `what` `session`, and links or
+  files that could not be deleted one with `links`, as in `profiles.revoke`.
+- `unavailable` (DRB-CORE-203) is answered to every verb that runs a command of `darban` on the users, their profiles, the
+  backups' key or the blocklist while a restore is unfinished. Until now such a request finished the restore first, which
+  may stop OpenVPN for minutes. The last word of `detail` says why: `restore_unfinished`, and for `backup.now` also
+  `no_key` (no backup key is set) and `no_age` (the package age is not installed).
+- No code is added, and no type changed. These are additions; the panel's agreement is asked in the pull request.

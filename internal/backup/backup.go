@@ -29,8 +29,11 @@ darban-core backup COMMAND [options]: the archives of the CA (lib/darban/backup.
            directory, in the backup when it is there; --users is the users' folder: each user's file and the
            plans, in the backup when they are there; --credit is the agents' credit, in the backup when it is
            there.
-  outer --inner JSON --archive FILE --encryption recipient|passphrase
-           prints the manifest kept beside an encrypted archive
+  outer --inner JSON --archive FILE --encryption recipient|passphrase [--recipient KEY]
+           prints the manifest kept beside an encrypted archive; --recipient is the public key it is locked with, whose
+           fingerprint goes in the manifest
+  fingerprint --key KEY
+           prints the short fingerprint of a public key
   check --archive TAR --stage DIR
            checks every member against the closed list and the manifest inside, and only then writes them into
            the empty folder DIR; prints key=value lines
@@ -261,6 +264,9 @@ func run(args []string, stdout, stderr io.Writer) error {
 		opt["credit"] = flags.String("credit", "", "")
 	case "outer":
 		str("inner", "archive", "encryption")
+		opt["recipient"] = flags.String("recipient", "", "")
+	case "fingerprint":
+		str("key")
 	case "check":
 		str("archive", "stage")
 		scratch = flags.Bool("scratch", false, "")
@@ -278,7 +284,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return errUsage
 	}
 	for n, v := range opt {
-		if *v == "" && n != "made" && n != "identity" && n != "users" && n != "credit" {
+		if *v == "" && n != "made" && n != "identity" && n != "users" && n != "credit" && n != "recipient" {
 			return errUsage
 		}
 	}
@@ -293,7 +299,10 @@ func run(args []string, stdout, stderr io.Writer) error {
 		if o("encryption") != "recipient" && o("encryption") != "passphrase" {
 			return errUsage
 		}
-		return Outer(o("inner"), o("archive"), o("encryption"), stdout)
+		return Outer(o("inner"), o("archive"), o("encryption"), o("recipient"), stdout)
+	case "fingerprint":
+		_, err := fmt.Fprintln(stdout, KeyFingerprint(o("key")))
+		return err
 	case "check":
 		if *scratch {
 			return CheckScratch(o("archive"), o("stage"), stdout)

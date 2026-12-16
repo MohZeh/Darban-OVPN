@@ -36,6 +36,8 @@ Usage: darban user create NAME [--plan ID] [--volume BYTES] [--days N] [--reset 
        darban profile link PROFILE [--protocol auto|udp|tcp] [--lifetime SECONDS] [--user USER]
        darban profile end-link LINK
        darban expiring [--days N]
+       darban backup set-key KEY [--caller CALLER]
+       darban crl fix
 Add --json to any of them for one JSON document instead of text (also: darban list --json, darban status --json).
 USER is a user's ID, or its name when exactly one user has it; PROFILE is a profile's ID, or, with --user, its name in that
 user's profiles. Revoking and removing a profile are permanent, so they need --yes.
@@ -43,6 +45,9 @@ Suspending a user refuses all their profiles at connect, ends their sessions and
 nothing; resuming lets the profiles that are not revoked connect again, and brings no link back.
 A group is 1 to 50 users, each by ID and once, under one lock; each user has a result of its own, and the exit status is 3 when
 any of them is not done.
+KEY is the public key the next backups are locked with, as age-keygen prints it: age1 and 58 more characters. The private
+key stays on your own computer. "crl fix" publishes the blocklist again and finishes a revocation that stopped half way, as
+darban repair-crl does, and asks nothing.
 PERSON is an agent's or a buyer's ID. CALLER is for the machine interface: who asked, checked again as it checked them:
 root (the default), sales, panel:PERSON or telegram:PERSON. An agent sells their own user from a plan opened for them,
 and puts an add-on opened for them on one of their own users; both cost them the plan's units.
@@ -64,7 +69,8 @@ cli_allow() {
     done
 }
 cli_parse() {
-    # cli_parse <user|profile|expiring> [argument]...: reads the command line into CLI_COMMAND (words, as the JSON says it),
+    # cli_parse <user|profile|batch|backup|crl|expiring> [argument]...: reads the command line into CLI_COMMAND (words, as
+    # the JSON says it),
     # CLI_REF, CLI_NAME, CLI_NUMBER, CLI_USER_REF, CLI_PLAN, CLI_VOLUME, CLI_DAYS, CLI_RESET, CLI_START, CLI_PROTOCOL,
     # CLI_OWNER, CLI_PROFILE_NAME, CLI_CALLER, CLI_ADDON, CLI_JSON and CLI_YES. Before anything is read or changed: says what is wrong, with the usage, and returns 2.
     local group=$1 verb='' arg value
@@ -188,6 +194,16 @@ cli_parse() {
             cli_allow || return 2
             (( ${#words[@]} == 1 )) || { cli_bad 'profile end-link takes the ID of the link.'; return 2; }
             CLI_REF=${words[0]} ;;
+        'backup set-key')
+            cli_allow caller || return 2
+            (( ${#words[@]} == 1 )) || { cli_bad 'backup set-key takes the public key.'; return 2; }
+            # The word is not repeated: it may be the private key, pasted by mistake.
+            valid_age_key "${words[0]}" || { cli_bad 'backup set-key takes a public key of age: age1 and 58 more letters and digits. Never give the private key.'; return 2; }
+            case $CLI_CALLER in ''|root|panel:*) ;; *) cli_bad 'The backup key is set by root or from the panel.'; return 2 ;; esac
+            CLI_REF=${words[0]} ;;
+        'crl fix')
+            cli_allow || return 2
+            (( ${#words[@]} == 0 )) || { cli_bad 'crl fix takes no argument.'; return 2; } ;;
         expiring)
             cli_allow days || return 2
             (( ${#words[@]} == 0 )) || { cli_bad 'expiring takes no argument.'; return 2; }
@@ -405,6 +421,39 @@ cli_do_profile_end_link() {
     if ! link_meta "$LINK_DIR/$CLI_REF.meta"; then warn 'No open link has this ID: it may have ended already.'; return "$ACT_NOT_FOUND"; fi
     act_link_cancel "$LINK_DIR/$CLI_REF.meta" "$LM_NAME"
 }
+cli_do_backup_set_key() {
+    local who=root
+    if [[ $CLI_CALLER == panel:* ]]; then
+        who=person:${CLI_CALLER#panel:}
+        # The audit names the person too: this process is root's, with no sudo user (audit, lib/ui.sh).
+        DARBAN_JOB_ACTOR=$who
+    fi
+    act_backup_set_key "$CLI_REF" "$who"
+}
+cli_do_crl_fix() {
+    # What darban repair-crl does, with no question: a session of a revoked client that only a restart of OpenVPN would
+    # end is an open_session record, as in profile revoke. Records: those of act_repair_crl, open_session <name>, partial
+    # links, and crl <certificates it lists> <when it must be renewed> of the CRL published now.
+    local data='' rc=0 end line serials next count=0
+    local -a lines=()
+    capture_records data act_repair_crl || rc=$?
+    ca_unlock
+    # Nothing was repaired: the reason is said above.
+    if (( rc != 0 && rc != ACT_PARTIAL )); then return "$ACT_UNAVAILABLE"; fi
+    if [[ -n $data ]]; then mapfile -t lines <<<"$data"; fi
+    for line in "${lines[@]}"; do
+        if [[ $line != target$'\t'* ]]; then printf '%s\n' "$line" >&3; continue; fi
+        end=0
+        act_session_end "${line#target$'\t'}" || end=$?
+        if (( end == ACT_PARTIAL )); then record open_session "${line#target$'\t'}"; fi
+    done
+    if (( rc == ACT_PARTIAL )); then record partial links - 'the blocklist is whole, but some links or files of revoked clients could not be deleted: run it again'; fi
+    if serials=$(darban_crl_serials "$DARBAN_CRL") && next=$(darban_crl_expiry_epoch "$DARBAN_CRL"); then
+        if [[ -n $serials ]]; then count=$(wc -l <<<"$serials"); fi
+        record crl "$((count))" "$next"
+    fi
+    return "$rc"
+}
 
 # ---------- running them ----------
 cli_report() {
@@ -446,6 +495,8 @@ cli_report() {
             charge) ok "$b units taken from the agent's credit (entry $a)." ;;
             revoked) ok "Revoked: $(safe_text "$(client_label "$a")")." ;;
             share) ok "Link $a, until $(date -u -d "@$b" '+%Y-%m-%d %H:%M UTC' 2>/dev/null || printf '%s' "$b"): $c" ;;
+            backup_key) ok "Backups are locked with the key $a. Make one now: sudo darban, then 8 and 4." ;;
+            crl) ok "The blocklist lists $a certificates, and must be renewed by $(date -u -d "@$b" '+%Y-%m-%d %H:%M UTC' 2>/dev/null || printf '%s' "$b")." ;;
             open_session) info "Its connection stays open until OpenVPN restarts: sudo systemctl restart $DARBAN_UNIT" ;;
             partial) warn "NOT FINISHED ($a $b): $c" ;;
         esac
@@ -463,7 +514,7 @@ cli_exec() {
     return "$rc"
 }
 cli_command() {
-    # cli_command <user|profile> [argument]...: darban user and darban profile, after cli_parse. Its exit status is the
+    # cli_command: darban user, profile, batch, backup and crl, after cli_parse. Its exit status is the
     # one the top of this file describes.
     run_action cli_exec
     case $ACTION_RAW_RC in

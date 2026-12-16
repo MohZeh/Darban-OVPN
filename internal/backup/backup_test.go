@@ -256,7 +256,7 @@ func TestPackThenCheck(t *testing.T) {
 	}
 	// The outer manifest: the inner one without members, with paths and the archive's checksum.
 	var buf bytes.Buffer
-	if err := Outer(inner, archive, "recipient", &buf); err != nil {
+	if err := Outer(inner, archive, "recipient", testKey, &buf); err != nil {
 		t.Fatal(err)
 	}
 	var m OuterManifest
@@ -267,6 +267,9 @@ func TestPackThenCheck(t *testing.T) {
 	if m.ArchiveSHA256 != sum || m.Encryption != "recipient" || m.Sequence != 1 || len(m.ServerID) != 32 ||
 		m.Stores == nil || m.Stores.Identity != 1 || m.Clients.Valid != 2 || len(m.Paths) == 0 {
 		t.Errorf("outer manifest: %+v", m)
+	}
+	if m.Recipient != KeyFingerprint(testKey) || strings.Contains(buf.String(), testKey) {
+		t.Errorf("the manifest names the key by its fingerprint only: %q", m.Recipient)
 	}
 	if strings.Contains(buf.String(), `"members"`) {
 		t.Error("the outer manifest lists the members' checksums")
@@ -628,7 +631,7 @@ func TestValue(t *testing.T) {
 	archive, inner, _ := packed(t, o)
 	manifest := filepath.Join(t.TempDir(), "m.json")
 	var buf bytes.Buffer
-	if err := Outer(inner, archive, "passphrase", &buf); err != nil {
+	if err := Outer(inner, archive, "passphrase", "", &buf); err != nil {
 		t.Fatal(err)
 	}
 	write(t, manifest, buf.String())

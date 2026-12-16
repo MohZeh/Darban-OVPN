@@ -362,8 +362,8 @@ func writeFile(path string, data []byte, durable bool) error {
 	return f.Close()
 }
 
-// Outer prints the manifest kept beside an encrypted archive.
-func Outer(innerPath, archive, encryption string, stdout io.Writer) error {
+// Outer prints the manifest kept beside an encrypted archive. recipient is the public key it is locked with, or "".
+func Outer(innerPath, archive, encryption, recipient string, stdout io.Writer) error {
 	var inner Inner
 	if err := readManifest(innerPath, &inner); err != nil {
 		return err
@@ -382,6 +382,9 @@ func Outer(innerPath, archive, encryption string, stdout io.Writer) error {
 		Content: inner.Content, Created: inner.Created, Encryption: encryption, Host: inner.Host, Paths: paths,
 		Schema: inner.Schema, Sequence: inner.Sequence, ServerID: inner.ServerID, Stores: inner.Stores,
 		Tool: inner.Tool, Version: inner.Version,
+	}
+	if recipient != "" {
+		outer.Recipient = KeyFingerprint(recipient)
 	}
 	data, err := encode(&outer, true)
 	if err != nil {

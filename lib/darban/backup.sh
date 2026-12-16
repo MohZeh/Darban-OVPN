@@ -12,12 +12,57 @@ backup_recipient() {
     valid_age_key "$value" || return 1
     printf '%s\n' "$value"
 }
+backup_key_label() {
+    # backup_key_label <key>: the short fingerprint a public key is shown and kept by: SHA256: and 12 digits.
+    "$DARBAN_CORE" backup fingerprint --key "$1" 2>/dev/null
+}
+backup_key_fact() {
+    # backup_key_fact <CHANGED|BY|REPLACED>: what backup.conf says of its key: when it became the key (seconds), who set
+    # it (root, or person:ID), and the fingerprint of the key it replaced. Nothing for what is not there, as in a file
+    # written before this was kept, or has another form.
+    local value
+    value=$(awk -F= -v name="BACKUP_KEY_$1" '$1==name {v=$2} END {print v}' "$BACKUP_CONF" 2>/dev/null) || value=''
+    case $1 in
+        CHANGED) [[ $value =~ ^[1-9][0-9]{0,11}$ ]] || value='' ;;
+        BY) [[ $value =~ ^(root|person:[0-9a-f]{32})$ ]] || value='' ;;
+        REPLACED) [[ $value =~ ^SHA256:[0-9a-f]{12}$ ]] || value='' ;;
+        *) value='' ;;
+    esac
+    printf '%s' "$value"
+}
 backup_set_recipient() {
+    # backup_set_recipient <key> <who> <now> [fingerprint of the key it replaces]: backup.conf, whole or not at all.
     local temp
     install -d -m 700 "$CONFIG_DIR" || return 1
     temp=$(mktemp "$CONFIG_DIR/.backup.XXXXXXXX") || return 1
     darban_tmp_register "$temp"
-    printf 'BACKUP_RECIPIENT=%s\n' "$1" >"$temp" && chmod 600 "$temp" && mv -f -- "$temp" "$BACKUP_CONF"
+    {
+        printf 'BACKUP_RECIPIENT=%s\nBACKUP_KEY_CHANGED=%s\nBACKUP_KEY_BY=%s\n' "$1" "$3" "$2"
+        if [[ -n ${4:-} ]]; then printf 'BACKUP_KEY_REPLACED=%s\n' "$4"; fi
+    } >"$temp" && chmod 600 "$temp" && sync -- "$temp" && mv -f -- "$temp" "$BACKUP_CONF" || return 1
+    sync -- "$CONFIG_DIR" 2>/dev/null || true
+}
+act_backup_set_key() {
+    # act_backup_set_key <key> <root|person:ID>: the public key the next backups are locked with, under the CA lock. The
+    # key that is set already stays as it is, with the time it was set. Record: backup_key <fingerprint> <changed>, 0 when
+    # the time was not written down. ACT_INVALID: it is not a public key of age. 1: nothing was changed.
+    local key=$1 who=$2 name old='' now
+    if ! valid_age_key "$key"; then fail 'This is not a public key of age: age1 and 58 more letters and digits.'; return "$ACT_INVALID"; fi
+    name=$(backup_key_label "$key") && [[ -n $name ]] || { fail 'Could not read the key.'; return 1; }
+    ca_lock || return 1
+    old=$(backup_recipient) || old=''
+    if [[ $old == "$key" ]]; then
+        ca_unlock
+        now=$(backup_key_fact CHANGED)
+        record backup_key "$name" "${now:-0}"
+        return 0
+    fi
+    if [[ -n $old ]]; then old=$(backup_key_label "$old") || old=''; fi
+    now=$(date -u +%s)
+    if ! backup_set_recipient "$key" "$who" "$now" "$old"; then ca_unlock; fail 'Could not save the key.'; return 1; fi
+    ca_unlock
+    audit "backup key set: ${key:0:12}"
+    record backup_key "$name" "$now"
 }
 ca_fingerprint_label() {
     # The SHA-256 fingerprint of a CA certificate, as openssl prints it. A restore asks for it.
@@ -47,7 +92,8 @@ backup_latest_value() {
 backup_make() {
     # backup_make <auto|now> <reason>: one backup, locked with the backup key, under the CA lock the caller holds, so
     # the index, the serial, the CRL and the certificates are of one moment. An automatic one is skipped when nothing
-    # changed since the newest. Sets BACKUP_MADE to the archive, empty when skipped; BACKUP_WHY when it fails.
+    # changed since the newest and that one is locked with the key of now. Sets BACKUP_MADE to the archive, empty when
+    # skipped; BACKUP_WHY when it fails.
     # A backup locked with a passphrase is backup_make_passphrase: age asks for it on the terminal. Before it is
     # locked, a drill restores its tar into a temporary folder (backup_drill); a drill that fails does not stop the
     # backup, backup_place says so.
@@ -60,7 +106,7 @@ backup_make() {
     if ! age -r "$recipient" -o "$tmp/archive.tar.age" "$tmp/archive.tar" </dev/null; then
         rm -rf -- "$tmp"; BACKUP_WHY='age did not encrypt it'; return 1
     fi
-    backup_place "$tmp" recipient "$reason"
+    backup_place "$tmp" recipient "$reason" "$recipient"
 }
 backup_make_passphrase() {
     # backup_make_passphrase <reason>: backup_make now, locked with a passphrase that age asks for on the terminal.
@@ -86,7 +132,7 @@ backup_pack() {
     # backup_pack <auto|now> <variable>: the archive of a backup, not yet locked, as archive.tar in a new folder of
     # the backups, whose path goes into the variable; empty when an automatic one finds nothing changed. Sets
     # BACKUP_WHY when it fails.
-    local mode=$1 dir facts content
+    local mode=$1 dir facts content key
     printf -v "$2" '%s' ''
     command -v age >/dev/null || { BACKUP_WHY='age is not installed'; return 1; }
     { install -d -o root -g root -m 700 "$PKI_BACKUP_DIR" 2>/dev/null || install -d -m 700 "$PKI_BACKUP_DIR"; } && chmod 700 "$PKI_BACKUP_DIR" || { BACKUP_WHY="$PKI_BACKUP_DIR cannot be made"; return 1; }
@@ -100,12 +146,19 @@ backup_pack() {
         rm -rf -- "$dir"; BACKUP_WHY=${facts##*REFUSED: }; return 1
     fi
     content=$(sed -n 's/^content=//p' <<<"$facts")
-    if [[ $mode == auto && -n $content && $content == "$(backup_latest_value content)" ]]; then rm -rf -- "$dir"; return 0; fi
+    # The newest must also be locked with the key of now: after a change of the key, one with the old key is no backup
+    # the owner of the new one can open.
+    if [[ $mode == auto && -n $content && $content == "$(backup_latest_value content)" ]] \
+        && key=$(backup_recipient) && key=$(backup_key_label "$key") && [[ -n $key && $key == "$(backup_latest_value recipient)" ]]; then
+        rm -rf -- "$dir"
+        return 0
+    fi
     printf -v "$2" '%s' "$dir"
 }
 backup_place() {
-    # backup_place <folder of backup_pack> <recipient|passphrase> <reason>: the locked archive and its manifest put in
-    # place, "latest" moved to them, and the oldest pruned.
+    # backup_place <folder of backup_pack> <recipient|passphrase> <reason> [key]: the locked archive and its manifest put
+    # in place, "latest" moved to them, and the oldest pruned. The key is the public one it is locked with: its manifest
+    # names it by its fingerprint.
     local tmp=$1 encryption=$2 reason=$3 name stamp link
     rm -f -- "$tmp/archive.tar"
     if ! sync -- "$tmp/archive.tar.age"; then rm -rf -- "$tmp"; BACKUP_WHY='the archive could not be written to the disk'; return 1; fi
@@ -113,7 +166,8 @@ backup_place() {
     name=darban-pki-$(backup_host)-$stamp
     while [[ -e $PKI_BACKUP_DIR/$name.tar.age ]]; do name=darban-pki-$(backup_host)-$stamp-$RANDOM; done
     if ! mv -- "$tmp/archive.tar.age" "$PKI_BACKUP_DIR/$name.tar.age"; then rm -rf -- "$tmp"; BACKUP_WHY='the archive could not be put in place'; return 1; fi
-    if ! "$DARBAN_CORE" backup outer --inner "$tmp/inner.json" --archive "$PKI_BACKUP_DIR/$name.tar.age" --encryption "$encryption" >"$tmp/manifest.json" \
+    if ! "$DARBAN_CORE" backup outer --inner "$tmp/inner.json" --archive "$PKI_BACKUP_DIR/$name.tar.age" --encryption "$encryption" \
+        ${4:+--recipient "$4"} >"$tmp/manifest.json" \
         || ! chmod 600 "$tmp/manifest.json" || ! sync -- "$tmp/manifest.json" || ! mv -- "$tmp/manifest.json" "$PKI_BACKUP_DIR/$name.manifest.json"; then
         rm -rf -- "$tmp"; rm -f -- "$PKI_BACKUP_DIR/$name.tar.age"; BACKUP_WHY='its manifest could not be written'; return 1
     fi
@@ -203,8 +257,7 @@ backup_ask_key() {
     info 'On your own computer, make a key once: age-keygen -o darban-backup.key. It prints a public key starting with age1. Keep that file safe: only it opens the backups.'
     prompt_valid 'Your age public key, starting with age1 (Enter = cancel): ' valid_age_key \
         'Paste the public key age-keygen printed: age1 and 58 more letters and digits.' || return 1
-    backup_set_recipient "$REPLY" || { fail 'Could not save the key.'; return 1; }
-    audit "backup key set: ${REPLY:0:12}"
+    act_backup_set_key "$REPLY" root || return 1
     ok 'Saved. Backups are also made after each change to the CA, and daily when something changed.'
 }
 scr_backup_now() {
@@ -281,6 +334,20 @@ backup_report() {
     say
     info "To restore: on your computer, age -d -i darban-backup.key $name > darban-pki.tar; then on the server, sudo darban restore darban-pki.tar --ca-fingerprint <the fingerprint above>."
 }
+backup_key_health() {
+    # Who set the backup key, and when: the next backups open only with the private key that goes with it, so a change
+    # nobody here made is worth a warning, for a week. Nothing for a key set before this was written down.
+    local key changed by when old
+    key=$(backup_recipient) && changed=$(backup_key_fact CHANGED) && [[ -n $changed ]] || return 0
+    key=$(backup_key_label "$key") && when=$(date -u -d "@$changed" '+%Y-%m-%d %H:%M UTC' 2>/dev/null) || return 0
+    by=$(backup_key_fact BY)
+    old=$(backup_key_fact REPLACED)
+    if [[ -n $old ]] && (( $(date -u +%s) - changed < 604800 )); then
+        check warn "The backup key was changed on $when by ${by:-root}, from $old to $key: new backups open only with its private key $S_ARROW if you did not do this, Maintenance $S_CRUMB 4"
+    else
+        check info "The backup key is $key, set on $when by ${by:-root}"
+    fi
+}
 backup_health() {
     # The Diagnostics group "Backup of the CA".
     local value created when extras
@@ -308,6 +375,7 @@ backup_health() {
     elif ! command -v age >/dev/null; then
         check warn "A backup key is set, but age is not installed, so no backup is made $S_ARROW sudo apt install age"
     fi
+    backup_key_health
     if created=$(backup_latest_value created) && [[ -n $created ]]; then
         check ok "Newest backup of the CA: $created, in $PKI_BACKUP_DIR"
         check info 'This copy is on this server. To recover from a lost server you need a copy elsewhere and your private key.'

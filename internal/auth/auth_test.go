@@ -460,8 +460,11 @@ func TestRecheck(t *testing.T) {
 	if _, _, err := f.Identity.Add(cur.Request, identity.NewPerson{Name: "x", Role: identity.Viewer}); err != nil {
 		t.Errorf("add after the password again: %v", err)
 	}
-	if _, err := f.Identity.Check(cur.Request, "backup.set_key"); !errors.Is(err, identity.ErrNotBuilt) {
-		t.Errorf("backup.set_key passes the recheck and waits for G18: %v", err)
+	if _, err := f.Identity.Check(plain.Request, "backup.set_key"); !errors.Is(err, identity.ErrRecheck) {
+		t.Errorf("backup.set_key with the session only: %v", err)
+	}
+	if _, err := f.Identity.Check(cur.Request, "backup.set_key"); err != nil {
+		t.Errorf("backup.set_key after the password again: %v", err)
 	}
 }
 
