@@ -278,10 +278,10 @@ var built = map[string]bool{
 	// that refresh the lists.
 	"settings.plan": true, "settings.apply": true, "settings.confirm": true, "settings.pending": true, "cert.get": true,
 	"settings.get": true, "settings.set": true, "dns.lists": true, "dns.refresh": true, "geo.refresh": true,
-	// G18: the backups, their key, the blocklist, and the restore.
+	// G18: the backups, their key, the blocklist, the restore, and the updates.
 	"backup.now": true, "backup.list": true, "backup.download": true, "backup.download_part": true, "backup.set_key": true,
 	"crl.fix": true, "restore.upload_part": true, "restore.upload": true, "restore.preview": true, "restore.run": true,
-	"restore.resume": true, "restore.rollback": true,
+	"restore.resume": true, "restore.rollback": true, "update.list": true, "update.run": true, "update.rollback": true,
 }
 
 var byName = func() map[string]*verb {

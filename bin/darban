@@ -110,7 +110,7 @@ Commands:
   status     print the diagnostics checklist; --json prints it as JSON, with the free addresses of the VPN network
   repair-crl publish a fresh CRL and finish an interrupted revocation
   connected  list the clients connected right now
-  update     check for a new release and install it
+  update     check for a new release and install it; update list only says which versions there are
   enable-events turn on connection events, with one OpenVPN restart (the installer does this)
   welcome    show the next steps of a new server
   about      show the version, project address and contact
@@ -214,7 +214,18 @@ main() {
                 load_config
                 case $1 in events) run_action events_worker ;; sweep) run_action sweep ;; *) run_action events_setup ;; esac
                 exit "$ACTION_RC" ;;
-            list|status|repair-crl|connected|update|uninstall|remove-all|welcome|enable-events) [[ -z $cmd ]] || { usage >&2; exit 2; }; cmd=$1 ;;
+            # "update" alone is the screen of menu 9; "update list" is a command without the menu.
+            update)
+                [[ -z $cmd ]] || { usage >&2; exit 2; }
+                cmd=update
+                if [[ ${2:-} == list ]]; then
+                    shift
+                    cli_parse update "$@" || exit $?
+                    CLI_ARGS=("$@")
+                    cmd=update-list
+                    break
+                fi ;;
+            list|status|repair-crl|connected|uninstall|remove-all|welcome|enable-events) [[ -z $cmd ]] || { usage >&2; exit 2; }; cmd=$1 ;;
             *) printf 'Unknown argument: %s\n\n' "$1" >&2; usage >&2; exit 2 ;;
         esac
         shift
@@ -225,7 +236,7 @@ main() {
     # darban list checks the CA key with the darban-core call that lays out its table (scr_list), which its JSON does not.
     if [[ $cmd == list ]] && (( ! LIST_JSON )); then setup later; else setup; fi
     # A restore that stopped half way is finished first; Diagnostics only report it.
-    if [[ -f $DARBAN_RESTORE_JOURNAL && $cmd != restore && $cmd != status ]]; then
+    if [[ -f $DARBAN_RESTORE_JOURNAL && $cmd != restore && $cmd != status && $cmd != update-list ]]; then
         # A request of the machine interface never finishes it: it may stop OpenVPN for minutes, and the owner decides
         # between finishing and undoing it. It is refused, and changes nothing.
         if [[ ${DARBAN_CALLER:-} == api ]]; then
@@ -253,7 +264,7 @@ main() {
     case $cmd in
         list) if (( LIST_JSON )); then run_action cli_list_json; else run_action scr_list; fi; exit "$ACTION_RC" ;;
         status) if (( LIST_JSON )); then run_action cli_status_json; else run_action act_health; fi; exit "$ACTION_RC" ;;
-        user|profile|batch|backup|crl) cli_command || exit $?; exit 0 ;;
+        user|profile|batch|backup|crl|update-list) cli_command || exit $?; exit 0 ;;
         expiring) run_action cli_expiring_run; exit "$ACTION_RC" ;;
         repair-crl) run_action scr_repair_crl; exit "$ACTION_RC" ;;
         connected) run_action scr_connected; exit "$ACTION_RC" ;;

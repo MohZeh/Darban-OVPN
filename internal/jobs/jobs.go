@@ -229,6 +229,9 @@ func interruptedNext(kind string) string {
 	if strings.HasPrefix(kind, "restore.") {
 		return " If the restore is unfinished, the status of the server says so: finish it or undo it."
 	}
+	if strings.HasPrefix(kind, "update.") {
+		return " The files of Darban may come from two versions: start it again, or run the installer over SSH if it does not start."
+	}
 	return ""
 }
 

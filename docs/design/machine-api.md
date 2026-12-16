@@ -345,13 +345,16 @@ is the code of `darban restore`; the interface adds only the way in.
   one part. A tar is at most 32 MiB. A tar of 253 valid clients is about 2 MB and one of 1,000 about 8 MB; one of 1,000 valid
   and 9,000 revoked clients is about 25 MB (estimates from the sizes of the files, each rounded up to the blocks of a tar).
   A larger one is restored over SSH, with `darban restore`.
-- **Where it is.** An opened backup holds the CA key in the clear, so it is kept in memory only: `/run/darban-restore`, a
+- **Where it is.** An opened backup holds the CA key in the clear, so the upload is kept in memory: `/run/darban-restore`, a
   folder of root's (0700, its files 0600). Before the first part the core checks that the whole fits there with 8 MiB to
   spare, and answers `unavailable` when it does not. There is one upload on the whole server, and it is the person's who
   began it: a new one of theirs takes its place, and for anybody else it is `busy`, with `until`. It is deleted 15 minutes
   after the last part, an hour after `restore.upload`, when its restore ends however it ended, and by a reboot;
-  `darban sweep` deletes what is past its time. Its bytes are in no other place: not in the kept requests, the audit, the
-  log or a refusal. A backup that is still locked is refused at its first part.
+  `darban sweep` deletes what is past its time. On the disk its files are only while something checks or restores it:
+  `restore.preview`, and `restore.run` before it starts the job, open it for some moments in `/var/lib/darban/.drill.*`, a
+  folder of root's (0700) that is removed when the check ends, however it ends (one that was killed leaves it, and
+  `darban sweep` deletes it after an hour); and the restore itself lays the files out beside their places. Its bytes are
+  never in the kept requests, the audit, the log or a refusal. A backup that is still locked is refused at its first part.
 - **`restore.upload`** ends the upload: the size and the SHA-256 of the whole must be those of the owner's file. It gives the
   ID the restore is asked for with. No verb takes a path, an address or a file name (H1).
 - **`restore.preview`** runs `darban backup preview`, the restore drill and the comparison with this server, in a temporary
@@ -368,5 +371,39 @@ is the code of `darban restore`; the interface adds only the way in.
 - **`restore.resume` and `restore.rollback`** are the jobs that finish or undo a restore that stopped half way. They take the
   ID that **`status.restore`** gives, also of one begun over SSH, and end no other: `no_such_restore`, or `conflict`
   when another began meanwhile. Its `state` says what may end it: `open` (either), `committed` (only `restore.resume`,
-  which cleans up) or `undoing` (only `restore.rollback`). `status`, `jobs.*`, `backup.list` and these two verbs answer
-  while a restore is unfinished.
+  which cleans up) or `undoing` (only `restore.rollback`). `status`, `jobs.*`, `backup.list`, `update.list`, `update.run` and these two
+  verbs answer while a restore is unfinished.
+
+## What G18 adds, part 3: the updates
+
+An update comes from the official release and no other place: a request names a version, never an address, a file or a
+command (H1). The installer, its checksums and the way back are those of the menu.
+
+- **`update.list`** runs `darban update list`, which gives the answer the last check kept, with its time (`checked`). It asks
+  GitHub again only when the menu would: an hour after a check that worked, ten minutes after one that failed or as long
+  as GitHub asked for, one check at a time. A request that finds a check due waits for it, usually less than a second and
+  up to about 40 seconds when GitHub does not answer. `offered` holds the newest release when it is newer than `current`,
+  with `raises_data_format` from its file `DATA-FORMAT` and `published`, the time that file was published (0 when it is not
+  known). `state` says what the check found, so that a server without internet is not taken for one that is up to date:
+
+  | `state` | What it means |
+  |---|---|
+  | `new` | `offered` has a release. It stays so when a later check fails: `checked` says from when it is |
+  | `current` | the installed version is the latest |
+  | `limited`, `offline`, `bad` | the last check failed: GitHub asked this server to wait, did not answer, or gave no version |
+  | `off` | the setting `update_check` is `no`, so this server does not look for releases |
+  | `unknown` | it has not looked yet |
+
+  `previous` is the version the latest update replaced, or null. `possible` is false, with the code `data_format_newer`, when
+  that version cannot read the data this server keeps now.
+- **`update.run`** starts the job `update.run --offered VERSION`, only for the version `update.list` offers: any other is
+  `not_found` (`not_offered`). The job asks the official release again before it installs: when another version is offered
+  by then it fails as `conflict`, when none is as `not_found`, when GitHub does not answer as `unavailable`, and nothing was
+  changed. An unfinished restore does not stop it: the installer finishes it, as in an update from the menu.
+- **`update.rollback`** starts the job `update.rollback`, *Restore previous version* of the menu without its questions. It is
+  refused before a job is made, with one word at the end of `detail`: `not_found` (`no_previous`), `data_format_newer`
+  (`previous_version`), `conflict` (`change_waiting`: a change of settings waits for its confirmation) or `unavailable`
+  (`restore_unfinished`: an older version may not know the journal). The job judges all of it again.
+- The job ends by the darban-core that is installed then, and `jobs.get` reads it afterwards: every request is a new
+  process. One that was interrupted says to start it again, or to run the installer over SSH.
+- These verbs need nothing of the CA or of OpenVPN, so they answer on a server whose CA is broken.

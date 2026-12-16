@@ -508,8 +508,8 @@ type RestorePreview struct {
 	Unverified    bool     `json:"unverified"`
 }
 
-// Release is a version of Darban or of the panel that the official release offers. RaisesDataFormat: going back
-// from it to the version before is refused (data_format_newer).
+// Release is a version of Darban or of the panel that the official release offers. Published is 0 when it is not known.
+// RaisesDataFormat: going back from it to the version before is refused (data_format_newer).
 type Release struct {
 	Version          string `json:"version"`
 	Published        int64  `json:"published"`
@@ -524,9 +524,26 @@ type Previous struct {
 	Code     string `json:"code,omitempty"`
 }
 
-// Updates is update.list's result.
+// The states of Updates: what the last check of the official releases found. Only UpdatesNew offers a version, and only
+// UpdatesCurrent says that the one installed is the latest.
+const (
+	UpdatesNew     = "new"
+	UpdatesCurrent = "current"
+	// The last check failed: GitHub asked this server to wait, did not answer, or gave no version.
+	UpdatesLimited = "limited"
+	UpdatesOffline = "offline"
+	UpdatesBad     = "bad"
+	// This server does not look for releases (the setting update_check), or has not yet.
+	UpdatesOff     = "off"
+	UpdatesUnknown = "unknown"
+)
+
+// Updates is update.list's result. Checked is when a check last worked, 0 for never: the server asks at most once an
+// hour, whoever asks here.
 type Updates struct {
 	Current  string    `json:"current"`
+	State    string    `json:"state"`
+	Checked  int64     `json:"checked"`
 	Offered  []Release `json:"offered"`
 	Previous *Previous `json:"previous"`
 }

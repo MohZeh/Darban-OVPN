@@ -21,8 +21,9 @@ Usage: darban job start KIND [ARGUMENT]... [--json]
        darban job list [--state queued|running|done|failed|partial|interrupted] [--json]
 KIND is geo.refresh (the lists of countries), dns.refresh (the lists of names), backup.now, cert.get (gets or renews
 this tool's Let's Encrypt certificate for the link page and keeps it ready; the links keep theirs until
-link_cert=letsencrypt), update.run [VERSION], restore.run FILE --ca-fingerprint SHA256 [--accept-unverified],
-restore.resume or restore.rollback. Only one job runs at a time; a second is refused as "busy".
+link_cert=letsencrypt), update.run [VERSION], update.rollback (the version the latest update replaced, put back),
+restore.run FILE --ca-fingerprint SHA256 [--accept-unverified], restore.resume or restore.rollback. Only one job runs at
+a time; a second is refused as "busy".
 EOF2
 }
 job_bad() {
@@ -40,7 +41,7 @@ job_kind_steps() {
     case $1 in
         restore.run) printf '4' ;;
         cert.get) printf '3' ;;
-        geo.refresh|dns.refresh|backup.now|update.run|restore.resume|restore.rollback) printf '1' ;;
+        geo.refresh|dns.refresh|backup.now|update.run|update.rollback|restore.resume|restore.rollback) printf '1' ;;
         *) return 1 ;;
     esac
 }
@@ -64,6 +65,8 @@ job_args_ok() {
     shift
     case $kind in
         update.run)
+            # The machine interface names the version its person saw offered (job_update).
+            if [[ ${1:-} == --offered ]]; then shift; if (( ! $# )); then job_bad '--offered takes a version.'; return 2; fi; fi
             (( $# <= 1 )) || { job_bad 'update.run takes a version, or none for the latest.'; return 2; }
             if (( $# == 1 )) && ! valid_version "$1"; then job_bad "$1 is not a version."; return 2; fi ;;
         restore.run)
@@ -94,9 +97,20 @@ job_why_not() {
     # job_why_not <kind> [argument]...: for the machine interface only, why a job of the kind could not do anything now: the
     # reason of its refusal and one word; nothing when it may, and while another job runs, which is "busy". The menu and
     # the command line start the job, whose output says it.
-    [[ ${DARBAN_CALLER:-} == api && ( $1 == backup.now || $1 == restore.* ) ]] || return 0
+    local stored
+    [[ ${DARBAN_CALLER:-} == api && ( $1 == backup.now || $1 == restore.* || $1 == update.* ) ]] || return 0
     [[ -z $(job_core list --state running 2>/dev/null) ]] || return 0
     case $1 in
+        update.run)
+            # An unfinished restore is no reason: the install finishes it, as that of the menu does.
+            update_known
+            if [[ ${2:-} == --offered && $UPDATE_OFFERED != "$3" ]]; then printf 'not_found not_offered'; fi ;;
+        update.rollback)
+            stored=$(previous_stored_version)
+            if [[ -f $DARBAN_RESTORE_JOURNAL ]]; then printf 'unavailable restore_unfinished'
+            elif [[ -z $stored ]]; then printf 'not_found no_previous'
+            elif ! stored_reads_data "$stored"; then printf 'data_format_newer previous_version'
+            elif change_waiting; then printf 'conflict change_waiting'; fi ;;
         backup.now)
             if [[ -f $DARBAN_RESTORE_JOURNAL ]]; then printf 'unavailable restore_unfinished'
             elif ! backup_recipient >/dev/null; then printf 'unavailable no_key'
@@ -152,10 +166,19 @@ job_body() {
     return "$rc"
 }
 job_update() {
-    # job_update [version]: the update the job asks for, or the latest release.
-    local version=${1:-}
+    # job_update [version]: the update the job is for, or the latest release. job_update --offered <version>: that version
+    # only while it is the one the official release offers, looked up again now: another was not what the person saw.
+    local version=${1:-} offered=''
+    if [[ $version == --offered ]]; then offered=$2 version=''; fi
     if [[ -z $version ]]; then
         check_release || true
+        if [[ -n $offered && $RELEASE_STATE == new && $RELEASE_LATEST != "$offered" ]]; then
+            fail "The release offered now is v$RELEASE_LATEST, not v$offered. Nothing was changed."
+            return "$ACT_CONFLICT"
+        elif [[ -n $offered && ( $RELEASE_STATE == current || $RELEASE_STATE == none ) ]]; then
+            fail "v$offered is not offered any more. Nothing was changed."
+            return "$ACT_NOT_FOUND"
+        fi
         case $RELEASE_STATE in
             new) version=$RELEASE_LATEST ;;
             current|none) info "v$DARBAN_VERSION is the latest version; nothing was changed."; return 0 ;;
@@ -184,6 +207,7 @@ job_do() {
         # Gets it only: the links keep theirs until link_cert=letsencrypt (act_cert_get).
         cert.get) job_body act_cert_get ;;
         update.run) job_update "$@" ;;
+        update.rollback) job_body act_update_rollback ;;
     esac
 }
 job_run() {

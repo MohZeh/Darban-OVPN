@@ -88,6 +88,8 @@ var reasons = map[string]error{
 	"plan_stale":      ErrPlanStale,
 	"confirm_expired": ErrConfirmExpired,
 	"port_in_use":     ErrPortInUse,
+	// darban job start update.rollback (G18).
+	"data_format_newer": ErrDataFormatNewer,
 }
 
 // FromResult is what a command of darban did, as a handler returns it: its partial records for a command that exited

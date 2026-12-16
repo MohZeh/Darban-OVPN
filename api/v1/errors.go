@@ -143,7 +143,7 @@ var Errors = []ErrorDef{
 
 	// UPD.
 	{"data_format_newer", "DRB-UPD-201", "the previous version cannot read the data format this server keeps now; nothing was changed",
-		[]string{"Restore previous version: ACT_UNAVAILABLE (44) from restore_format_refused (#198)"}},
+		[]string{"Restore previous version: ACT_UNAVAILABLE (44) from restore_format_refused (#198)", "internal/api.ErrDataFormatNewer"}},
 	{NotFound, "DRB-UPD-204", "no such version offered, or no previous version kept", []string{"internal/identity.ErrNotFound"}},
 
 	// LIM.

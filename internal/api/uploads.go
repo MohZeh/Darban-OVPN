@@ -23,8 +23,9 @@ import (
 )
 
 // DefaultUploads is the folder of the opened backup that is being uploaded for a restore (G18, part 2). It is in memory
-// (/run) and root's alone, since an opened backup holds the CA key in the clear: nothing of it is ever on the disk before
-// the restore, and a reboot leaves none.
+// (/run) and root's alone, since an opened backup holds the CA key in the clear, and a reboot leaves none. Its files are on
+// the disk only while darban checks or restores it: a preview opens them for some moments in /var/lib/darban/.drill.*, a
+// folder of root's that it removes, and that darban sweep deletes after an hour if the preview was killed.
 const DefaultUploads = "/run/darban-restore"
 
 // UploadsFile is the name, in that folder, of what is known of the upload: there is one on the whole server. Its bytes

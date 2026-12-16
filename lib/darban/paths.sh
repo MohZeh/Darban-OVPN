@@ -87,6 +87,9 @@ DOMAIN_FILE=$CONFIG_DIR/domain
 # The endpoint list of new profiles (lib/darban/clients.sh): without it, one direct row for each listener.
 ENDPOINTS_FILE=$CONFIG_DIR/endpoints
 UPDATE_CACHE=$CONFIG_DIR/.latest-version
+# What "darban update list" says of that release: "<version> <its data format, 0 when it names none> <epoch it was published, 0
+# when that is not known>".
+UPDATE_DETAILS=$CONFIG_DIR/.latest-release
 # After a failed check: "<epoch of the next try> <offline|limited|bad>". Gone once a check works again.
 UPDATE_FAILED=$CONFIG_DIR/.update-check-failed
 UPDATE_LOCK=$CONFIG_DIR/.update-check.lock
