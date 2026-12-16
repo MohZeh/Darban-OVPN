@@ -247,7 +247,7 @@ func randomHex(n int) (string, error) {
 	return hex.EncodeToString(raw), nil
 }
 
-// Sessions ends the panel sessions of a person: internal/auth fills it (auth.SessionsFor). It is called after a person
+// Sessions ends the console sessions of a person: internal/auth fills it (auth.SessionsFor). It is called after a person
 // is disabled or removed, changes role, or has a password or TOTP reset. Without it, it does nothing.
 type Sessions interface {
 	Revoke(person string) error

@@ -45,7 +45,7 @@ func TestSettingsGetReadsTheSchema(t *testing.T) {
 		`{"kind":"cert_source","fields":{"source":"own","available":"no","reason":"key_mismatch"}},` +
 		`{"kind":"cert_source","fields":{"source":"self","available":"yes","reason":null}}]}`
 	var got v1.Settings
-	result(t, srv.panel(srv.owner, "settings.get", `{}`), &got)
+	result(t, srv.as(srv.owner, "settings.get", `{}`), &got)
 	by := map[string]v1.Setting{}
 	for _, s := range got.Settings {
 		by[s.Key] = s
@@ -70,7 +70,7 @@ func TestSettingsGetReadsTheSchema(t *testing.T) {
 	// Without that answer every other setting is still given.
 	srv.answer = `{"version":1,"kind":"result","command":"settings certs","status":"failed","exit":1,"reason":"error","records":[]}`
 	var less v1.Settings
-	result(t, srv.panel(srv.owner, "settings.get", `{}`), &less)
+	result(t, srv.as(srv.owner, "settings.get", `{}`), &less)
 	if len(less.Settings) != len(got.Settings) {
 		t.Errorf("%d settings without the certificates, want %d", len(less.Settings), len(got.Settings))
 	}
@@ -85,7 +85,7 @@ func TestSettingsGetReadsTheSchema(t *testing.T) {
 func TestSettingsPlanOfTheLinkCertificateTakesNoPath(t *testing.T) {
 	srv := settingsServer(t)
 	for _, value := range []string{"/root/site.key", "own /root/site.key", "files", "acme.sh", ""} {
-		resp := srv.panel(srv.owner, "settings.plan", `{"changes":[{"key":"link_cert","value":"`+value+`"}]}`)
+		resp := srv.as(srv.owner, "settings.plan", `{"changes":[{"key":"link_cert","value":"`+value+`"}]}`)
 		if resp.Error != "invalid" || strings.Contains(fmt.Sprintf("%+v", resp), "/root") {
 			t.Errorf("link_cert=%q: %+v", value, resp)
 		}
@@ -98,7 +98,7 @@ func TestSettingsPlanOfTheLinkCertificateTakesNoPath(t *testing.T) {
 		`{"kind":"plan","fields":{"id":"` + id + `","expires":"1796083800","sessions_cut":"0","resend_profiles":"false","links_open":"1","links_move":"false","cert_mismatch":"false"}},` +
 		`{"kind":"change","fields":{"where":"links","field":"link_cert","old":"self","new":"own"}}]}`
 	var plan v1.SettingsPlan
-	result(t, srv.panel(srv.owner, "settings.plan", `{"changes":[{"key":"link_cert","value":"own"}]}`), &plan)
+	result(t, srv.as(srv.owner, "settings.plan", `{"changes":[{"key":"link_cert","value":"own"}]}`), &plan)
 	if plan.SessionsCut == nil || *plan.SessionsCut != 0 || plan.ResendProfiles || plan.LinksMove || plan.CertMismatch || len(plan.Changes) != 1 ||
 		plan.Changes[0] != (v1.SettingsChange{Where: "links", Field: "link_cert", Old: "self", New: "own"}) {
 		t.Errorf("the plan of link_cert: %+v", plan)
@@ -107,7 +107,7 @@ func TestSettingsPlanOfTheLinkCertificateTakesNoPath(t *testing.T) {
 		`{"kind":"plan","fields":{"id":"` + id + `","expires":"1796083800","sessions_cut":"0","resend_profiles":"true","links_open":"1","links_move":"true","cert_mismatch":"true"}},` +
 		`{"kind":"change","fields":{"where":"domain","field":"address","old":"a.example.com","new":"b.example.com"}}]}`
 	plan = v1.SettingsPlan{}
-	result(t, srv.panel(srv.owner, "settings.plan", `{"changes":[{"key":"server_address","value":"b.example.com"}]}`), &plan)
+	result(t, srv.as(srv.owner, "settings.plan", `{"changes":[{"key":"server_address","value":"b.example.com"}]}`), &plan)
 	if !plan.CertMismatch {
 		t.Errorf("a new address the certificate is not for: %+v", plan)
 	}
@@ -129,7 +129,7 @@ func TestSettingsSetTakesGroupTwoOnly(t *testing.T) {
 		"restart without plan":  `{"changes":[{"key":"restart","value":"yes"}]}`,
 		"a country of 3 letter": `{"changes":[{"key":"countries","values":["irn"]}]}`,
 	} {
-		if resp := srv.panel(srv.owner, "settings.set", params); resp.Error != "invalid" {
+		if resp := srv.as(srv.owner, "settings.set", params); resp.Error != "invalid" {
 			t.Errorf("%s: %+v", what, resp)
 		}
 	}
@@ -139,7 +139,7 @@ func TestSettingsSetTakesGroupTwoOnly(t *testing.T) {
 	srv.answer = `{"version":1,"kind":"result","command":"settings set","status":"ok","exit":0,"reason":null,"records":[` +
 		`{"kind":"setting","fields":{"name":"link_hours","value":"12"}}]}`
 	var got v1.Settings
-	result(t, srv.panel(srv.owner, "settings.set", `{"changes":[{"key":"link_hours","value":"12"},{"key":"countries","values":["ir","af"]}]}`), &got)
+	result(t, srv.as(srv.owner, "settings.set", `{"changes":[{"key":"link_hours","value":"12"},{"key":"countries","values":["ir","af"]}]}`), &got)
 	want := []string{"settings", "set", "--json", "--", "link_hours=12", "countries=ir af"}
 	if len(srv.asked) != 1 || !slices.Equal(srv.asked[0], want) {
 		t.Errorf("darban was asked %v, want %v", srv.asked, want)
@@ -151,7 +151,7 @@ func TestSettingsSetTakesGroupTwoOnly(t *testing.T) {
 	srv.answer = `{"version":1,"kind":"result","command":"settings set","status":"partial","exit":3,"reason":"error","records":[` +
 		`{"kind":"setting","fields":{"name":"link_hours","value":"6"}},` +
 		`{"kind":"partial","fields":{"what":"setting","id":"countries","detail":"it was not changed"}}]}`
-	resp := srv.panel(srv.owner, "settings.set", `{"changes":[{"key":"link_hours","value":"6"},{"key":"countries","values":["zz"]}]}`)
+	resp := srv.as(srv.owner, "settings.set", `{"changes":[{"key":"link_hours","value":"6"},{"key":"countries","values":["zz"]}]}`)
 	if resp.Status != v1.StatusPartial || len(resp.Partial) != 1 || resp.Partial[0].ID != "countries" {
 		t.Errorf("a half-done change: %+v", resp)
 	}
@@ -159,7 +159,7 @@ func TestSettingsSetTakesGroupTwoOnly(t *testing.T) {
 
 func TestSettingsPlanIsDarbansPlan(t *testing.T) {
 	srv := settingsServer(t)
-	if resp := srv.panel(srv.owner, "settings.plan", `{"changes":[{"key":"link_hours","value":"6"}]}`); resp.Error != "invalid" {
+	if resp := srv.as(srv.owner, "settings.plan", `{"changes":[{"key":"link_hours","value":"6"}]}`); resp.Error != "invalid" {
 		t.Errorf("a key of group 2 in a plan: %+v", resp)
 	}
 	if len(srv.asked) != 0 {
@@ -171,7 +171,7 @@ func TestSettingsPlanIsDarbansPlan(t *testing.T) {
 		`{"kind":"change","fields":{"where":"server.conf","field":"udp_port","old":"1543","new":"1544"}},` +
 		`{"kind":"change","fields":{"where":"openvpn","field":"restart","old":"no","new":"yes"}}]}`
 	var plan v1.SettingsPlan
-	result(t, srv.panel(srv.owner, "settings.plan", `{"changes":[{"key":"udp_port","value":"1544"},{"key":"restart","value":"yes"}]}`), &plan)
+	result(t, srv.as(srv.owner, "settings.plan", `{"changes":[{"key":"udp_port","value":"1544"},{"key":"restart","value":"yes"}]}`), &plan)
 	want := []string{"settings", "plan", "--json", "--", "udp_port=1544", "restart=yes"}
 	if len(srv.asked) != 1 || !slices.Equal(srv.asked[0], want) {
 		t.Errorf("darban was asked %v, want %v", srv.asked, want)
@@ -188,68 +188,68 @@ func TestSettingsPlanIsDarbansPlan(t *testing.T) {
 		`{"kind":"plan","fields":{"id":"` + id + `","expires":"1796083800","sessions_cut":"3","resend_profiles":"false","links_open":"1","links_move":"true"}},` +
 		`{"kind":"change","fields":{"where":"server.conf","field":"port_share","old":"yes","new":"no"}}]}`
 	plan = v1.SettingsPlan{}
-	result(t, srv.panel(srv.owner, "settings.plan", `{"changes":[{"key":"port_share","value":"no"}]}`), &plan)
+	result(t, srv.as(srv.owner, "settings.plan", `{"changes":[{"key":"port_share","value":"no"}]}`), &plan)
 	if want := []string{"settings", "plan", "--json", "--", "port_share=no"}; !slices.Equal(srv.asked[len(srv.asked)-1], want) {
 		t.Errorf("darban was asked %v, want %v", srv.asked[len(srv.asked)-1], want)
 	}
 	if !plan.LinksMove || plan.ResendProfiles || plan.SessionsCut == nil || *plan.SessionsCut != 3 {
 		t.Errorf("the plan of port_share: %+v", plan)
 	}
-	if resp := srv.panel(srv.owner, "settings.plan", `{"changes":[{"key":"port_share","value":"maybe"}]}`); resp.Error != "invalid" {
+	if resp := srv.as(srv.owner, "settings.plan", `{"changes":[{"key":"port_share","value":"maybe"}]}`); resp.Error != "invalid" {
 		t.Errorf("port_share=maybe: %+v", resp)
 	}
 	srv.answer = `{"version":1,"kind":"result","command":"settings pending","status":"ok","exit":0,"reason":null,"records":[` +
 		`{"kind":"waiting","fields":{"plan":"` + id + `","deadline":"1796083320","left":"87","links_move":"true"}}]}`
 	var pending v1.SettingsPending
-	result(t, srv.panel(srv.owner, "settings.pending", `{}`), &pending)
+	result(t, srv.as(srv.owner, "settings.pending", `{}`), &pending)
 	if pending.Pending == nil || !pending.Pending.LinksMove || pending.Pending.Left != 87 {
 		t.Errorf("the change that waits: %+v", pending.Pending)
 	}
 	// A file the plan read has changed: plan_stale, as darban says it.
 	srv.answer = `{"version":1,"kind":"result","command":"settings apply","status":"failed","exit":1,"reason":"plan_stale","records":[]}`
-	if resp := srv.panel(srv.owner, "settings.apply", `{"plan":"`+id+`"}`); resp.Error != "plan_stale" || resp.Code != "DRB-NET-202" {
+	if resp := srv.as(srv.owner, "settings.apply", `{"plan":"`+id+`"}`); resp.Error != "plan_stale" || resp.Code != "DRB-NET-202" {
 		t.Errorf("a stale plan: %+v", resp)
 	}
-	if resp := srv.panel(srv.owner, "settings.apply", `{"plan":"../x"}`); resp.Error != "invalid" {
+	if resp := srv.as(srv.owner, "settings.apply", `{"plan":"../x"}`); resp.Error != "invalid" {
 		t.Errorf("a plan that is no ID: %+v", resp)
 	}
 }
 
 func TestARefreshIsAJob(t *testing.T) {
 	srv := settingsServer(t)
-	if resp := srv.panel(srv.owner, "dns.refresh", `{"lists":["ads"]}`); resp.Error != "invalid" {
+	if resp := srv.as(srv.owner, "dns.refresh", `{"lists":["ads"]}`); resp.Error != "invalid" {
 		t.Errorf("a refresh of one list: %+v", resp)
 	}
 	job := "0123456789abcdef0123456789abcdef"
 	srv.answer = `{"version":1,"kind":"result","command":"job start","status":"ok","exit":0,"reason":null,"records":[` +
 		`{"kind":"job","fields":{"id":"` + job + `","what":"dns.refresh"}}]}`
 	var ref v1.JobRef
-	result(t, srv.panel(srv.owner, "dns.refresh", `{}`), &ref)
+	result(t, srv.as(srv.owner, "dns.refresh", `{}`), &ref)
 	want := []string{"job", "start", "--json", "--actor", "person:" + srv.owner.id, "--", "dns.refresh"}
 	if ref.Job != job || len(srv.asked) != 1 || !slices.Equal(srv.asked[0], want) {
 		t.Errorf("the job %+v; darban was asked %v, want %v", ref, srv.asked, want)
 	}
 	srv.answer = `{"version":1,"kind":"result","command":"job start","status":"failed","exit":1,"reason":"busy","records":[]}`
-	if resp := srv.panel(srv.owner, "geo.refresh", `{}`); resp.Error != "busy" {
+	if resp := srv.as(srv.owner, "geo.refresh", `{}`); resp.Error != "busy" {
 		t.Errorf("a second job: %+v", resp)
 	}
-	if resp := srv.panel(srv.owner, "cert.get", `{}`); resp.Error != "busy" {
+	if resp := srv.as(srv.owner, "cert.get", `{}`); resp.Error != "busy" {
 		t.Errorf("cert.get while another job runs: %+v", resp)
 	}
 	// cert.get takes no parameter: the frame refuses an unknown key, as for every verb (bad_request); it starts the job
 	// of that kind.
-	if resp := srv.panel(srv.owner, "cert.get", `{"address":"vpn.example.com"}`); resp.Error != "bad_request" {
+	if resp := srv.as(srv.owner, "cert.get", `{"address":"vpn.example.com"}`); resp.Error != "bad_request" {
 		t.Errorf("cert.get with a parameter: %+v", resp)
 	}
 	srv.answer = `{"version":1,"kind":"result","command":"job start","status":"ok","exit":0,"reason":null,"records":[` +
 		`{"kind":"job","fields":{"id":"` + job + `","what":"cert.get"}}]}`
 	ref = v1.JobRef{}
-	result(t, srv.panel(srv.owner, "cert.get", `{}`), &ref)
+	result(t, srv.as(srv.owner, "cert.get", `{}`), &ref)
 	if want := []string{"job", "start", "--json", "--actor", "person:" + srv.owner.id, "--", "cert.get"}; ref.Job != job || !slices.Equal(srv.asked[len(srv.asked)-1], want) {
 		t.Errorf("cert.get: %+v; darban was asked %v, want %v", ref, srv.asked[len(srv.asked)-1], want)
 	}
 	var lists v1.NameLists
-	result(t, srv.panel(srv.owner, "dns.lists", `{}`), &lists)
+	result(t, srv.as(srv.owner, "dns.lists", `{}`), &lists)
 	if len(lists.Lists) != 5 {
 		t.Errorf("the lists: %+v", lists)
 	}
@@ -274,15 +274,15 @@ func TestAJobIsStartedForWhoeverWasAccepted(t *testing.T) {
 			t.Errorf("darban was asked %v, want %v", got, want)
 		}
 	}
-	asked(srv.panel(srv.owner, "geo.refresh", `{}`), "person:"+srv.owner.id)
+	asked(srv.as(srv.owner, "geo.refresh", `{}`), "person:"+srv.owner.id)
 	admin := srv.add(identity.Operator)
-	asked(srv.panel(admin, "geo.refresh", `{}`), "person:"+admin.id)
+	asked(srv.as(admin, "geo.refresh", `{}`), "person:"+admin.id)
 	before := len(srv.asked)
 	// Root's channel of the interface starts no job: root starts one with darban job start, under their own name.
 	if resp := srv.send(Sudo, v1.Request{Verb: "geo.refresh", RequestID: "job-root", Params: []byte(`{}`)}); resp.Error != "role_forbidden" || len(srv.asked) != before {
 		t.Errorf("root through the interface: %+v", resp)
 	}
-	if resp := srv.panel(srv.owner, "geo.refresh", `{"actor":"root"}`); resp.Error != "bad_request" || len(srv.asked) != before {
+	if resp := srv.as(srv.owner, "geo.refresh", `{"actor":"root"}`); resp.Error != "bad_request" || len(srv.asked) != before {
 		t.Errorf("a body that names an actor: %+v", resp)
 	}
 }

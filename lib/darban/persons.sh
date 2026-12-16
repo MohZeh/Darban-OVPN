@@ -6,9 +6,9 @@
 persons_usage() {
     cat <<'EOF'
 Usage: darban persons COMMAND
-  list                      the persons of the web panel, with their IDs and roles
+  list                      the persons who manage the server, with their IDs and roles
   add-owner                 add an owner, with a password you type
-  add-owner --setup-link    add an owner, with a one-time code for the first sign-in instead of a password
+  add-owner --setup-code    add an owner, with a one-time code for the first sign-in instead of a password
   reset-password ID         give a person a new password; their sessions end
   reset-2fa ID              remove a person's two-step sign-in (TOTP); their sessions end
 EOF
@@ -65,23 +65,23 @@ persons_command() {
                 printf '%-32s  %-8s  %-8s  %s\n' "$id" "$role" "$state" "$name"
             done <<<"$out" ;;
         add-owner:0|add-owner:1)
-            if (( $# )) && [[ $1 != --setup-link ]]; then persons_usage >&2; return 1; fi
-            printf 'Name of the owner, shown in the web panel: ' >&2
+            if (( $# )) && [[ $1 != --setup-code ]]; then persons_usage >&2; return 1; fi
+            printf 'Name of the owner, shown wherever the persons are listed: ' >&2
             IFS= read -r name || name=''
             if (( $# )); then
-                out=$(persons_core add-owner --server-id "$SERVER_ID_FILE" --name "$name" --setup-link) || return 1
+                out=$(persons_core add-owner --server-id "$SERVER_ID_FILE" --name "$name" --setup-code) || return 1
                 id=$(awk -F '\t' '$1 == "person" {print $2}' <<<"$out")
                 code=$(awk -F '\t' '$1 == "setup" {print $2}' <<<"$out")
                 expires=$(awk -F '\t' '$1 == "setup" {print $3}' <<<"$out")
                 ok "Owner \"$name\" added, with the ID $id, and no password yet."
                 say "One-time code for the first sign-in: $code"
-                say "In the web panel, open /setup#$code and set the password there. The code works once, until $(date -d "@$expires" '+%Y-%m-%d %H:%M %Z')."
+                say "The program they sign in with asks for it, and then for a new password. The code works once, until $(date -d "@$expires" '+%Y-%m-%d %H:%M %Z')."
                 info 'The code is shown only now: the server keeps its SHA-256, not the code.'
             else
                 persons_read_password password || return 1
                 out=$(printf '%s\n' "$password" | persons_core add-owner --server-id "$SERVER_ID_FILE" --name "$name" --password-stdin) || return 1
                 id=$(awk -F '\t' '$1 == "person" {print $2}' <<<"$out")
-                ok "Owner \"$name\" added, with the ID $id. They sign in to the web panel with this password."
+                ok "Owner \"$name\" added, with the ID $id. They sign in with this password."
             fi ;;
         reset-password:1)
             id=$1
@@ -93,7 +93,7 @@ persons_command() {
             id=$1
             persons_id_ok "$id" || return 1
             persons_core reset-2fa --id "$id" >/dev/null || return 1
-            ok "Two-step sign-in (TOTP) of $id is removed, and their sessions ended. They can set it up again in the web panel." ;;
+            ok "Two-step sign-in (TOTP) of $id is removed, and their sessions ended. They can set it up again once they sign in." ;;
         *)
             persons_usage >&2
             return 1 ;;

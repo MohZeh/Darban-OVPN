@@ -20,8 +20,8 @@
         {
           "id": "4d6f8a0c2e1b43d5a7c9e1f3b5d7a9c0",
           "time": 1796083200,
-          "caller": "panel",
-          "channel": "panel",
+          "caller": "socket",
+          "channel": "person",
           "person": "0b8e4f2a6c1d49e7b3a5f8c2d6e04b19",
           "role": "owner",
           "verb": "users.create",

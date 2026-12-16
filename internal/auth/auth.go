@@ -1,5 +1,5 @@
-// Package auth is the web panel's sign-in, held by the core (G19b): the panel only passes on what the person typed
-// and the address of its own connection, and the core decides. A panel process that was taken over can skip none of
+// Package auth is the sign-in of persons, held by the core (G19b): the console only passes on what the person typed
+// and the address of its own connection, and the core decides. A console process that was taken over can skip none of
 // it.
 //
 // It keeps two kinds of store beside the identity directory (internal/identity), each root's only, read strictly
@@ -7,7 +7,7 @@
 // channel, the wrong attempts (attempts-CHANNEL.json). Wrong attempts never lock an account: they ban an address for
 // a while and slow an (account, channel) down, and the internet never touches the local channel.
 //
-// docs/design/panel-sign-in.md has the rules.
+// docs/design/sign-in.md has the rules.
 package auth
 
 import (
@@ -22,8 +22,8 @@ import (
 	"github.com/MohZeh/Darban-VPN/internal/identity"
 )
 
-// Channel is the network a sign-in came over, as the panel knows from the listener the connection reached. It is not
-// identity.Channel: every request of this package is on the identity channel Panel.
+// Channel is the network a sign-in came over, as the console knows from the listener the connection reached. It is not
+// identity.Channel: every request of this package is on the identity channel ByPerson.
 type Channel string
 
 const (
@@ -64,7 +64,7 @@ type Refusal struct {
 func (r *Refusal) Error() string { return fmt.Sprintf("%v until %d", r.Err, r.Until) }
 func (r *Refusal) Unwrap() error { return r.Err }
 
-// Firewall is where a ban is also held at the panel's port: G34 fills it with an nftables set. The core refuses a
+// Firewall is where a ban is also held at a console's port: G34 fills it with an nftables set. The core refuses a
 // banned address itself, whatever the firewall does.
 type Firewall interface {
 	Ban(ch Channel, address netip.Addr, until time.Time) error
@@ -136,7 +136,7 @@ func (s *Service) note(verb string, ch Channel, address, person, session string,
 		Result: result})
 }
 
-// ParseAddress is the address of the caller's own connection, as the panel passes it: one IP address, without a
+// ParseAddress is the address of the caller's own connection, as the console passes it: one IP address, without a
 // port or a zone, an IPv4 address inside IPv6 taken as IPv4. Nothing else is taken: never a list, never the value of
 // a header a proxy sets, which nothing in the core reads (H8; TestNoProxyHeaders).
 func ParseAddress(text string) (netip.Addr, error) {
@@ -154,9 +154,9 @@ func where(ch Channel, address string) (netip.Addr, error) {
 	return ParseAddress(address)
 }
 
-// panel is the identity request of a person signed in on the panel.
-func panel(person string) identity.Request {
-	return identity.Request{Channel: identity.Panel, Actor: identity.Actor{Person: person}}
+// byPerson is the identity request of a person signed in through a console.
+func byPerson(person string) identity.Request {
+	return identity.Request{Channel: identity.ByPerson, Actor: identity.Actor{Person: person}}
 }
 
 // Login is what auth.login is given. Code is the current TOTP code, needed only when the person's TOTP is on.
@@ -208,7 +208,7 @@ func (s *Service) verify(ch Channel, addr netip.Addr, person, password, code str
 		if !p.Password.Matches(password) {
 			return ErrSignIn
 		}
-		err = s.Identity.Account(panel(person), "auth.login", func(now *identity.Person) (bool, error) {
+		err = s.Identity.Account(byPerson(person), "auth.login", func(now *identity.Person) (bool, error) {
 			// The password changed while it was checked: this try is for the old one.
 			if now.Password == nil || *now.Password != *p.Password {
 				return false, ErrSignIn
@@ -300,7 +300,7 @@ func (s *Service) Setup(in Setup) (out Granted, err error) {
 		if err != nil {
 			return err
 		}
-		err = s.Identity.Account(panel(id), "auth.setup", func(p *identity.Person) (bool, error) {
+		err = s.Identity.Account(byPerson(id), "auth.setup", func(p *identity.Person) (bool, error) {
 			if p.Setup == nil || p.Setup.Hash != identity.SetupHash(in.Code) || p.Setup.Expires <= s.now().Unix() {
 				return false, ErrSetup
 			}

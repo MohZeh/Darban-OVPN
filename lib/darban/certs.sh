@@ -884,7 +884,7 @@ link_pair_self_signed() {
 # ---------- the owner's own certificate files ----------
 # LINK_OWN_FILE holds the paths of the certificate and the key the owner gave once in the menu, over SSH, a line each. It
 # stays when the links use another certificate, so link_cert=own brings this one back, from the files as they are then.
-# The interface never takes a path and never shows one, so a panel account cannot make root open a file of its choice.
+# The interface never takes a path and never shows one, so no person can make root open a file of their choice.
 link_cert_choice_now() {
     # The source of the links' certificate as the setting link_cert names it: letsencrypt (certbot or acme.sh), tool, own
     # or self; nothing when there is none. A copy says in its folder which of tool and own it is; one from before that
@@ -954,7 +954,7 @@ cert_is_cloudflare_origin() { darban_cert_facts "$1" && [[ ${DCF_ISSUER,,} == *'
 cert_end_date() { darban_cert_facts "$1" && printf '%s\n' "$DCF_END_DATE"; }
 cert_start_date() { darban_cert_facts "$1" && printf '%s\n' "$DCF_START_DATE"; }
 existing_cert_pairs() {
-    # Certificate and key pairs where other tools keep them: certbot, panels such as 3x-ui, and acme.sh.
+    # Certificate and key pairs where other programs keep them: certbot, acme.sh, and others such as 3x-ui.
     local root dir name
     for root in $CERT_SEARCH_DIRS; do
         for dir in "$root"/*/; do
@@ -1451,7 +1451,7 @@ act_link_cert_set() {
     link_cert_apply "$host" "$2" "${3:-}" "${4:-}" || rc=$?
     with_link_lock link_cert_set_end "$before" || rc=1
     if (( rc == 0 )) && [[ $2 == files ]]; then
-        with_link_lock link_own_write "$3"$'\n'"$4" || warn 'Links use these files, but where they are could not be remembered, so the web panel cannot choose them later.'
+        with_link_lock link_own_write "$3"$'\n'"$4" || warn 'Links use these files, but where they are could not be remembered, so no other program can choose them later.'
     fi
     if (( rc == 0 )); then record setting link_cert "$2"; fi
     return "$rc"
@@ -1473,7 +1473,7 @@ link_cert_apply() {
                 return 1
             fi ;;
         tool)
-            info "Looking where certbot, panels such as 3x-ui, and acme.sh keep certificates for $host${S_ELL}"
+            info "Looking where certbot, acme.sh and other programs such as 3x-ui keep certificates for $host${S_ELL}"
             if found=$(find_existing_cert "$host"); then
                 IFS=$'\t' read -r cert key end <<<"$found"
                 info "Found: $(safe_text "$cert"), valid until $end."

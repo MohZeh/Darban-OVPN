@@ -18,7 +18,7 @@ const Usage = `
 darban-core persons COMMAND [options]: the identity directory, for root on this server (lib/darban/persons.sh).
   list --file FILE
            prints "person ID ROLE STATE NAME" for each person: STATE active or disabled
-  add-owner --file FILE --server-id FILE --name NAME (--password-stdin | --setup-link)
+  add-owner --file FILE --server-id FILE --name NAME (--password-stdin | --setup-code)
            adds an owner with the password on the first line of standard input, or with a first sign-in code
            instead; prints "person ID", then "setup CODE EXPIRES" for the code, good once until EXPIRES (epoch)
   reset-password --file FILE --id ID --password-stdin
@@ -32,7 +32,7 @@ by the rules (no such person, a weak password, ...) is "REFUSED: REASON" with ex
 var errUsage = errors.New("usage")
 
 // Run is darban-core persons. serverID reads, or makes once, this server's ID in a file (backup.ServerID); sessions
-// gives the panel sessions kept beside a directory's file (auth.SessionsFor), which a change of a person ends.
+// gives the console sessions kept beside a directory's file (auth.SessionsFor), which a change of a person ends.
 func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, serverID func(string) (string, error),
 	sessions func(file string) Sessions) int {
 	err := run(args, stdin, stdout, serverID, sessions)
@@ -75,7 +75,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer, serverID func(string)
 	name := flags.String("name", "", "")
 	id := flags.String("id", "", "")
 	fromStdin := flags.Bool("password-stdin", false, "")
-	setupLink := flags.Bool("setup-link", false, "")
+	setupCode := flags.Bool("setup-code", false, "")
 	if err := flags.Parse(args[1:]); err != nil || flags.NArg() != 0 || *file == "" {
 		return errUsage
 	}
@@ -115,7 +115,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer, serverID func(string)
 			w.Write("person", p.ID, string(p.Role), state, p.Name)
 		}
 	case "add-owner":
-		if !(only("server-id", "name", "password-stdin") && *fromStdin) && !(only("server-id", "name", "setup-link") && *setupLink) {
+		if !(only("server-id", "name", "password-stdin") && *fromStdin) && !(only("server-id", "name", "setup-code") && *setupCode) {
 			return errUsage
 		}
 		password := ""
@@ -125,7 +125,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer, serverID func(string)
 				return err
 			}
 		}
-		p, code, err := store.AddOwner(root, *name, password, *setupLink)
+		p, code, err := store.AddOwner(root, *name, password, *setupCode)
 		if err != nil {
 			return err
 		}

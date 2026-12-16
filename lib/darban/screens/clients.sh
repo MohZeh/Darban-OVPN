@@ -113,7 +113,7 @@ scr_create_client() {
     say
     if (( ! UI_TTY )); then
         # A script has nobody to answer the sharing questions.
-        download_panel "$OUT_DIR/$id.ovpn" "Client \"$name\" created and verified"
+        download_box "$OUT_DIR/$id.ovpn" "Client \"$name\" created and verified"
         no_pause
     fi
     ok "Client \"$name\" created and verified"

@@ -30,8 +30,8 @@ const (
 
 var root = identity.Request{Channel: identity.Root}
 
-func panel(id string) identity.Request {
-	return identity.Request{Channel: identity.Panel, Actor: identity.Actor{Person: id}}
+func byPerson(id string) identity.Request {
+	return identity.Request{Channel: identity.ByPerson, Actor: identity.Actor{Person: id}}
 }
 
 // own is the decision of a caller who reaches only their own users.
@@ -332,13 +332,13 @@ func TestNoVerbShowsTheOwner(t *testing.T) {
 // What a role may do with users, and that the store asks the directory again.
 func TestRolesOfTheUsersVerbs(t *testing.T) {
 	s := migrated(t).store
-	u := create(t, s, panel(operatorID), NewUser{Name: "kept", Profiles: []NewProfile{{ID: cn(t)}}})
+	u := create(t, s, byPerson(operatorID), NewUser{Name: "kept", Profiles: []NewProfile{{ID: cn(t)}}})
 	for _, who := range []string{ownerID, operatorID, viewerID} {
-		if page, err := s.List(panel(who), Query{Page: 1}); err != nil || page.Total != 1 {
+		if page, err := s.List(byPerson(who), Query{Page: 1}); err != nil || page.Total != 1 {
 			t.Errorf("%s lists %d users: %v", who, page.Total, err)
 		}
 	}
-	viewer := panel(viewerID)
+	viewer := byPerson(viewerID)
 	_, err := s.Create(viewer, NewUser{Name: "x", Profiles: []NewProfile{{ID: cn(t)}}})
 	is(t, "a viewer makes a user", err, identity.ErrForbidden)
 	_, err = s.AddProfile(viewer, u.ID, NewProfile{ID: cn(t)})
@@ -354,12 +354,12 @@ func TestRolesOfTheUsersVerbs(t *testing.T) {
 	is(t, "Allowed for a viewer", s.Allowed(viewer, "profiles.revoke", u.ID), identity.ErrForbidden)
 	is(t, "Allowed for a user that is not there", s.Allowed(root, "profiles.revoke", "ffffffffffffffffffffffffffffffff"),
 		identity.ErrNotFound)
-	if err := s.Allowed(panel(operatorID), "profiles.revoke", u.ID); err != nil {
+	if err := s.Allowed(byPerson(operatorID), "profiles.revoke", u.ID); err != nil {
 		t.Errorf("Allowed for an operator: %v", err)
 	}
 	// A disabled person, or one not in the directory, may do nothing.
 	for _, who := range []string{disabledID, "99999999999999999999999999999999"} {
-		_, err := s.List(panel(who), Query{Page: 1})
+		_, err := s.List(byPerson(who), Query{Page: 1})
 		is(t, "a person who cannot act", err, identity.ErrForbidden)
 	}
 }
@@ -416,7 +416,7 @@ func TestActiveUsers(t *testing.T) {
 func TestSetters(t *testing.T) {
 	s := migrated(t).store
 	u := create(t, s, root, NewUser{Name: "limits", Profiles: []NewProfile{{ID: cn(t)}}})
-	for _, who := range []identity.Request{panel(viewerID), panel(disabledID)} {
+	for _, who := range []identity.Request{byPerson(viewerID), byPerson(disabledID)} {
 		_, err := s.SetVolume(who, u.ID, 1)
 		is(t, "set_volume", err, identity.ErrForbidden)
 		_, err = s.SetDuration(who, u.ID, 1)
@@ -426,11 +426,11 @@ func TestSetters(t *testing.T) {
 		_, err = s.SetReset(who, u.ID, Reset30)
 		is(t, "set_reset", err, identity.ErrForbidden)
 	}
-	got, err := s.SetVolume(panel(operatorID), u.ID, 100<<30)
+	got, err := s.SetVolume(byPerson(operatorID), u.ID, 100<<30)
 	if err != nil || got.Volume != 100<<30 {
 		t.Fatalf("set_volume: %+v, %v", got, err)
 	}
-	if got, err = s.SetDuration(panel(ownerID), u.ID, 30); err != nil || got.Duration != 30 {
+	if got, err = s.SetDuration(byPerson(ownerID), u.ID, 30); err != nil || got.Duration != 30 {
 		t.Errorf("set_duration: %+v, %v", got, err)
 	}
 	if got, err = s.SetReset(root, u.ID, Reset30); err != nil || got.Reset != Reset30 {
@@ -470,7 +470,7 @@ func TestPlans(t *testing.T) {
 	if err != nil || !ValidID(base.ID) || base.Version != 1 {
 		t.Fatalf("a base plan: %+v, %v", base, err)
 	}
-	addon, err := s.CreatePlan(panel(operatorID), PlanValues{Name: "+10GB", Kind: Addon, Volume: 10 << 30})
+	addon, err := s.CreatePlan(byPerson(operatorID), PlanValues{Name: "+10GB", Kind: Addon, Volume: 10 << 30})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -498,17 +498,17 @@ func TestPlans(t *testing.T) {
 	_, err = s.Create(root, NewUser{Name: "x", Plan: "ffffffffffffffffffffffffffffffff"})
 	is(t, "a user of no plan", err, identity.ErrNotFound)
 
-	if plans, err := s.Plans(panel(viewerID)); err != nil || len(plans) != 2 || plans[0].ID != addon.ID {
+	if plans, err := s.Plans(byPerson(viewerID)); err != nil || len(plans) != 2 || plans[0].ID != addon.ID {
 		t.Errorf("plans.list: %+v, %v", plans, err)
 	}
-	if p, err := s.GetPlan(panel(viewerID), base.ID); err != nil || p.Name != base.Name {
+	if p, err := s.GetPlan(byPerson(viewerID), base.ID); err != nil || p.Name != base.Name {
 		t.Errorf("plans.get: %+v, %v", p, err)
 	}
 	// The plans are nobody's own.
 	if plans, err := s.plans(own(mineID)); err != nil || len(plans) != 0 {
 		t.Errorf("the plans of a caller who reaches only their own: %+v, %v", plans, err)
 	}
-	_, err = s.CreatePlan(panel(viewerID), PlanValues{Name: "x", Kind: Addon})
+	_, err = s.CreatePlan(byPerson(viewerID), PlanValues{Name: "x", Kind: Addon})
 	is(t, "a viewer makes a plan", err, identity.ErrForbidden)
 	updated, err := s.UpdatePlan(root, base.ID, PlanValues{Name: "سه ماهه", Kind: Base, Volume: 1 << 30, Duration: 90,
 		Reset: ResetNever, Start: StartFirst, Profiles: 3})

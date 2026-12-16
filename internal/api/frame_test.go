@@ -83,7 +83,7 @@ func TestARetryOfARequestStillRunning(t *testing.T) {
 	calls := map[string]int{}
 	f.Handlers = map[string]Handler{"hello": stub(calls)}
 	req := v1.Request{Verb: "hello", RequestID: "slow", Session: session(f.owner), Params: json.RawMessage(`{}`)}
-	c := &Call{Way: Socket, Request: identity.Request{Channel: identity.Panel, Actor: identity.Actor{Person: f.owner.id}}}
+	c := &Call{Way: Socket, Request: identity.Request{Channel: identity.ByPerson, Actor: identity.Actor{Person: f.owner.id}}}
 	c.Verb, _ = v1.Lookup("hello")
 	if b, stored, err := f.begin(c, &req); err != nil || b == nil || stored != nil {
 		t.Fatalf("begin: %v, %v, %v", b, stored, err)
@@ -191,19 +191,19 @@ func TestRateLimits(t *testing.T) {
 	callerRate = rate{Burst: 1e9, PerSecond: 1e9}
 	t.Cleanup(func() { callerRate = address })
 	for i := range int(r.Burst) {
-		if resp := f.panel(viewer, "whoami", `{}`); resp.Status != v1.StatusOK {
+		if resp := f.as(viewer, "whoami", `{}`); resp.Status != v1.StatusOK {
 			t.Fatalf("request %d: %+v", i+1, resp)
 		}
 	}
-	resp := f.panel(viewer, "whoami", `{}`)
+	resp := f.as(viewer, "whoami", `{}`)
 	if resp.Code != code(t, "quota_exhausted") || resp.Until <= f.now.Unix() {
 		t.Errorf("one more: %+v", resp)
 	}
-	if resp := f.panel(f.owner, "whoami", `{}`); resp.Status != v1.StatusOK {
+	if resp := f.as(f.owner, "whoami", `{}`); resp.Status != v1.StatusOK {
 		t.Errorf("another person is not limited by the viewer's: %+v", resp)
 	}
 	f.now = time.Unix(resp.Until, 0)
-	if resp := f.panel(viewer, "whoami", `{}`); resp.Status != v1.StatusOK {
+	if resp := f.as(viewer, "whoami", `{}`); resp.Status != v1.StatusOK {
 		t.Errorf("after the wait: %+v", resp)
 	}
 	for i := range 300 {
@@ -217,7 +217,7 @@ func TestRateLimits(t *testing.T) {
 	stranger := member{token: strings.Repeat("cd", 32)}
 	var last v1.Response
 	for range int(callerRate.Burst) + 1 {
-		last = f.panel(stranger, "whoami", `{}`)
+		last = f.as(stranger, "whoami", `{}`)
 	}
 	if last.Code != code(t, "quota_exhausted") {
 		t.Errorf("the caller's limit: %+v", last)
@@ -233,10 +233,10 @@ func TestTheAudit(t *testing.T) {
 	f.Bans = func() ([]v1.Ban, error) {
 		return []v1.Ban{{Channel: "internet", Address: "203.0.113.9", Until: f.now.Unix() + 60, Bans: 1}}, nil
 	}
-	f.panel(f.owner, "whoami", `{}`)
-	f.panel(f.owner, "persons.add", `{"name":"x","role":"viewer"}`)
+	f.as(f.owner, "whoami", `{}`)
+	f.as(f.owner, "persons.add", `{"name":"x","role":"viewer"}`)
 	f.Serve(Socket, []byte(`{"verb":"whoami","params":{},"session":{"token":"`+f.owner.token+`"}}`))
-	resp := f.panel(f.owner, "audit.list", `{}`)
+	resp := f.as(f.owner, "audit.list", `{}`)
 	var list v1.Audit
 	if resp.Status != v1.StatusOK || json.Unmarshal(resp.Result, &list) != nil {
 		t.Fatalf("audit.list: %+v", resp)
@@ -250,32 +250,32 @@ func TestTheAudit(t *testing.T) {
 	if latest.Verb != "-" || latest.Code != code(t, "bad_request") || latest.Status != v1.StatusFailed {
 		t.Errorf("the latest: %+v", latest)
 	}
-	if first.Verb != "whoami" || first.Person != f.owner.id || first.Role != "owner" || first.Channel != "panel" ||
+	if first.Verb != "whoami" || first.Person != f.owner.id || first.Role != "owner" || first.Channel != "person" ||
 		first.Caller != "socket" || first.Status != v1.StatusOK || len(first.ID) != 32 {
 		t.Errorf("the first: %+v", first)
 	}
 	if e := list.Entries[1]; e.Verb != "persons.add" || e.Code != code(t, "reauth_required") {
 		t.Errorf("a refusal: %+v", e)
 	}
-	resp = f.panel(f.owner, "audit.list", `{"verb":"persons.add"}`)
+	resp = f.as(f.owner, "audit.list", `{"verb":"persons.add"}`)
 	json.Unmarshal(resp.Result, &list)
 	if list.Total != 1 {
 		t.Errorf("by verb: %+v", list)
 	}
-	resp = f.panel(f.owner, "audit.list", `{"per_page":2,"page":2}`)
+	resp = f.as(f.owner, "audit.list", `{"per_page":2,"page":2}`)
 	json.Unmarshal(resp.Result, &list)
 	if list.Page != 2 || list.Pages != 3 || len(list.Entries) != 2 {
 		t.Errorf("a page: %+v", list)
 	}
-	if resp := f.panel(f.owner, "audit.list", `{"per_page":1000}`); resp.Code != code(t, "invalid") {
+	if resp := f.as(f.owner, "audit.list", `{"per_page":1000}`); resp.Code != code(t, "invalid") {
 		t.Errorf("too long a page: %+v", resp)
 	}
-	resp = f.panel(f.owner, "audit.get", fmt.Sprintf(`{"id":%q}`, first.ID))
+	resp = f.as(f.owner, "audit.get", fmt.Sprintf(`{"id":%q}`, first.ID))
 	var one v1.AuditEntry
 	if resp.Status != v1.StatusOK || json.Unmarshal(resp.Result, &one) != nil || one != first {
 		t.Errorf("audit.get: %+v", resp)
 	}
-	if resp := f.panel(f.owner, "audit.get", `{"id":"nothing"}`); resp.Code != "DRB-CORE-204" {
+	if resp := f.as(f.owner, "audit.get", `{"id":"nothing"}`); resp.Code != "DRB-CORE-204" {
 		t.Errorf("audit.get of no entry: %+v", resp)
 	}
 	data, err := os.ReadFile(filepath.Join(f.Dir, AuditFile))
@@ -343,12 +343,12 @@ func TestTheResultRule(t *testing.T) {
 			return Outcome{}, nil
 		},
 	}
-	resp := f.panel(f.owner, "hello", `{}`)
+	resp := f.as(f.owner, "hello", `{}`)
 	if resp.Status != v1.StatusPartial || len(resp.Partial) != 1 || resp.Status.Exit() != v1.ExitPartial {
 		t.Errorf("partial: %+v", resp)
 	}
 	for _, verb := range []string{"whoami", "jobs.list"} {
-		if resp := f.panel(f.owner, verb, `{}`); resp.Code != code(t, "internal") {
+		if resp := f.as(f.owner, verb, `{}`); resp.Code != code(t, "internal") {
 			t.Errorf("%s answered the wrong type: %+v", verb, resp)
 		}
 	}

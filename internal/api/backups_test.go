@@ -54,13 +54,13 @@ func (srv *server) backup(name string, sequence uint64, data []byte) string {
 func (srv *server) opened(id string) v1.Download {
 	srv.t.Helper()
 	var d v1.Download
-	result(srv.t, srv.panel(srv.owner, "backup.download", fmt.Sprintf(`{"backup":%q}`, id)), &d)
+	result(srv.t, srv.as(srv.owner, "backup.download", fmt.Sprintf(`{"backup":%q}`, id)), &d)
 	return d
 }
 
 func (srv *server) part(m member, download string, offset int64) v1.Response {
 	srv.t.Helper()
-	return srv.panel(m, "backup.download_part", fmt.Sprintf(`{"download":%q,"offset":%d}`, download, offset))
+	return srv.as(m, "backup.download_part", fmt.Sprintf(`{"download":%q,"offset":%d}`, download, offset))
 }
 
 // locked is a file as age leaves one, of size bytes.
@@ -82,7 +82,7 @@ func TestABackupIsListedAndReadInParts(t *testing.T) {
 	os.WriteFile(filepath.Join(srv.Host.Backups, "darban-pki-bad.tar.age"), data, 0o600)
 	os.WriteFile(filepath.Join(srv.Host.Backups, "darban-pki-bad.manifest.json"), []byte("{"), 0o600)
 	var list v1.Backups
-	resp := srv.panel(srv.owner, "backup.list", `{}`)
+	resp := srv.as(srv.owner, "backup.list", `{}`)
 	result(t, resp, &list)
 	if len(list.Backups) != 2 || list.Backups[0].ID != id || list.Backups[0].Size != int64(len(data)) ||
 		list.Backups[0].Created != time.Date(2026, 12, 16, 8, 0, 0, 0, time.UTC).Unix() {
@@ -159,7 +159,7 @@ func TestNothingButALockedBackupIsHandedOut(t *testing.T) {
 	id := srv.backup("x", 1, locked(100))
 	for _, name := range []string{"", "/etc/shadow", "../darban-pki-x.tar.age", "darban-pki-x.tar.age", "latest.tar.age",
 		"https://example.com/b.tar.age", strings.ToUpper(id) + "0", id + "/../x"} {
-		resp := srv.panel(srv.owner, "backup.download", fmt.Sprintf(`{"backup":%q}`, name))
+		resp := srv.as(srv.owner, "backup.download", fmt.Sprintf(`{"backup":%q}`, name))
 		notFound(t, fmt.Sprintf("backup %q", name), resp)
 		if name != "" && strings.Contains(resp.Detail, name) {
 			t.Errorf("the refusal repeats %q: %s", name, resp.Detail)
@@ -167,7 +167,7 @@ func TestNothingButALockedBackupIsHandedOut(t *testing.T) {
 	}
 	// A key left in the folder under the name of a backup, with a manifest that agrees, is still not given out.
 	plain := srv.backup("plain", 2, []byte("-----BEGIN PRIVATE KEY-----\nnot locked by age\n"))
-	if resp := srv.panel(srv.owner, "backup.download", fmt.Sprintf(`{"backup":%q}`, plain)); resp.Error != "conflict" {
+	if resp := srv.as(srv.owner, "backup.download", fmt.Sprintf(`{"backup":%q}`, plain)); resp.Error != "conflict" {
 		t.Errorf("a file age did not lock: %+v", resp)
 	}
 	path := filepath.Join(srv.Host.Backups, "darban-pki-x.tar.age")
@@ -182,7 +182,7 @@ func TestNothingButALockedBackupIsHandedOut(t *testing.T) {
 		t.Errorf("a backup that was replaced: %+v", resp)
 	}
 	// And that file does not begin a download, since its manifest names other bytes.
-	if resp := srv.panel(srv.owner, "backup.download", fmt.Sprintf(`{"backup":%q}`, id)); resp.Error != "conflict" {
+	if resp := srv.as(srv.owner, "backup.download", fmt.Sprintf(`{"backup":%q}`, id)); resp.Error != "conflict" {
 		t.Errorf("a backup that is not as its manifest says: %+v", resp)
 	}
 	gone := srv.backup("gone", 3, locked(100))
@@ -200,7 +200,7 @@ func TestNothingButALockedBackupIsHandedOut(t *testing.T) {
 		if resp := srv.part(srv.owner, d.Download, 0); resp.Error != "conflict" {
 			t.Errorf("a link in the place of the backup: %+v", resp)
 		}
-		notFound(t, "a link is not listed", srv.panel(srv.owner, "backup.download", fmt.Sprintf(`{"backup":%q}`, id)))
+		notFound(t, "a link is not listed", srv.as(srv.owner, "backup.download", fmt.Sprintf(`{"backup":%q}`, id)))
 	}
 }
 
@@ -247,7 +247,7 @@ func (srv *server) setKey(key string) v1.Response {
 func TestTheBackupKeyIsAPublicOne(t *testing.T) {
 	srv := backupServer(t)
 	params := fmt.Sprintf(`{"public_key":%q}`, publicKey)
-	if resp := srv.panel(srv.owner, "backup.set_key", params); resp.Error != "reauth_required" {
+	if resp := srv.as(srv.owner, "backup.set_key", params); resp.Error != "reauth_required" {
 		t.Errorf("without the password again: %+v", resp)
 	}
 	private := "AGE-SECRET-KEY-1" + strings.Repeat("Q", 58)
@@ -270,7 +270,7 @@ func TestTheBackupKeyIsAPublicOne(t *testing.T) {
 	srv.answer = doc("backup set-key", "ok", 0, "null", `{"kind":"backup_key","fields":{"fingerprint":"`+name+`","changed":"1796083200"}}`)
 	var set v1.BackupKey
 	result(t, srv.setKey(publicKey), &set)
-	want := []string{"backup", "set-key", "--json", "--caller", "panel:" + srv.owner.id, "--", publicKey}
+	want := []string{"backup", "set-key", "--json", "--caller", "person:" + srv.owner.id, "--", publicKey}
 	if set != (v1.BackupKey{Fingerprint: name, Changed: 1796083200}) || len(srv.asked) != 1 || !slices.Equal(srv.asked[0], want) {
 		t.Errorf("%+v; darban was asked %v, want %v", set, srv.asked, want)
 	}
@@ -293,19 +293,19 @@ func TestBackupNowIsAJobAndSaysWhyNot(t *testing.T) {
 	srv.answer = doc("job start", "ok", 0, "null", `{"kind":"job","fields":{"id":"`+job+`","what":"backup.now"}}`)
 	operator := srv.add(identity.Operator)
 	var ref v1.JobRef
-	result(t, srv.panel(operator, "backup.now", `{}`), &ref)
+	result(t, srv.as(operator, "backup.now", `{}`), &ref)
 	want := []string{"job", "start", "--json", "--actor", "person:" + operator.id, "--", "backup.now"}
 	if ref.Job != job || len(srv.asked) != 1 || !slices.Equal(srv.asked[0], want) {
 		t.Errorf("%+v; darban was asked %v, want %v", ref, srv.asked, want)
 	}
 	for _, word := range []string{"restore_unfinished", "no_key", "no_age"} {
 		srv.answer = doc("job start", "failed", 1, "unavailable", `{"kind":"why","fields":{"word":"`+word+`"}}`)
-		if resp := srv.panel(operator, "backup.now", `{}`); resp.Error != "unavailable" || !strings.HasSuffix(resp.Detail, ": "+word) {
+		if resp := srv.as(operator, "backup.now", `{}`); resp.Error != "unavailable" || !strings.HasSuffix(resp.Detail, ": "+word) {
 			t.Errorf("%s: %+v", word, resp)
 		}
 	}
 	// A path or a name of a file is no parameter of it.
-	if resp := srv.panel(operator, "backup.now", `{"to":"/root/b.tar"}`); resp.Error != "bad_request" {
+	if resp := srv.as(operator, "backup.now", `{"to":"/root/b.tar"}`); resp.Error != "bad_request" {
 		t.Errorf("a path: %+v", resp)
 	}
 }
@@ -315,27 +315,27 @@ func TestTheBlocklistIsFixed(t *testing.T) {
 	crl := `{"kind":"crl","fields":{"revoked":"6","next_update":"1798675200"}}`
 	var fixed v1.CRLFixed
 	srv.answer = doc("crl fix", "ok", 0, "null", `{"kind":"repair","fields":{"what":"none"}},`+crl)
-	result(t, srv.panel(srv.owner, "crl.fix", `{}`), &fixed)
+	result(t, srv.as(srv.owner, "crl.fix", `{}`), &fixed)
 	if fixed != (v1.CRLFixed{Revoked: 6, NextUpdate: 1798675200}) || len(srv.asked) != 1 ||
 		!slices.Equal(srv.asked[0], []string{"crl", "fix", "--json", "--"}) {
 		t.Errorf("%+v; darban was asked %v", fixed, srv.asked)
 	}
 	srv.answer = doc("crl fix", "ok", 0, "null", `{"kind":"repair","fields":{"what":"crl"}},{"kind":"open_session","fields":{"name":"`+saraProfile+`"}},`+crl)
-	resp := srv.panel(srv.owner, "crl.fix", `{}`)
+	resp := srv.as(srv.owner, "crl.fix", `{}`)
 	if resp.Status != v1.StatusPartial || len(resp.Partial) != 1 || resp.Partial[0].What != partSession || resp.Partial[0].ID != saraProfile {
 		t.Errorf("a session that stayed open: %+v", resp)
 	}
 	srv.answer = doc("crl fix", "partial", 3, "error", `{"kind":"repair","fields":{"what":"crl"}},{"kind":"partial","fields":{"what":"links","id":"-","detail":"left"}},`+crl)
-	resp = srv.panel(srv.owner, "crl.fix", `{}`)
+	resp = srv.as(srv.owner, "crl.fix", `{}`)
 	if resp.Status != v1.StatusPartial || len(resp.Partial) != 1 || resp.Partial[0].What != "links" {
 		t.Errorf("links that are left: %+v", resp)
 	}
 	srv.answer = doc("crl fix", "ok", 0, "null", "")
-	if resp = srv.panel(srv.owner, "crl.fix", `{}`); resp.Status != v1.StatusPartial || resp.Partial[0].What != partResult {
+	if resp = srv.as(srv.owner, "crl.fix", `{}`); resp.Status != v1.StatusPartial || resp.Partial[0].What != partResult {
 		t.Errorf("without its record: %+v", resp)
 	}
 	srv.answer = doc("crl fix", "failed", 1, "unavailable", "")
-	if resp = srv.panel(srv.owner, "crl.fix", `{}`); resp.Error != "unavailable" {
+	if resp = srv.as(srv.owner, "crl.fix", `{}`); resp.Error != "unavailable" {
 		t.Errorf("a repair that failed: %+v", resp)
 	}
 }

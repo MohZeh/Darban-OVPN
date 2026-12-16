@@ -87,7 +87,7 @@ func (f *sessionFile) Validate() error {
 	return nil
 }
 
-// Sessions is the store of the panel's sessions at Path. It is the identity directory's Sessions: a change of a person
+// Sessions is the store of the console's sessions at Path. It is the identity directory's Sessions: a change of a person
 // that must end their sessions ends them here.
 type Sessions struct {
 	Path string
@@ -242,7 +242,7 @@ func (s *Sessions) use(token string, ch Channel, addr netip.Addr, creds Credenti
 			return nil
 		}
 		x.Seen, x.Address = now.Unix(), addr.String()
-		cur = Current{Session: x.ID, Person: x.Person, Request: panel(x.Person)}
+		cur = Current{Session: x.ID, Person: x.Person, Request: byPerson(x.Person)}
 		return nil
 	})
 	if err == nil && cur.Person == "" {

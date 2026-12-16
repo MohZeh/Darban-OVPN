@@ -361,8 +361,8 @@ write_profile() {
 security_note() {
     printf '%s%s This file contains a private key; do not share or publish it.%s\n' "$C_YELLOW" "$S_WARN" "$C_RESET" || true
 }
-download_panel() {
-    # download_panel <file> <title> [windows|unix|sftp]. Commands are printed uncolored, unindented and one
+download_box() {
+    # download_box <file> <title> [windows|unix|sftp]. Commands are printed uncolored, unindented and one
     # per line, so copying them from the terminal never picks up escape codes or frame characters.
     local file=$1 title=$2 only=${3:-all} name filename current_remote='' shared_for='' expected cert_exp fetch=${DOWNLOAD_FILE:-$1}
     filename=${file##*/}
@@ -408,7 +408,7 @@ download_panel() {
     hr
 }
 download_command() {
-    # download_command <windows|unix|sftp> <file>: the plain text of one way to fetch the file, for the panel
+    # download_command <windows|unix|sftp> <file>: the plain text of one way to fetch the file, for the box
     # and for the clipboard alike. The file on the server is named by the client's ID; the copy on the computer gets
     # the name it is offered under (client_offered_name).
     local fetch=${DOWNLOAD_FILE:-$2} target=$DOWNLOAD_SSH_USER@$DOWNLOAD_SSH_HOST id offered

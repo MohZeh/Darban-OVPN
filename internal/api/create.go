@@ -23,7 +23,7 @@ func callerOf(r identity.Request) (string, error) {
 	switch {
 	case r.Channel == identity.Root:
 		return "root", nil
-	case r.Channel == identity.Panel && identity.ValidID(r.Actor.Person):
+	case r.Channel == identity.ByPerson && identity.ValidID(r.Actor.Person):
 		return string(r.Channel) + ":" + r.Actor.Person, nil
 	}
 	return "", fmt.Errorf("%w: no caller darban can be told of", ErrInternal)

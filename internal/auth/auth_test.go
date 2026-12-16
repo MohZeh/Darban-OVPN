@@ -83,7 +83,7 @@ func (f *fixture) person(t *testing.T, owner Granted, role identity.Role) Grante
 	if err != nil {
 		t.Fatalf("recheck: %v", err)
 	}
-	_, code, err := f.Identity.Add(cur.Request, identity.NewPerson{Name: string(role), Role: role, SetupLink: true})
+	_, code, err := f.Identity.Add(cur.Request, identity.NewPerson{Name: string(role), Role: role, SetupCode: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func TestNothingBeforeTheFirstSignIn(t *testing.T) {
 }
 
 // The first sign-in link works once, and only in its 30 minutes; a weak password does not use it up.
-func TestSetupLinkWorksOnce(t *testing.T) {
+func TestSetupCodeWorksOnce(t *testing.T) {
 	f := newFixture(t)
 	p, code, err := f.Identity.AddOwner(root, "Owner", "", true)
 	if err != nil {
@@ -438,7 +438,7 @@ func TestPasswordChange(t *testing.T) {
 	}
 }
 
-// The password again: what persons.add, persons.remove and backup.set_key need on the panel (G18 calls it).
+// The password again: what persons.add, persons.remove and backup.set_key need through a console (G18 calls it).
 func TestRecheck(t *testing.T) {
 	f := newFixture(t)
 	g := f.owner(t)

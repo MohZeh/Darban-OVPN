@@ -151,7 +151,7 @@ func backupSetKey(s *Service, c *Call) (Outcome, error) {
 		return Outcome{}, fmt.Errorf("%w: %v", identity.ErrInvalid, err)
 	}
 	name := backup.KeyFingerprint(key)
-	partial, records, err := h.darban("backup", "set-key", []string{"--caller", "panel:" + c.Decision.Person.ID}, key)
+	partial, records, err := h.darban("backup", "set-key", []string{"--caller", "person:" + c.Decision.Person.ID}, key)
 	if err != nil {
 		return Outcome{Target: name}, err
 	}

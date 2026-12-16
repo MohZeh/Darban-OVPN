@@ -96,7 +96,7 @@ UPDATE_RETRY=600
 LINK_ENV=$CONFIG_DIR/links.env
 LINK_CERT=$CONFIG_DIR/link-cert.pem
 LINK_KEY=$CONFIG_DIR/link-key.pem
-# The ports a first link tries, in order. Uncommon on purpose: panels such as 3x-ui, and tools such as Portainer,
+# The ports a first link tries, in order. Uncommon on purpose: other programs, such as 3x-ui and Portainer,
 # often take 443, 8443 and 9443, and a link would then block them while it lasts.
 LINK_PORT_CHOICES='9347 9563 9741'
 # Where a link certificate taken from another tool came from, so a renewal there reaches the links.
@@ -105,7 +105,7 @@ LINK_CERT_SOURCE=$CONFIG_DIR/link-cert.source
 LINK_PORT_TOLD=$CONFIG_DIR/.link-port-told
 LINK_MORE_LABEL='' LINK_MORE_NOTE=''
 SYSTEM_CA_FILE=/etc/ssl/certs/ca-certificates.crt
-# Where certbot, panels such as 3x-ui and x-ui, and acme.sh keep certificates.
+# Where certbot, acme.sh and other programs such as 3x-ui and x-ui keep certificates.
 CERT_SEARCH_DIRS='/etc/letsencrypt/live /root/cert /root/.acme.sh'
 # Where certbot keeps the link certificate this tool gets. It can outlive a removal, for the next install.
 LE_DIR=/etc/letsencrypt

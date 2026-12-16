@@ -1,6 +1,6 @@
 # The machine interface: the frame (G8b)
 
-`darban-core api` is how the web panel and root's own scripts ask Darban for something: one JSON request in,
+`darban-core api` is how a console, such as a web panel, and root's own scripts ask Darban for something: one JSON request in,
 one JSON response out. The types, the verbs and the error codes are the contract in `api/v1` (G8a). This document is
 the frame around them (G8b, `internal/api`): the ways in, the one admission every request goes through, the request
 IDs, the rate limits, the audit, and the rule of a result. The verbs themselves, beyond the frame's own, come with G8c.
@@ -13,13 +13,13 @@ names it, and a body whose parts do not fit its way in is `bad_request`.
 | Way in | How | Channel | Who asks |
 | --- | --- | --- | --- |
 | sudo | `darban-core api`, run as root | `root` | root; the body sends no session or recheck |
-| socket | one connection of `darban-api.socket`, from a process of the group `darban-api` or root | `panel` | the person of the session the panel sends |
+| socket | one connection of `darban-api.socket`, from a process of the group `darban-api` or root | `person` | the person of the session the console sends |
 
 No request names who asks in a field of its own: `actor` is an unknown key, and is refused. A way in for other programs,
 each with its own access, is [#134](https://github.com/MohZeh/Darban-VPN/issues/134); what such a program is, and what
 stays outside the core, is in `docs/design/core-boundary.md`.
 
-### The panel's socket
+### The socket
 
 The socket is activated by systemd, one process per connection, so a request never shares a process with another and
 nothing is kept in memory between them:
@@ -42,16 +42,16 @@ StandardError=journal
 ```
 
 The core reads the peer's uid from the socket (`SO_PEERCRED`, which the peer cannot choose) and serves it only when it
-is root or of the group `darban-api`. The panel writes one request, closes its side for writing, and reads one
-response. When the socket does not answer, the panel shows `core_unavailable` (DRB-CORE-501); the core never raises
-that code. These units are installed with the web panel.
+is root or of the group `darban-api`. The console writes one request, closes its side for writing, and reads one
+response. When the socket does not answer, the console shows `core_unavailable` (DRB-CORE-501); the core never raises
+that code. These units are installed with the program that uses them, until [#134](https://github.com/MohZeh/Darban-VPN/issues/134) installs them here.
 
 ## Scopes and ceilings
 
 Every verb of the table (`internal/identity/policy.go`) needs one of five scopes: `read`, `manage`, `settings`,
 `network`, `admin`. Each channel but root's has a ceiling, the scopes it may use, kept in `/var/lib/darban/api/access.json`:
 
-- the panel: open, with every scope.
+- the console: open, with every scope.
 
 Only root writes the file (`darban-core api access`); no verb of the interface does, so the interface never changes
 its own access. A file that is there but cannot be read closes every channel but root's (H6). Root's channel has no
@@ -68,22 +68,22 @@ Every request goes through these steps, in this order, before any handler runs. 
 | 2 | The body is parsed strictly (H2): one JSON document, no unknown key, no key twice, no two keys that differ only in case, valid UTF-8, at most 1 MiB; its parts fit the way in. | `bad_request` |
 | 3 | The verb is one of the table. | `unknown_verb` |
 | 4 | The channel is open, and the verb's scope is within its ceiling. | `channel_not_allowed` |
-| 5 | The caller's rate limit: the panel's address. | `quota_exhausted` |
+| 5 | The caller's rate limit: the console's address. | `quota_exhausted` |
 | 6 | The verb's params are parsed strictly, then checked. | `bad_request`, `invalid` |
-| 7 | Who asks: the panel's session (`internal/auth`), with the password again when the request sends it; or root. | `session_expired`, `address_banned`, `bad_credentials`, `code_required`, `slow_down`, `role_forbidden` |
+| 7 | Who asks: the console's session (`internal/auth`), with the password again when the request sends it; or root. | `session_expired`, `address_banned`, `bad_credentials`, `code_required`, `slow_down`, `role_forbidden` |
 | 8 | The one check of `internal/identity` (H3): the person as the directory holds them now, their role on this channel, the password again, and how far they reach. | `role_forbidden`, `reauth_required`, `not_available` |
 | 9 | The person's rate limit, by role. | `quota_exhausted` |
 | 10 | The request ID. | `request_id_used`, `request_pending` |
 | 11 | The handler; what it did becomes `ok`, `partial` or `failed`. | the handler's |
 | 12 | The audit entry. | (none: a failure to write it is told on stderr, and the response stays what the verb did) |
 
-`auth.login` and `auth.setup` come before any session: on the panel they skip steps 7 to 9, and `internal/auth` runs
+`auth.login` and `auth.setup` come before any session: through a console they skip steps 7 to 9, and `internal/auth` runs
 the same check of step 8 itself, for the person they name, under the attempts of the address.
 
 ### The password again
 
 The six verbs marked `recheck` in the table (`account.password`, `account.totp_enroll`, `account.totp_disable`,
-`persons.add`, `persons.remove`, `backup.set_key`) pass step 8 on the panel only with `Request.Rechecked`. Only
+`persons.add`, `persons.remove`, `backup.set_key`) pass step 8 through a console only with `Request.Rechecked`. Only
 `internal/auth` sets it, after it checked the password, and the current code when the person's TOTP is on, sent in the
 request's `recheck`. No JSON sets it: the field has no JSON name, and a body that names it is refused as an unknown key.
 A `recheck` sent with any other verb is `bad_request`, so the core never hashes a password for nothing.
@@ -93,7 +93,7 @@ A `recheck` sent with any other verb is `bad_request`, so the core never hashes 
 Nothing costly runs before step 5. The password is first hashed in step 7, inside the attempts guard of
 `internal/auth` (a banned address or a slowed account is refused before it), and `auth.setup` hashes the new password
 only after its one-time code is found. Before step 5 the frame only reads the small `access.json`. The cost of one
-hash is measured by `BenchmarkPasswordHash` (`internal/identity`), to be read before G34 opens the panel to the
+hash is measured by `BenchmarkPasswordHash` (`internal/identity`), to be read before G34 opens the console to the
 internet.
 
 ## Request IDs
@@ -102,7 +102,7 @@ A request may carry a `request_id` (1 to 64 letters, digits and `. _ : -`). A re
 same ID acts once.
 
 - **Scope.** An ID is the caller's own: the channel and the actor (root, a person, or, before a
-  session, the panel's address). Two callers may use the same ID.
+  session, the console's address). Two callers may use the same ID.
 - **Store.** `/var/lib/darban/api/requests.json`, root's only, read strictly and written whole (H6). Each request is
   kept by an HMAC-SHA256 of its caller and its ID, with an HMAC of its verb and its params, and its response. The key
   of the HMACs is `requests.key` beside it, 32 random bytes made on first use.
@@ -144,7 +144,7 @@ Root has none.
 
 | Bucket | Size | Fills at |
 | --- | --- | --- |
-| a caller: the panel's address | 60 | 2 a second |
+| a caller: the console's address | 60 | 2 a second |
 | an owner or an operator | 120 | 4 a second |
 | a viewer | 60 | 2 a second |
 
@@ -160,7 +160,7 @@ the next entry. Past 4 MiB the file becomes `audit.1.jsonl`, replacing the one b
 
 `audit.list` (owners and operators, scope `admin`) shows the entries, the latest first, filtered by person, verb, code,
 channel and time, one page of at most 200. It shows the addresses banned now, read-only, through the read hook
-`Service.Bans`: today the bans of the panel's sign-in (`internal/auth`); G34 adds those its firewall holds. Nothing of
+`Service.Bans`: today the bans of the console's sign-in (`internal/auth`); G34 adds those its firewall holds. Nothing of
 the interface sets or lifts a ban. `audit.get` shows one entry by its ID.
 
 ## The result rule (N30-13)
@@ -220,7 +220,7 @@ with (`job start --actor`, `--gen`, `docs/design/jobs.md`): no field of a reques
 ## The order of the locks
 
 The frame's locks are in the one order of `docs/design/jobs.md`, at its end: `access.json.lock`, `rate.json.lock`,
-`requests.json.lock`, `downloads.json.lock`, `/run/darban-restore/upload.json.lock` and `audit.jsonl.lock`, and the panel's `sessions.json.lock`. Each is held
+`requests.json.lock`, `downloads.json.lock`, `/run/darban-restore/upload.json.lock` and `audit.jsonl.lock`, and the console's `sessions.json.lock`. Each is held
 for one read and one write of its own file, with no other lock taken under it, and never while a verb runs; that of the
 downloads is taken by their two verbs, and let go before a byte of a backup is read for a part. The admission takes them one
 after another, never together; the attempts lock of the sign-in and the identity lock it takes inside it are
@@ -288,8 +288,8 @@ The backups and the blocklist. Both ways, the menu and the interface, run the sa
   request. Until the 10 minutes of the ID are over, any part may be read again, the last one too: a lost answer costs one
   part. The ID is of the person who got it; for anybody else it is `not_found`. The file is pinned when the ID is
   given, by its name, size and time: one the pruning removed is `not_found`, and one that was replaced is `conflict`,
-  never parts of two files. The panel checks the whole file against `sha256` at the end. The rate limits are the usual ones:
-  on `quota_exhausted` the panel waits until `until` and goes on from the same offset.
+  never parts of two files. The console checks the whole file against `sha256` at the end. The rate limits are the usual ones:
+  on `quota_exhausted` the console waits until `until` and goes on from the same offset.
 - **`/var/lib/darban/api/downloads.json`** holds the open downloads, at most four of one person (a new one ends their
   oldest) and 64 in all: a hash of each ID, never the ID, with whose it is and until when. It is read strictly, and one that
   is damaged is refused and left as it is (H6). A part is kept in no store: not here, not in `requests.json`, not in the
@@ -299,7 +299,7 @@ The backups and the blocklist. Both ways, the menu and the interface, run the sa
   is in no answer, audit entry or command line. `darban backup set-key` then writes `backup.conf`: the key, when it was
   set, and who set it, as `root` or `person:ID`, never a name. Diagnostics say so, with a warning for a week when the key
   replaced another. No backup is made by it: the next automatic one is, though nothing else changed, since the newest opens
-  only with the old key (its manifest keeps the fingerprint of the key it is locked with). The panel offers `backup.now`
+  only with the old key (its manifest keeps the fingerprint of the key it is locked with). The console offers `backup.now`
   after it.
 - **`backup.now`** starts the job `backup.now`. It starts none, and answers `unavailable`, when it could only fail.
 - **`crl.fix`** runs `darban crl fix`, the repair of the menu without its question about restarting OpenVPN: a connection

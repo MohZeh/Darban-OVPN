@@ -9,7 +9,7 @@
 //  4. the channel is open, and the verb's scope is within its ceiling;
 //  5. the caller's rate limit;
 //  6. the verb's params, parsed strictly;
-//  7. who asks: the panel's session (with the password again, when sent), or root;
+//  7. who asks: the console's session (with the password again, when sent), or root;
 //  8. the one check of internal/identity (H3): the person as the directory holds them now, their role, the channel,
 //     the password again, and how far they reach (all, or only their own);
 //  9. the person's rate limit;
@@ -49,7 +49,7 @@ type Way string
 const (
 	// Sudo is root on the server: darban-core api, run as root.
 	Sudo Way = "sudo"
-	// Socket is the web panel: one connection of darban-api.socket, from a process of the group darban-api.
+	// Socket is a console: one connection of darban-api.socket, from a process of the group darban-api.
 	Socket Way = "socket"
 )
 
@@ -59,7 +59,7 @@ func (w Way) Channel() identity.Channel {
 	case Sudo:
 		return identity.Root
 	case Socket:
-		return identity.Panel
+		return identity.ByPerson
 	}
 	return ""
 }
@@ -72,7 +72,7 @@ type Service struct {
 	Identity *identity.Store
 	Auth     *auth.Service
 	Jobs     *jobs.Store
-	// Bans is audit.list's read hook for the addresses banned now. New reads those of the panel's sign-in; G34 adds
+	// Bans is audit.list's read hook for the addresses banned now. New reads those of the sign-in of persons; G34 adds
 	// those its firewall holds. Nothing of the interface lifts or sets one.
 	Bans func() ([]v1.Ban, error)
 	Now  func() time.Time
@@ -126,7 +126,7 @@ type Call struct {
 	Decision identity.Decision
 	// Params is a pointer to the verb's params type, decoded and validated.
 	Params any
-	// Session is the panel session's ID; Use is how it was used, for the verbs of internal/auth.
+	// Session is the console session's ID; Use is how it was used, for the verbs of internal/auth.
 	Session string
 	Use     auth.Use
 	// Gen is the generation of the install the request was admitted under, "" when there is none.
@@ -173,7 +173,7 @@ var (
 	verbForm      = regexp.MustCompile(`^[a-z][a-z0-9_.]{0,63}$`)
 )
 
-// preSession are the panel's verbs that come before any session: internal/auth runs the one check itself, for the
+// preSession are the console's verbs that come before any session: internal/auth runs the one check itself, for the
 // person they name, under the attempts of the address.
 var preSession = map[string]bool{"auth.login": true, "auth.setup": true}
 
@@ -266,9 +266,9 @@ func (s *Service) admit(way Way, body []byte, entry *v1.AuditEntry) (*Call, *v1.
 		}
 		return c, &req, fmt.Errorf("%w: %v", identity.ErrInvalid, err)
 	}
-	if ch == identity.Panel && preSession[req.Verb] {
+	if ch == identity.ByPerson && preSession[req.Verb] {
 		// internal/auth checks the person it names itself, under the attempts of the address (Login, Setup).
-		c.Request = identity.Request{Channel: identity.Panel}
+		c.Request = identity.Request{Channel: identity.ByPerson}
 		return c, &req, nil
 	}
 	if err := s.who(c, &req); err != nil {
@@ -289,8 +289,8 @@ func (s *Service) admit(way Way, body []byte, entry *v1.AuditEntry) (*Call, *v1.
 	return c, &req, nil
 }
 
-// fits refuses a request whose parts do not fit the way it came in: the panel sends a session (none before one
-// begins), root none; only the panel sends the password again.
+// fits refuses a request whose parts do not fit the way it came in: the console sends a session (none before one
+// begins), root none; only the console sends the password again.
 func fits(way Way, req *v1.Request) error {
 	switch way {
 	case Sudo:
@@ -299,7 +299,7 @@ func fits(way Way, req *v1.Request) error {
 		}
 	case Socket:
 		if preSession[req.Verb] != (req.Session == nil) {
-			return fmt.Errorf("%w: the panel sends a session with every verb but auth.login and auth.setup", ErrBadRequest)
+			return fmt.Errorf("%w: the console sends a session with every verb but auth.login and auth.setup", ErrBadRequest)
 		}
 		if req.Recheck != nil && !identity.NeedsRecheck(req.Verb) {
 			return fmt.Errorf("%w: recheck is sent only with a verb that needs the password again", ErrBadRequest)
@@ -308,7 +308,7 @@ func fits(way Way, req *v1.Request) error {
 	return nil
 }
 
-// who sets the identity request of c: root, or the panel's person, from their session, with the password checked
+// who sets the identity request of c: root, or the console's person, from their session, with the password checked
 // again by internal/auth when the request sends it. Request.Rechecked is set here only by internal/auth, never from the body.
 func (s *Service) who(c *Call, req *v1.Request) error {
 	switch c.Way {

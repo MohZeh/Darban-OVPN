@@ -13,8 +13,8 @@ type Channel string
 const (
 	// Root is root on this server: darban and darban-core over SSH. Its actor is no person.
 	Root Channel = "root"
-	// Panel is the web panel, through the core's socket (G8).
-	Panel Channel = "panel"
+	// ByPerson is a person who signed in through a console, by the core's socket (G8).
+	ByPerson Channel = "person"
 )
 
 // Scope is the scope of the machine interface a verb needs (G8b): a channel's ceiling is a set of them.
@@ -46,7 +46,7 @@ type Actor struct {
 
 // Request is what each check is given. Rechecked is set only by internal/auth, once the actor gave their password
 // again in this request, with the current code when their TOTP is on: the verbs marked "recheck" need it on the
-// panel. No JSON ever sets it: it has no JSON name, and a request of the machine interface (api/v1) has no such
+// console. No JSON ever sets it: it has no JSON name, and a request of the machine interface (api/v1) has no such
 // field, so a caller's "rechecked" is refused as an unknown key.
 type Request struct {
 	Channel   Channel
@@ -82,7 +82,7 @@ type verb struct {
 	group string
 	scope Scope
 	roles map[Role]Access
-	// root: root may use it on the Root channel. recheck: on the panel, only with the password again
+	// root: root may use it on the Root channel. recheck: through a console, only with the password again
 	// (Request.Rechecked).
 	root, recheck bool
 	// personOnly: only a person's own session, or root, may ever use it; never a program, whatever it is given. It is a
@@ -189,7 +189,7 @@ var table = []verb{
 	v("persons.add_owner", "G19a", ScopeAdmin, "", "root", "person-only"),
 	v("persons.reset_password", "G19a", ScopeAdmin, "", "root", "person-only"),
 	v("persons.reset_2fa", "G19a", ScopeAdmin, "", "root", "person-only"),
-	// G19b: panel sign-in and the person's own account (internal/auth).
+	// G19b: sign-in and the person's own account (internal/auth).
 	v("auth.setup", "G19b", ScopeRead, everyone, "person-only"),
 	v("auth.login", "G19b", ScopeRead, everyone, "person-only"),
 	v("auth.logout", "G19b", ScopeRead, everyone, "person-only"),
@@ -298,7 +298,7 @@ func policy(role Role, name string, channel Channel) (Access, Scope, error) {
 			return None, "", ErrForbidden
 		}
 		return All, row.scope, nil
-	case Panel:
+	case ByPerson:
 	default:
 		return None, "", fmt.Errorf("%w: no channel %q", ErrForbidden, channel)
 	}
@@ -332,7 +332,7 @@ func check(d *directory, req Request, name string) (Decision, error) {
 	if !built[name] {
 		return Decision{}, fmt.Errorf("%w: %s comes with %s", ErrNotBuilt, name, byName[name].group)
 	}
-	if req.Channel == Panel && byName[name].recheck && !req.Rechecked {
+	if req.Channel == ByPerson && byName[name].recheck && !req.Rechecked {
 		return Decision{}, fmt.Errorf("%w: %s needs the password again", ErrRecheck, name)
 	}
 	decision.Access, decision.Scope = access, scope
@@ -350,7 +350,7 @@ func ScopeOf(name string) (Scope, bool) {
 // Built reports whether a verb of the table has a handler in the core.
 func Built(name string) bool { return built[name] }
 
-// NeedsRecheck reports whether a verb needs the password again on the panel.
+// NeedsRecheck reports whether a verb needs the password again through a console.
 func NeedsRecheck(name string) bool { return byName[name] != nil && byName[name].recheck }
 
 // allowed are the built verbs the decision's role may use on channel, sorted: what whoami returns.

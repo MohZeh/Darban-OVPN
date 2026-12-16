@@ -1449,7 +1449,7 @@ done
 [[ $(systemctl show -p MainPID --value darban-links.service) == "$before_pid" ]] || { echo 'FAIL: the link service was restarted, not reloaded.'; exit 1; }
 journalctl -u darban-links.service --no-pager | grep 'certificate reloaded' >/dev/null
 echo "PASS: certbot's renewal reaches the open link through this tool's hook, by a reload."
-# The job cert.get, through systemd-run, as the panel starts it. The unit gets no variable of this shell, so certbot's
+# The job cert.get, through systemd-run, as a program starts it. The unit gets no variable of this shell, so certbot's
 # trust of Pebble goes through the manager's environment while it runs.
 cert_job() {
     local out id try json
@@ -1507,8 +1507,8 @@ rm -f /usr/local/share/ca-certificates/darban-pebble.crt
 update-ca-certificates --fresh >/dev/null 2>&1
 echo "PASS: cert.get gets a new certificate from Pebble through systemd-run, and the links that use this tool's take it by a reload."
 
-# G15 (#122): a job started through the panel's socket, with darban-api restarted while it runs. The units are those of
-# docs/design/machine-api.md, which the web panel installs; the client is a user of the group darban-api, as the panel
+# G15 (#122): a job started through the core's socket, with darban-api restarted while it runs. The units are those of
+# docs/design/machine-api.md, which are installed here by hand; the client is a user of the group darban-api, as a program
 # is. The job is a real geo.refresh. It only loads the owner's own ranges again, and the test holds the CA lock, which
 # that needs, so it runs for as long as the restart takes (the job waits 15 seconds for the lock).
 cat >/run/systemd/system/darban-api.socket <<'UNIT'
@@ -1527,12 +1527,12 @@ StandardOutput=socket
 StandardError=journal
 UNIT
 getent group darban-api >/dev/null || groupadd --system darban-api
-useradd --system --no-create-home --shell /usr/sbin/nologin --groups darban-api darban-panel-ci
+useradd --system --no-create-home --shell /usr/sbin/nologin --groups darban-api darban-program-ci
 systemctl daemon-reload
 systemctl start darban-api.socket
 api_send() {
-    # api_send <request>: one connection of the socket, as the panel; prints the response.
-    printf '%s' "$1" | runuser -u darban-panel-ci -- python3 -I -c '
+    # api_send <request>: one connection of the socket, as a program; prints the response.
+    printf '%s' "$1" | runuser -u darban-program-ci -- python3 -I -c '
 import socket, sys
 c = socket.socket(socket.AF_UNIX)
 c.settimeout(30)
@@ -1555,13 +1555,13 @@ api_login() {
     # api_login: a new session of the owner; sets api_session, the "session" object of a request.
     local out token
     out=$(api_send "{\"verb\":\"auth.login\",\"params\":{\"person\":\"$api_person\",\"password\":\"$api_password\",\"channel\":\"local\",\"address\":\"127.0.0.1\"}}")
-    token=$(api_field result.token <<<"$out") || { echo "FAIL: no panel session: $out"; exit 1; }
+    token=$(api_field result.token <<<"$out") || { echo "FAIL: no session: $out"; exit 1; }
     api_session="{\"token\":\"$token\",\"channel\":\"local\",\"address\":\"127.0.0.1\"}"
 }
 api_password=$(openssl rand -hex 16)
 out=$(printf 'Acceptance\n%s\n%s\n' "$api_password" "$api_password" | darban persons add-owner)
 api_person=$(sed -n 's/.*with the ID \([0-9a-f]\{32\}\).*/\1/p' <<<"$out")
-[[ -n $api_person ]] || { echo "FAIL: no owner for the panel: $out"; exit 1; }
+[[ -n $api_person ]] || { echo "FAIL: no owner to sign in: $out"; exit 1; }
 api_login
 # A public range: the tool refuses any other.
 darban settings set 'blocked_addresses=93.184.216.0/24' >"$LOG/api-block.log"
@@ -1579,7 +1579,7 @@ done
 job_pid=$(systemctl show -p MainPID --value "$unit")
 (( job_pid > 0 )) || { echo "FAIL: the job has no process of its own unit $unit."; exit 1; }
 # A connection that is open and has sent nothing, so a service of the interface is running when it is restarted.
-runuser -u darban-panel-ci -- python3 -I -c '
+runuser -u darban-program-ci -- python3 -I -c '
 import socket, time
 c = socket.socket(socket.AF_UNIX)
 c.connect("/run/darban/api.sock")
@@ -1613,7 +1613,7 @@ printf '%s\n' "$out" | tee "$LOG/api-job.json"
 grep -F 'Your own addresses are loaded again.' "$LOG/api-job.json" >/dev/null
 [[ $(api_field result.actor <<<"$out") == "person:$api_person" ]] || { echo 'FAIL: the job is not of the person who asked.'; exit 1; }
 [[ $(journalctl -u "$unit" --no-pager -o cat | grep -c '^Started ') == 1 ]] || { echo 'FAIL: the unit of the job did not start exactly once.'; journalctl -u "$unit" --no-pager; exit 1; }
-# The panel's session ends and another begins: the job reads the same.
+# The session ends and another begins: the job reads the same.
 before=$(api_field result <<<"$out")
 api_send "{\"verb\":\"auth.logout\",\"session\":$api_session,\"params\":{}}" >/dev/null
 out=$(api_send "{\"verb\":\"jobs.get\",\"session\":$api_session,\"params\":{\"id\":\"$job\"}}")
@@ -1621,7 +1621,7 @@ out=$(api_send "{\"verb\":\"jobs.get\",\"session\":$api_session,\"params\":{\"id
 api_login
 out=$(api_send "{\"verb\":\"jobs.get\",\"session\":$api_session,\"params\":{\"id\":\"$job\"}}")
 [[ $(api_field result <<<"$out") == "$before" ]] || { echo "FAIL: the job reads otherwise in a new session: $out"; exit 1; }
-# profiles.download: the file the panel gets through the socket really connects. The server's own name is put back for
+# profiles.download: the file a program gets through the socket really connects. The server's own name is put back for
 # the time of the download, so the profile points where the tunnel tests connect.
 cp /etc/darban/domain "$LOG/domain.links"
 cp "$LOG/domain.before" /etc/darban/domain
@@ -1642,9 +1642,9 @@ systemctl stop darban-api.socket
 systemctl reset-failed 'darban-api@*.service' 2>/dev/null || true
 rm -f /run/systemd/system/darban-api.socket '/run/systemd/system/darban-api@.service'
 systemctl daemon-reload
-userdel darban-panel-ci
+userdel darban-program-ci
 groupdel darban-api
-echo 'PASS: a job started through the panel socket runs on while darban-api is restarted, ends done with its steps, in one unit, and reads the same in a new session.'
+echo 'PASS: a job started through the socket runs on while darban-api is restarted, ends done with its steps, in one unit, and reads the same in a new session.'
 cp "$LOG/domain.before" /etc/darban/domain
 # A hook of another certificate, which nothing of this tool may touch.
 OTHER_CONF=/etc/letsencrypt/renewal/other-site.conf

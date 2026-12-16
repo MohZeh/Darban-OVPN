@@ -205,7 +205,7 @@ restore_locked() {
 # The identity directory's lock (internal/identity), and the users' (internal/users).
 restore_identity_locked() { restore_locked "$IDENTITY_FILE.lock" "$@"; }
 restore_end_sessions() {
-    # B4-04: the panel's sessions (internal/auth) are never in a backup. An identity directory a restore puts in place,
+    # B4-04: the sessions of persons (internal/auth) are never in a backup. An identity directory a restore puts in place,
     # or puts back, ends them all, under their own lock, so no session outlives a change of its person.
     local sessions=${IDENTITY_FILE%/*}/sessions.json
     restore_locked "$sessions.lock" rm -f -- "$sessions"

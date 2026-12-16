@@ -13,9 +13,9 @@ import (
 	"github.com/MohZeh/Darban-VPN/internal/strictjson"
 )
 
-// Usage is the part of darban-core's usage about the panel's sign-in.
+// Usage is the part of darban-core's usage about the sign-in of persons.
 const Usage = `
-darban-core auth VERB --dir DIR: the web panel's sign-in (docs/design/panel-sign-in.md). DIR holds identity.json,
+darban-core auth VERB --dir DIR: the sign-in of persons (docs/design/sign-in.md). DIR holds identity.json,
   sessions.json and the attempts of each channel. Each verb reads one JSON object on standard input, so no secret is
   ever on a command line, and prints one JSON object. "channel" is local, vpn or internet; "address" is the IP address
   of the caller's own connection.

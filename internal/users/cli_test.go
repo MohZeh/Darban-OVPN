@@ -88,8 +88,8 @@ func TestTheCommands(t *testing.T) {
 		{[]string{"create", "--name", "x", "--owner", ownerID}, 2, "darban-core users COMMAND"},
 		{[]string{"create-check", "--name", "x", "--caller", "service"}, 2, "darban-core users COMMAND"},
 		{[]string{"create-check", "--name", "x", "--caller", "web:" + ownerID}, 2, "darban-core users COMMAND"},
-		{[]string{"create-check", "--name", "x", "--caller", "panel:x"}, 2, "darban-core users COMMAND"},
-		{[]string{"create-check", "--name", "x", "--caller", "panel:" + viewerID}, 4, "REFUSED: forbidden"},
+		{[]string{"create-check", "--name", "x", "--caller", "person:x"}, 2, "darban-core users COMMAND"},
+		{[]string{"create-check", "--name", "x", "--caller", "person:" + viewerID}, 4, "REFUSED: forbidden"},
 		{[]string{"delete", "--id", user}, 2, "darban-core users COMMAND"},
 	} {
 		if rc, out, errText := call(f, c.args...); rc != c.rc || out != "" || !strings.Contains(errText, c.want) {

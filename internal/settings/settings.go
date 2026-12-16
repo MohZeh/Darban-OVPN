@@ -179,7 +179,7 @@ var Keys = []*Key{
 	{Name: "client_days", File: "CLIENT_CERT_DAYS", Kind: KindNumber, Min: 1, Max: 3650, Empty: true, Group: v1.GroupAtOnce, Scope: ScopeGlobal},
 	{Name: "link_hours", File: "LINK_HOURS", Kind: KindNumber, Min: 1, Max: 72, Empty: true, Default: "24", Group: v1.GroupAtOnce, Scope: ScopeGlobal},
 	{Name: "link_port", File: "LINK_PORT", Kind: KindNumber, Min: 1, Max: 65535, Empty: true, Group: v1.GroupConfirm, Scope: ScopeNode},
-	// Where the certificate of the link page comes from. It never takes a path, so nobody in the panel can make root open
+	// Where the certificate of the link page comes from. It never takes a path, so no person can make root open
 	// a file of their choice: "own" is the files the owner gave once in the menu, over SSH.
 	{Name: "link_cert", Where: InLinks, Kind: KindChoice, Choices: []string{"letsencrypt", "tool", "own", "self"}, Group: v1.GroupConfirm, Scope: ScopeNode},
 	{Name: "update_check", File: "UPDATE_CHECK", Kind: KindChoice, Choices: []string{"yes", "no"}, Default: "yes", Group: v1.GroupAtOnce, Scope: ScopeNode},

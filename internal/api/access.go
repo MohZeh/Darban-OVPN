@@ -36,13 +36,13 @@ type ChannelAccess struct {
 // Access is the file.
 type Access struct {
 	Version int           `json:"version"`
-	Panel   ChannelAccess `json:"panel"`
+	Person  ChannelAccess `json:"person"`
 }
 
-// DefaultAccess is the access of a server whose file is not written yet: the panel open with every scope (only a
+// DefaultAccess is the access of a server whose file is not written yet: the console open with every scope (only a
 // process of the group darban-api reaches its socket).
 func DefaultAccess() Access {
-	return Access{Version: accessVersion, Panel: ChannelAccess{Open: true, Scopes: slices.Clone(Scopes)}}
+	return Access{Version: accessVersion, Person: ChannelAccess{Open: true, Scopes: slices.Clone(Scopes)}}
 }
 
 // Validate is called by strictjson on the file it decoded.
@@ -50,11 +50,11 @@ func (a *Access) Validate() error {
 	if a.Version != accessVersion {
 		return fmt.Errorf("the access has version %d, which this version does not know", a.Version)
 	}
-	if a.Panel.Scopes == nil {
+	if a.Person.Scopes == nil {
 		return errors.New("a channel has no list of scopes")
 	}
 	seen := map[identity.Scope]bool{}
-	for _, sc := range a.Panel.Scopes {
+	for _, sc := range a.Person.Scopes {
 		if !slices.Contains(Scopes, sc) || seen[sc] {
 			return fmt.Errorf("%q is not a scope, or is there twice", sc)
 		}
@@ -96,10 +96,10 @@ func (s *Service) WriteAccess(ch identity.Channel, c ChannelAccess) error {
 	if err != nil {
 		return err
 	}
-	if ch != identity.Panel {
-		return fmt.Errorf("%w: only the panel's access is set", identity.ErrInvalid)
+	if ch != identity.ByPerson {
+		return fmt.Errorf("%w: only the console's access is set", identity.ErrInvalid)
 	}
-	a.Panel = c
+	a.Person = c
 	if err := a.Validate(); err != nil {
 		return fmt.Errorf("%w: %v", identity.ErrInvalid, err)
 	}
@@ -119,10 +119,10 @@ func (s *Service) open(ch identity.Channel, scope identity.Scope) error {
 	if err != nil {
 		return err
 	}
-	if ch != identity.Panel {
+	if ch != identity.ByPerson {
 		return fmt.Errorf("%w: no channel %q", ErrChannelClosed, ch)
 	}
-	c := a.Panel
+	c := a.Person
 	if !c.Open {
 		return fmt.Errorf("%w: the %s channel is closed", ErrChannelClosed, ch)
 	}

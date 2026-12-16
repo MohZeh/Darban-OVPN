@@ -27,7 +27,7 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// fixture is the frame in a folder of its own, with a clock the test moves, and an owner signed in on the panel.
+// fixture is the frame in a folder of its own, with a clock the test moves, and an owner signed in through a console.
 type fixture struct {
 	*Service
 	t     *testing.T
@@ -35,7 +35,7 @@ type fixture struct {
 	owner member
 }
 
-// member is a person of the fixture: their ID and their panel session.
+// member is a person of the fixture: their ID and their console session.
 type member struct {
 	id    string
 	token string
@@ -63,11 +63,11 @@ func newFixture(t *testing.T) *fixture {
 	return f
 }
 
-// add is one more person of role, added by the owner, signed in on the panel.
+// add is one more person of role, added by the owner, signed in through a console.
 func (f *fixture) add(role identity.Role) member {
 	f.t.Helper()
-	by := identity.Request{Channel: identity.Panel, Actor: identity.Actor{Person: f.owner.id}, Rechecked: true}
-	_, code, err := f.Identity.Add(by, identity.NewPerson{Name: "A new " + string(role), Role: role, SetupLink: true})
+	by := identity.Request{Channel: identity.ByPerson, Actor: identity.Actor{Person: f.owner.id}, Rechecked: true}
+	_, code, err := f.Identity.Add(by, identity.NewPerson{Name: "A new " + string(role), Role: role, SetupCode: true})
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ func session(m member) *v1.Session {
 	return &v1.Session{Token: m.token, Channel: v1.ChannelLocal, Address: home}
 }
 
-func (f *fixture) panel(m member, verb, params string) v1.Response {
+func (f *fixture) as(m member, verb, params string) v1.Response {
 	f.t.Helper()
 	return f.send(Socket, v1.Request{Verb: verb, Session: session(m), Params: json.RawMessage(params)})
 }
@@ -148,7 +148,7 @@ func readExample(t *testing.T, verb string) example {
 	return e
 }
 
-// The role × channel × verb table (G8b): every verb of the table, asked by root and by each role on the panel, with the
+// The role × channel × verb table (G8b): every verb of the table, asked by root and by each role through a console, with the
 // params of its example, is answered as the channel's ceiling, then the one check of internal/identity, then the
 // handler say, and in that order; no refused request reaches a handler. Each is asked with the whole ceiling, and with
 // one that leaves the scope admin out.
@@ -164,7 +164,7 @@ func TestEveryRoleChannelAndVerb(t *testing.T) {
 func everyRoleChannelAndVerb(t *testing.T, ceiling []identity.Scope) {
 	f := newFixture(t)
 	generous(t)
-	if err := f.WriteAccess(identity.Panel, ChannelAccess{Open: true, Scopes: ceiling}); err != nil {
+	if err := f.WriteAccess(identity.ByPerson, ChannelAccess{Open: true, Scopes: ceiling}); err != nil {
 		t.Fatal(err)
 	}
 	// Every verb the core has built gets a handler, the frame's own and those G8c will answer, so that root, whose
@@ -195,7 +195,7 @@ func everyRoleChannelAndVerb(t *testing.T, ceiling []identity.Scope) {
 	for _, role := range []identity.Role{identity.Owner, identity.Operator, identity.Viewer} {
 		m := f.add(role)
 		callers = append(callers,
-			caller{"panel " + string(role), Socket, identity.Request{Channel: identity.Panel, Actor: identity.Actor{Person: m.id}},
+			caller{"person " + string(role), Socket, identity.Request{Channel: identity.ByPerson, Actor: identity.Actor{Person: m.id}},
 				func(verb string, params json.RawMessage) v1.Response {
 					return f.send(Socket, v1.Request{Verb: verb, Session: session(m), Params: params})
 				}})
@@ -212,7 +212,7 @@ func everyRoleChannelAndVerb(t *testing.T, ceiling []identity.Scope) {
 		params := readExample(t, verb).Request.Params
 		for _, c := range callers {
 			if c.way == Socket && preSession[verb] {
-				continue // TestSignInOnThePanel
+				continue // TestSignInThroughAConsole
 			}
 			cases++
 			want := ""
@@ -247,8 +247,8 @@ func everyRoleChannelAndVerb(t *testing.T, ceiling []identity.Scope) {
 	}
 }
 
-// The panel signs in through the frame without a session, and every other verb needs one.
-func TestSignInOnThePanel(t *testing.T) {
+// The console signs in through the frame without a session, and every other verb needs one.
+func TestSignInThroughAConsole(t *testing.T) {
 	f := newFixture(t)
 	login := fmt.Sprintf(`{"person":%q,"password":%q,"channel":"local","address":%q}`, f.owner.id, password, home)
 	resp := f.send(Socket, v1.Request{Verb: "auth.login", Params: json.RawMessage(login)})
@@ -257,7 +257,7 @@ func TestSignInOnThePanel(t *testing.T) {
 		t.Fatalf("login: %+v", resp)
 	}
 	m := member{id: g.Person, token: g.Token}
-	if resp := f.panel(m, "whoami", `{}`); resp.Status != v1.StatusOK {
+	if resp := f.as(m, "whoami", `{}`); resp.Status != v1.StatusOK {
 		t.Errorf("whoami with the new session: %+v", resp)
 	}
 	if resp := f.send(Socket, v1.Request{Verb: "auth.login", Session: session(m), Params: json.RawMessage(login)}); resp.Code != code(t, "bad_request") {
@@ -270,18 +270,18 @@ func TestSignInOnThePanel(t *testing.T) {
 	if resp := f.send(Socket, v1.Request{Verb: "auth.login", Params: json.RawMessage(wrong)}); resp.Code != code(t, "bad_credentials") {
 		t.Errorf("a wrong password: %+v", resp)
 	}
-	if resp := f.panel(m, "auth.logout", `{}`); resp.Status != v1.StatusOK {
+	if resp := f.as(m, "auth.logout", `{}`); resp.Status != v1.StatusOK {
 		t.Errorf("logout: %+v", resp)
 	}
-	if resp := f.panel(m, "whoami", `{}`); resp.Code != code(t, "session_expired") {
+	if resp := f.as(m, "whoami", `{}`); resp.Code != code(t, "session_expired") {
 		t.Errorf("whoami after logout: %+v", resp)
 	}
-	if resp := f.panel(member{token: strings.Repeat("ab", 32)}, "whoami", `{}`); resp.Code != code(t, "session_expired") {
+	if resp := f.as(member{token: strings.Repeat("ab", 32)}, "whoami", `{}`); resp.Code != code(t, "session_expired") {
 		t.Errorf("a token of no session: %+v", resp)
 	}
 }
 
-// The six verbs that need the password again pass the check on the panel only with it, checked by internal/auth:
+// The six verbs that need the password again pass the check through a console only with it, checked by internal/auth:
 // Request.Rechecked is set there, and never by the body (B4-09, item 7 of G8b).
 func TestThePasswordAgain(t *testing.T) {
 	f := newFixture(t)
@@ -290,7 +290,7 @@ func TestThePasswordAgain(t *testing.T) {
 		seen = append(seen, c.Request.Rechecked)
 		return Outcome{Result: &v1.PersonAdded{}}, nil
 	}, "whoami": whoami}
-	params := `{"name":"Reza","role":"viewer","setup_link":true}`
+	params := `{"name":"Reza","role":"viewer","setup_code":true}`
 	add := func(recheck *v1.Recheck) v1.Response {
 		return f.send(Socket, v1.Request{Verb: "persons.add", Session: session(f.owner), Recheck: recheck, Params: json.RawMessage(params)})
 	}
@@ -375,7 +375,7 @@ func TestAnObjectOfAnotherIsNotFound(t *testing.T) {
 		return Outcome{Result: &v1.User{ID: user}, Target: user}, nil
 	}, mine.id, theirs.id)}
 	ask := func(m member, user string) v1.Response {
-		return f.panel(m, "users.get", fmt.Sprintf(`{"user":%q}`, user))
+		return f.as(m, "users.get", fmt.Sprintf(`{"user":%q}`, user))
 	}
 	if resp := ask(mine, strings.Repeat("a", 32)); resp.Status != v1.StatusOK {
 		t.Errorf("their own: %+v", resp)
@@ -391,37 +391,37 @@ func TestAnObjectOfAnotherIsNotFound(t *testing.T) {
 	}
 }
 
-// The ceiling of a channel: the panel reaches only the scopes root left open, and nothing once root closed it. The
+// The ceiling of a channel: the console reaches only the scopes root left open, and nothing once root closed it. The
 // interface itself has no verb that changes either.
 func TestTheCeilingOfAChannel(t *testing.T) {
 	f := newFixture(t)
-	if resp := f.panel(f.owner, "audit.list", `{}`); resp.Status != v1.StatusOK {
-		t.Errorf("an admin verb on a panel as it is installed: %+v", resp)
+	if resp := f.as(f.owner, "audit.list", `{}`); resp.Status != v1.StatusOK {
+		t.Errorf("an admin verb on a console as it is installed: %+v", resp)
 	}
-	if err := f.WriteAccess(identity.Panel, ChannelAccess{Open: true, Scopes: []identity.Scope{identity.ScopeRead}}); err != nil {
+	if err := f.WriteAccess(identity.ByPerson, ChannelAccess{Open: true, Scopes: []identity.Scope{identity.ScopeRead}}); err != nil {
 		t.Fatal(err)
 	}
-	if resp := f.panel(f.owner, "audit.list", `{}`); resp.Code != code(t, "channel_not_allowed") {
-		t.Errorf("an admin verb on a panel of read only: %+v", resp)
+	if resp := f.as(f.owner, "audit.list", `{}`); resp.Code != code(t, "channel_not_allowed") {
+		t.Errorf("an admin verb on a console of read only: %+v", resp)
 	}
 	var me v1.Me
-	json.Unmarshal(f.panel(f.owner, "whoami", `{}`).Result, &me)
+	json.Unmarshal(f.as(f.owner, "whoami", `{}`).Result, &me)
 	if slices.Contains(me.Verbs, "audit.list") || !slices.Contains(me.Verbs, "whoami") {
 		t.Errorf("whoami lists the verbs above the ceiling: %v", me.Verbs)
 	}
-	if err := f.WriteAccess(identity.Panel, ChannelAccess{Open: false, Scopes: Scopes}); err != nil {
+	if err := f.WriteAccess(identity.ByPerson, ChannelAccess{Open: false, Scopes: Scopes}); err != nil {
 		t.Fatal(err)
 	}
-	if resp := f.panel(f.owner, "whoami", `{}`); resp.Code != code(t, "channel_not_allowed") {
-		t.Errorf("a closed panel: %+v", resp)
+	if resp := f.as(f.owner, "whoami", `{}`); resp.Code != code(t, "channel_not_allowed") {
+		t.Errorf("a closed console: %+v", resp)
 	}
 	if err := f.WriteAccess(identity.Root, ChannelAccess{Open: false, Scopes: []identity.Scope{}}); err == nil {
 		t.Error("root's channel has no access to set")
 	}
-	for _, damaged := range []string{`{"version":1,"panel":{"open":true,"scopes":[]},"Panel":{}}`,
-		`{"version":1,"panel":{"open":true,"scopes":["read"]},"web":{"open":true,"scopes":["read"]}}`} {
+	for _, damaged := range []string{`{"version":1,"person":{"open":true,"scopes":[]},"Person":{}}`,
+		`{"version":1,"person":{"open":true,"scopes":["read"]},"web":{"open":true,"scopes":["read"]}}`} {
 		os.WriteFile(filepath.Join(f.Dir, AccessFile), []byte(damaged), 0o600)
-		if resp := f.panel(f.owner, "whoami", `{}`); resp.Code != code(t, "internal") {
+		if resp := f.as(f.owner, "whoami", `{}`); resp.Code != code(t, "internal") {
 			t.Errorf("a damaged access file opens nothing: %+v", resp)
 		}
 	}
@@ -493,10 +493,10 @@ func TestNoRemovedVerbIsListed(t *testing.T) {
 	f := newFixture(t)
 	var hello v1.Hello
 	var me v1.Me
-	if resp := f.panel(f.owner, "hello", `{}`); json.Unmarshal(resp.Result, &hello) != nil || len(hello.Verbs) == 0 {
+	if resp := f.as(f.owner, "hello", `{}`); json.Unmarshal(resp.Result, &hello) != nil || len(hello.Verbs) == 0 {
 		t.Fatalf("hello: %+v", resp)
 	}
-	if resp := f.panel(f.owner, "whoami", `{}`); json.Unmarshal(resp.Result, &me) != nil || len(me.Verbs) == 0 {
+	if resp := f.as(f.owner, "whoami", `{}`); json.Unmarshal(resp.Result, &me) != nil || len(me.Verbs) == 0 {
 		t.Fatalf("whoami: %+v", resp)
 	}
 	for _, verb := range slices.Concat(hello.Verbs, me.Verbs, identity.Verbs()) {
@@ -504,7 +504,7 @@ func TestNoRemovedVerbIsListed(t *testing.T) {
 			t.Errorf("%s is listed, and is not in the contract", verb)
 		}
 		group, _, _ := strings.Cut(verb, ".")
-		if slices.Contains([]string{"agents", "buyers", "telegram", "panel"}, group) {
+		if slices.Contains([]string{"agents", "buyers", "telegram"}, group) {
 			t.Errorf("%s is listed: it left the core", verb)
 		}
 	}
@@ -514,7 +514,7 @@ func TestNoRemovedVerbIsListed(t *testing.T) {
 // result of the verb's type read strictly, and the same keys.
 func TestTheResponsesMatchTheExamples(t *testing.T) {
 	f := newFixture(t)
-	f.panel(f.owner, "whoami", `{}`) // an entry for audit.list
+	f.as(f.owner, "whoami", `{}`) // an entry for audit.list
 	for _, verb := range []string{"hello", "whoami", "audit.list", "jobs.list"} {
 		e := readExample(t, verb)
 		e.Request.Session, e.Request.Recheck, e.Request.RequestID = session(f.owner), nil, ""

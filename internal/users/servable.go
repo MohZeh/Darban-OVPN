@@ -20,7 +20,7 @@ func (u *User) Ended(now int64) bool {
 }
 
 // Servable is the one check of every route that hands a profile out (H4): a share link when it is made and while it
-// waits, the link service through the sweep that ends its links, the machine interface, and a download from the panel.
+// waits, the link service through the sweep that ends its links, the machine interface, and a download through a console.
 // A profile a user holds is servable only when it is active, and its user is active and their time is not up; it
 // returns that user. A certificate no user holds (a store not made yet) is the CA's alone, whose checks decide, and
 // gives nil without an error: the machine interface reaches a profile only through its user, so it never meets one.

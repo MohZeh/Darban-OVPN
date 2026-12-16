@@ -21,30 +21,30 @@ func TestUsersSuspendAndResumeThroughTheInterface(t *testing.T) {
 
 	srv.answer = doc("user suspend", "ok", 0, "null", fmt.Sprintf(`{"kind":"user","fields":{"id":%q,"event":"suspended"}}`, srv.sara))
 	var got v1.User
-	resp := srv.panel(srv.owner, "users.suspend", params)
+	resp := srv.as(srv.owner, "users.suspend", params)
 	result(t, resp, &got)
 	if resp.Status != v1.StatusOK || got.ID != srv.sara || !slices.Equal(last(), []string{"user", "suspend", "--json", "--", srv.sara}) {
 		t.Errorf("suspend: %+v, darban asked %q", resp, last())
 	}
 	srv.answer = doc("user resume", "ok", 0, "null", "")
-	if resp := srv.panel(srv.owner, "users.resume", params); resp.Status != v1.StatusOK ||
+	if resp := srv.as(srv.owner, "users.resume", params); resp.Status != v1.StatusOK ||
 		!slices.Equal(last(), []string{"user", "resume", "--json", "--", srv.sara}) {
 		t.Errorf("resume: %+v, darban asked %q", resp, last())
 	}
 
 	// A connection that stays open is a fact of its own, and so is a step darban says it left.
 	srv.answer = doc("user suspend", "ok", 0, "null", `{"kind":"open_session","fields":{"name":"`+saraProfile+`"}}`)
-	if resp := srv.panel(srv.owner, "users.suspend", params); resp.Status != v1.StatusPartial || len(resp.Partial) != 1 ||
+	if resp := srv.as(srv.owner, "users.suspend", params); resp.Status != v1.StatusPartial || len(resp.Partial) != 1 ||
 		resp.Partial[0].What != "session" {
 		t.Errorf("an open session: %+v", resp)
 	}
 	srv.answer = doc("user suspend", "partial", 3, "error",
 		`{"kind":"partial","fields":{"what":"links","id":"`+saraProfile+`","detail":"some of its links are still open"}}`)
-	if resp := srv.panel(srv.owner, "users.suspend", params); resp.Status != v1.StatusPartial || resp.Partial[0].What != "links" {
+	if resp := srv.as(srv.owner, "users.suspend", params); resp.Status != v1.StatusPartial || resp.Partial[0].What != "links" {
 		t.Errorf("a link left: %+v", resp)
 	}
 	srv.answer = doc("user suspend", "failed", 1, "not_found", "")
-	if resp := srv.panel(srv.owner, "users.suspend", params); resp.Status != v1.StatusFailed || resp.Error != "not_found" {
+	if resp := srv.as(srv.owner, "users.suspend", params); resp.Status != v1.StatusFailed || resp.Error != "not_found" {
 		t.Errorf("a user darban did not find: %+v", resp)
 	}
 
@@ -52,12 +52,12 @@ func TestUsersSuspendAndResumeThroughTheInterface(t *testing.T) {
 	viewer := srv.add(identity.Viewer)
 	before := len(srv.asked)
 	for _, verb := range []string{"users.suspend", "users.resume"} {
-		if resp := srv.panel(viewer, verb, params); resp.Code != code(t, "role_forbidden") {
+		if resp := srv.as(viewer, verb, params); resp.Code != code(t, "role_forbidden") {
 			t.Errorf("a viewer's %s: %+v", verb, resp)
 		}
-		notFound(t, "an unknown user", srv.panel(srv.owner, verb, `{"user":"99999999999999999999999999999999"}`))
+		notFound(t, "an unknown user", srv.as(srv.owner, verb, `{"user":"99999999999999999999999999999999"}`))
 	}
-	if resp := srv.panel(srv.owner, "users.suspend", fmt.Sprintf(`{"user":%q,"if_version":99}`, srv.sara)); resp.Error != "conflict" {
+	if resp := srv.as(srv.owner, "users.suspend", fmt.Sprintf(`{"user":%q,"if_version":99}`, srv.sara)); resp.Error != "conflict" {
 		t.Errorf("a stale version: %+v", resp)
 	}
 	if len(srv.asked) != before {

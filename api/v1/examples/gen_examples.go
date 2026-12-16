@@ -93,11 +93,11 @@ var examples = map[string]ex{
 
 	"hello": {v1.NoParams{}, v1.Hello{API: "v1", Version: "1.1.0", Verbs: []string{"hello", "status", "users.list", "whoami"}}},
 	"audit.list": {v1.AuditListParams{Verb: "users.create", Page: 1}, v1.Audit{Total: 1, Page: 1, Pages: 1,
-		Entries: []v1.AuditEntry{{ID: "4d6f8a0c2e1b43d5a7c9e1f3b5d7a9c0", Time: now, Caller: "panel", Channel: "panel",
+		Entries: []v1.AuditEntry{{ID: "4d6f8a0c2e1b43d5a7c9e1f3b5d7a9c0", Time: now, Caller: "socket", Channel: "person",
 			Person: ownerID, Role: v1.RoleOwner, Verb: "users.create", Target: userID, Status: v1.StatusOK, RequestID: "r-7c1e"}},
 		Bans: []v1.Ban{{Channel: v1.ChannelInternet, Address: "203.0.113.9", Until: now + 3600, Bans: 2}}}},
 	"audit.get": {v1.IDParams{ID: "4d6f8a0c2e1b43d5a7c9e1f3b5d7a9c0"}, v1.AuditEntry{ID: "4d6f8a0c2e1b43d5a7c9e1f3b5d7a9c0",
-		Time: now, Caller: "panel", Channel: "panel", Person: ownerID, Role: v1.RoleOwner, Verb: "persons.set_role",
+		Time: now, Caller: "socket", Channel: "person", Person: ownerID, Role: v1.RoleOwner, Verb: "persons.set_role",
 		Target: personID, Status: v1.StatusFailed, Code: "DRB-PERS-201", RequestID: "r-9a2b"}},
 	"events.since": {v1.EventsSinceParams{Since: 1041, Limit: 100}, v1.Events{Next: 1043, Events: []v1.Event{
 		{Seq: 1042, Time: now, Kind: "connected", Node: v1.NodeLocal, Engine: v1.EngineOpenVPN, User: userID, Profile: profile1},
@@ -184,14 +184,14 @@ var examples = map[string]ex{
 	"whoami":       {v1.NoParams{}, v1.Me{Person: &person, Role: v1.RoleOperator, Verbs: []string{"users.get", "users.list", "whoami"}}},
 	"persons.list": {v1.NoParams{}, v1.Persons{Persons: []v1.Person{owner, person}}},
 	"persons.get":  {v1.PersonRef{Person: personID}, person},
-	"persons.add": {v1.PersonsAddParams{Name: "Reza", Role: v1.RoleOperator, SetupLink: true},
+	"persons.add": {v1.PersonsAddParams{Name: "Reza", Role: v1.RoleOperator, SetupCode: true},
 		v1.PersonAdded{Person: v1.Person{ID: personID, Name: "Reza", Role: v1.RoleOperator, Origin: serverID, Version: 1, Created: now},
 			Setup: &v1.SetupCode{Code: "Zt7kQ2mW9xRb4nVc", Expires: now + 3600}}},
 	"persons.set_role": {v1.PersonsSetRoleParams{PersonRef: v1.PersonRef{Person: personID, IfVersion: 3}, Role: v1.RoleViewer},
 		func() v1.Person { p := person; p.Role, p.Version = v1.RoleViewer, 4; return p }()},
 	"persons.disable": {v1.PersonRef{Person: personID}, func() v1.Person { p := person; p.Disabled, p.Version = true, 4; return p }()},
 	"persons.remove":  {v1.PersonRef{Person: personID}, v1.Removed{ID: personID}},
-	"persons.add_owner": {v1.PersonsAddOwnerParams{Name: "Owner", SetupLink: true},
+	"persons.add_owner": {v1.PersonsAddOwnerParams{Name: "Owner", SetupCode: true},
 		v1.PersonAdded{Person: v1.Person{ID: ownerID, Name: "Owner", Role: v1.RoleOwner, Origin: serverID, Version: 1, Created: now},
 			Setup: &v1.SetupCode{Code: "Hq4vN8pX2kLm7tRz", Expires: now + 3600}}},
 	"persons.reset_password": {v1.PersonsResetPasswordParams{Person: ownerID, Password: "a long new passphrase"}, v1.Done{}},
@@ -281,7 +281,7 @@ func groupOK(users ...string) v1.GroupResult {
 	return r
 }
 
-// rootOnly are the verbs of root alone, over SSH. Every other verb's example comes from the panel, with a session.
+// rootOnly are the verbs of root alone, over SSH. Every other verb's example comes through a console, with a session.
 var (
 	rootOnly = map[string]bool{"persons.add_owner": true, "persons.reset_password": true, "persons.reset_2fa": true}
 	// recheck are identity.NeedsRecheck's verbs; a test of api/v1 holds the examples to it.

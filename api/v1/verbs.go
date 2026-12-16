@@ -86,7 +86,7 @@ var verbs = []Verb{
 	verb[PersonsAddOwnerParams, PersonAdded]("persons.add_owner", AreaPers),
 	verb[PersonsResetPasswordParams, Done]("persons.reset_password", AreaPers),
 	verb[PersonRef, Person]("persons.reset_2fa", AreaPers),
-	// G19b: panel sign-in and the person's own account.
+	// G19b: sign-in and the person's own account.
 	verb[AuthSetupParams, Granted]("auth.setup", AreaAuth),
 	verb[AuthLoginParams, Granted]("auth.login", AreaAuth),
 	verb[NoParams, Done]("auth.logout", AreaAuth),

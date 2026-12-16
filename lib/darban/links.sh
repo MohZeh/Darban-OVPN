@@ -4,7 +4,7 @@
 
 tcp_port_open() { timeout 1 bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$0"' "$1" 2>/dev/null; }
 tcp_port_taken() {
-    # True when another program listens on TCP $1, on any address: a panel bound only to the public IP counts
+    # True when another program listens on TCP $1, on any address: one bound only to the public IP counts
     # too. The link service itself does not.
     local listeners pid try cmdline ending
     for (( try = 0; try < 10; try++ )); do
@@ -33,7 +33,7 @@ tcp_port_program() {
 }
 choose_link_port() {
     # The first free one is remembered, so links keep working on a port the firewall already allows. It is
-    # checked again for each link: a panel installed later may have taken it.
+    # checked again for each link: another program installed later may have taken it.
     local candidate local_port rc=0
     # With port-share, links use the OpenVPN TCP port, and the service listens on its local port only.
     if port_share_on; then

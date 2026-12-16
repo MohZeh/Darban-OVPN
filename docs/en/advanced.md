@@ -311,7 +311,7 @@ age-keygen -o darban-backup.key
 
 It prints a public key that starts with `age1`. Give the tool only that public key; keep the file on your computer. The server can then make backups at any time, and can never open one. With a key set, a backup is also made after each change to the CA, such as a new client or a revocation, and once a day when something changed. The daily backup runs right after the daily blocklist (CRL) check, and only when that check succeeds; when it fails, **Diagnostics** show the failed check. Without a key, **Back up the CA now** can use a passphrase instead, for that one backup.
 
-**Diagnostics** show a short fingerprint of the key, when it was set and by whom: `root`, or the ID of a person of the web panel. When it replaced another key, they warn for a week, so a change you did not make does not go unseen. After a change of the key, the next automatic backup is made even when nothing else changed, because the older ones open only with the old private key. Keep that key as long as you keep those backups.
+**Diagnostics** show a short fingerprint of the key, when it was set and by whom: `root`, or the ID of a person who manages the server. When it replaced another key, they warn for a week, so a change you did not make does not go unseen. After a change of the key, the next automatic backup is made even when nothing else changed, because the older ones open only with the old private key. Keep that key as long as you keep those backups.
 
 The tool offers to install the small `age` package the first time.
 

@@ -109,7 +109,7 @@ lib_verify() { bash -c 'set -uo pipefail; source "$E/lib/common.sh"; darban_veri
 test_create_and_revoke_baseline() {
     local out rc serial
     out=$(menu '1\nbob\n0\n')
-    has 'create prints the download panel' 'created and verified' "$out"
+    has 'create prints the download box' 'created and verified' "$out"
     has 'create prints a scp command' 'scp -P 2222' "$out"
     ok_if 'profile written' test -s "$E/clients/$(cn_of bob).ovpn"
     has 'list shows the new client' 'bob' "$(mgr list)"
@@ -1393,7 +1393,7 @@ test_t2_share_profiles_have_the_endpoints_of_the_choice() {
     out=$(t2_share_choice 2)
     same_profile 'UDP only: the one remote, as a server with UDP only gives' profile-udp.txt alice
     grep -qx 'protocol=udp' "$E/clients/alice.share"; rc_is 'its record says it was shared for UDP only' 0 "$?"
-    lacks 'and the download panel does not call it old' 'This file points to' "$out"
+    lacks 'and the download box does not call it old' 'This file points to' "$out"
     t2_share_choice 3 >/dev/null
     same_profile 'TCP only: the one remote, as a server with TCP only gives' profile-tcp.txt alice
     t2_share_choice 1 >/dev/null
@@ -2955,7 +2955,7 @@ test_share_password() {
 }
 
 test_first_link_takes_an_uncommon_port() {
-    # Without a saved port, the first free one of 9347, 9563 and 9741, never one a panel usually takes.
+    # Without a saved port, the first free one of 9347, 9563 and 9741, never one another program usually takes.
     local out pid
     start_links_stub
     sed -i '/^LINK_PORT=/d' "$E/cfg/config"
@@ -7061,7 +7061,7 @@ test_a_kept_file_has_a_record_and_a_time() {
     expire_unit
     menu '1\nbob\n0\n' >/dev/null
     ok_if 'the file has a record beside it' test -s "$E/clients/$(cn_of bob).share"
-    # Without a terminal, creating a client stops at its download panel; sharing it again says when it goes.
+    # Without a terminal, creating a client stops at its download box; sharing it again says when it goes.
     has 'keeping it says when it goes' 'It is deleted in 24 h, or when bob connects.' "$(menu '5\nbob\n2\n0\n')"
     now=$(date -u +%s); expires=$(record_of "$(cn_of bob)" expires)
     (( expires > now + 86400 - 120 && expires <= now + 86400 )); rc_is 'which expires after the hours of Settings' 0 "$?"
@@ -8294,10 +8294,11 @@ test_persons_from_ssh_and_in_the_backup() {
     has 'by the core, which says why' 'too common' "$out"
     out=$(printf 'Bad\nviolet staple 4 river\nviolet staple 4 rivers\n' | bash "$E/manager.sh" persons add-owner 2>&1); rc_is 'two passwords that differ are refused' 1 "$?"
     has 'and it says so' 'The two passwords differ' "$out"
-    out=$(printf 'Sara\n' | bash "$E/manager.sh" persons add-owner --setup-link 2>&1); rc_is 'root adds an owner with a one-time code' 0 "$?"
+    out=$(printf 'Sara\n' | bash "$E/manager.sh" persons add-owner --setup-code 2>&1); rc_is 'root adds an owner with a one-time code' 0 "$?"
     code=$(sed -n 's/^One-time code for the first sign-in: \([0-9a-f]\{40\}\)$/\1/p' <<<"$out")
     [[ -n $code ]]; rc_is 'the code is shown' 0 "$?"
-    has 'with where it is used' "/setup#$code" "$out"
+    has 'with how long it works' 'The code works once, until 20' "$out"
+    lacks 'and no page or address of any program' '/setup' "$out"
     lacks 'the directory keeps its hash, never the code' "$code" "$(cat "$E/varlib/identity.json")"
     out=$(mgr persons reset-2fa "$id"); rc_is 'root removes the TOTP of a person' 0 "$?"
     has 'and says their sessions end' 'and their sessions ended' "$out"
@@ -8312,13 +8313,13 @@ test_persons_from_ssh_and_in_the_backup() {
     [[ $(manifest_value stores) == "{\"identity\": 1, \"users\": $(users_format)}" ]]; rc_is 'the backup holds the identity directory' 0 "$?"
     (cd "$E" && opened_backup "$E/backup.tar")
     before=$(cat "$E/varlib/identity.json")
-    printf 'Reza\n' | bash "$E/manager.sh" persons add-owner --setup-link >/dev/null 2>&1
+    printf 'Reza\n' | bash "$E/manager.sh" persons add-owner --setup-code >/dev/null 2>&1
     printf '{"version": 1, "sessions": []}\n' >"$E/varlib/sessions.json"
     fp=$(ca_fp)
     out=$(printf '2\n' | bash "$E/manager.sh" restore "$E/backup.tar" --ca-fingerprint "$fp" 2>&1); rc_is 'the restore succeeds' 0 "$?"
     [[ $(cat "$E/varlib/identity.json") == "$before" ]]; rc_is 'and puts the identity directory of the backup back' 0 "$?"
     ok_if 'the one it replaced is kept' test -s "$(find "$E/pki-backups" -path '*pre-restore-*/darban/identity' | head -n1)"
-    ok_if 'and every panel session ends (B4-04)' test ! -e "$E/varlib/sessions.json"
+    ok_if 'and every session ends (B4-04)' test ! -e "$E/varlib/sessions.json"
 
     printf '{\n' >"$E/varlib/identity.json"
     out=$(mgr persons list); rc_is 'a damaged directory stops the command' 1 "$?"
@@ -9758,7 +9759,7 @@ test_a_copy_recorded_by_the_version_before_is_adopted() {
     ok_if 'and ends with its share' test ! -e "$copy"
 }
 
-test_the_download_panel_never_reads_a_file_without_a_record() {
+test_the_download_box_never_reads_a_file_without_a_record() {
     # R18-06: the download commands come from the record; without one, the kept file is not read, so its access
     # time still tells whether it was fetched.
     local before out
@@ -9767,8 +9768,8 @@ test_the_download_panel_never_reads_a_file_without_a_record() {
     touch -a -d '2000-01-01 00:00:00' "$E/clients/alice.ovpn"
     before=$(stat -c %X "$E/clients/alice.ovpn")
     sed '$ s/^main "\$@"$/:/' "$E/manager.sh" > "$E/manager-lib.sh"
-    out=$(bash -c 'source "$1"; download_panel "$2" Profile all' _ "$E/manager-lib.sh" "$E/clients/alice.ovpn" 2>&1)
-    has 'the panel is shown' 'Server' "$out"
+    out=$(bash -c 'source "$1"; download_box "$2" Profile all' _ "$E/manager-lib.sh" "$E/clients/alice.ovpn" 2>&1)
+    has 'the box is shown' 'Server' "$out"
     has 'where it points is not known without a record' 'unknown' "$out"
     [[ $(stat -c %X "$E/clients/alice.ovpn") == "$before" ]]; rc_is 'the file is not read' 0 "$?"
 }
@@ -9875,7 +9876,7 @@ test_t1_old_and_new_share_records() {
     [[ $(in_manager record_endpoints 'remote h.example 1543 udp;remote h.example 443 tcp') == $'h.example 1543 udp\nh.example 443 tcp' ]]
     rc_is 'a new record gives every remote, in order' 0 "$?"
     [[ $(in_manager endpoints_label $'h.example 1543 udp\nh.example 443 tcp') == 'h.example:1543/UDP + 443/TCP' ]]
-    rc_is 'the download panel shows HOST:N/UDP + M/TCP' 0 "$?"
+    rc_is 'the download box shows HOST:N/UDP + M/TCP' 0 "$?"
     menu '1\nbob\n0\n' >/dev/null
     has 'a profile of today points where the server is' 'vpn.example.com:1194/UDP' "$(menu '6\n1\n1\n0\n')"
     lacks 'and is not called old' 'This file points to' "$(menu '6\n1\n1\n0\n')"
@@ -12458,10 +12459,10 @@ test_g18_the_backup_key_without_the_menu() {
     has 'Diagnostics say when it was set, and by whom' 'by root' "$(grep 'The backup key is SHA256:' <<<"$out")"
     lacks 'the first key is no change' 'The backup key was changed' "$out"
     before=$(cat "$conf")
-    cli_stdout backup set-key "$AGE_KEY" --caller "panel:$who" --json >/dev/null; rc_is 'the same key again' 0 "$?"
+    cli_stdout backup set-key "$AGE_KEY" --caller "person:$who" --json >/dev/null; rc_is 'the same key again' 0 "$?"
     [[ $(cat "$conf") == "$before" ]]; rc_is 'changes nothing' 0 "$?"
     : > "$STUB_LOG"
-    cli_stdout backup set-key "$other" --caller "panel:$who" --json >/dev/null; rc_is 'another key from the panel' 0 "$?"
+    cli_stdout backup set-key "$other" --caller "person:$who" --json >/dev/null; rc_is 'another key from a person' 0 "$?"
     has 'is kept' "BACKUP_RECIPIENT=$other" "$(cat "$conf")"
     has 'with the ID of the person' "BACKUP_KEY_BY=person:$who" "$(cat "$conf")"
     has 'and the key it replaced, by its fingerprint' 'BACKUP_KEY_REPLACED=SHA256:' "$(cat "$conf")"

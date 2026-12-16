@@ -24,8 +24,9 @@
    called by a name held in a variable is not followed. --self-test plants such calls, two deep among them, and
    fails unless each is caught and the reads from files, here-strings and pipes are not.
 7. The core runs the VPN server and sells nothing (docs/design/core-boundary.md). In the files of CORE, tests and
-   comments included, no word of selling (SALES) appears, no "telegram" and no panel's name, whole or as a part of a
-   name in code (AgentCredit, agent_credit). CORE_ALLOWED is the whole list of the lines where one stands for something
+   comments included, no word of selling (SALES) appears, and none of another program (OTHERS): "telegram", "panel" and
+   a panel's name. Each is found whole or as a part of a name in code (AgentCredit, agent_credit, PanelGroup). A program
+   that uses the core is a program or a console there, and who asks is a person (docs/design/program-access.md). CORE_ALLOWED is the whole list of the lines where one stands for something
    else, each with its reason; an entry that no line needs any more is a problem too. --self-test plants such words.
 """
 import collections
@@ -367,7 +368,7 @@ def action_problems(files):
 CORE = ('api', 'internal', 'lib', 'bin', 'cmd')
 SALES = {'agent', 'agents', 'buyer', 'buyers', 'seller', 'sellers', 'reseller', 'resellers', 'sale', 'sales', 'credit',
          'credits', 'balance', 'balances', 'price', 'prices', 'invoice', 'invoices', 'wallet', 'wallets'}
-OTHERS = {'telegram', 'webpanel'}
+OTHERS = {'telegram', 'webpanel', 'panel', 'panels'}
 # The words of a name: agent_credit, AgentCredit and agentCredit are each "agent" and "credit".
 WORD = re.compile(r'[A-Z]+(?![a-z])|[A-Z]?[a-z]+')
 RETIRED = re.compile(r'DRB-(?:AUTH-305|PERS-203|CRED-[0-9]{3})\b')
@@ -402,7 +403,7 @@ def core_files():
 
 
 def core_problems(files, allowed):
-    """No word of selling, no "telegram" and no panel's name in the core, but where the list allows it."""
+    """No word of selling and none of another program in the core, but where the list allows it."""
     problems = []
     needed = set()
     for path, text in files:
@@ -415,7 +416,7 @@ def core_problems(files, allowed):
             if words:
                 place = f'{path}:{number}' if number else f'{path}: its name'
                 problems.append(f'{place}: says {", ".join(sorted(words))}: the core sells nothing and knows no program that '
-                                f'uses it by name (docs/design/core-boundary.md)')
+                                f'uses it by its name or its sort (docs/design/core-boundary.md)')
     for entry, (where, lines, _, why) in enumerate(allowed):
         if entry not in needed:
             problems.append(f'CORE_ALLOWED: no line of {where} needs "{lines.pattern}" ({why}) any more: remove the entry')
@@ -424,9 +425,10 @@ def core_problems(files, allowed):
 
 CORE_SELF_TEST = [
     ('internal/planted.go', 'type AgentRef struct{}\nvar maxCredit = 1\n// the buyer pays\nconst a = "insufficient_credit"\n'
-                            '// a User-Agent\nfunc Telegram() {}\n// Darban-WebPanel\n'),
+                            '// a User-Agent\nfunc Telegram() {}\n// Darban-WebPanel\nconst PanelGroup = "x"\n'),
     ('lib/agent.sh', 'echo fine\n'),
-    ('lib/clean.sh', '# Salesforce, accredited, rebalanced, the web panel and an agenda are other words.\n'),
+    ('lib/clean.sh', '# Salesforce, accredited, rebalanced, empaneled, a panelist and an agenda are other words.\n'),
+    ('lib/words.sh', '# The web panel asks.\ndownload_panel() { :; }\n# tools such as panels\n# the console asks\n'),
     ('lib/sender.sh', 'SENDERS=(telegram)\nSENDERS=(telegram sales)\n'),
 ]
 
@@ -484,7 +486,9 @@ def core_self_test():
     problems = core_problems(CORE_SELF_TEST, allowed)
     wanted = ['internal/planted.go:1: says agent', 'internal/planted.go:2: says credit', 'internal/planted.go:3: says buyer',
               'internal/planted.go:4: says credit', 'internal/planted.go:5: says agent', 'internal/planted.go:6: says telegram',
-              'internal/planted.go:7: says webpanel', 'lib/agent.sh: its name: says agent', 'lib/sender.sh:2: says sales:',
+              'internal/planted.go:7: says webpanel', 'internal/planted.go:8: says panel',
+              'lib/words.sh:1: says panel', 'lib/words.sh:2: says panel', 'lib/words.sh:3: says panels',
+              'lib/agent.sh: its name: says agent', 'lib/sender.sh:2: says sales:',
               'CORE_ALLOWED: no line of lib/gone.sh']
     failed = [want for want in wanted if not any(problem.startswith(want) for problem in problems)]
     if len(problems) != len(wanted):

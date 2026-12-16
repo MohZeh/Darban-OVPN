@@ -79,7 +79,7 @@ func want(class string, role Role, verb string, ch Channel) Access {
 		}
 		return None
 	}
-	if ch != Panel || role == "" {
+	if ch != ByPerson || role == "" {
 		return None
 	}
 	in := func(roles ...Role) bool {
@@ -128,7 +128,7 @@ func TestTheTableNamesEveryVerbOnce(t *testing.T) {
 // TestEveryRoleVerbAndChannel is the table of tests of every role × verb × channel.
 func TestEveryRoleVerbAndChannel(t *testing.T) {
 	roles := []Role{"", Owner, Operator, Viewer, "admin"}
-	channels := []Channel{Root, Panel, "web"}
+	channels := []Channel{Root, ByPerson, "web"}
 	for class, verbs := range classes {
 		for _, verb := range verbs {
 			for _, role := range roles {
@@ -187,11 +187,11 @@ func TestRulesOfTheTable(t *testing.T) {
 		"backup.set_key persons.add persons.remove"; got != want {
 		t.Errorf("the verbs that need the password again are %q, want %q", got, want)
 	}
-	if _, _, err := policy(Owner, "persons.set_role", Panel); err != nil {
-		t.Errorf("an owner sets a role in the panel: %v", err)
+	if _, _, err := policy(Owner, "persons.set_role", ByPerson); err != nil {
+		t.Errorf("an owner sets a role through a console: %v", err)
 	}
 	for _, role := range []Role{Operator, Viewer, ""} {
-		for _, ch := range []Channel{Panel, Root} {
+		for _, ch := range []Channel{ByPerson, Root} {
 			if _, _, err := policy(role, "persons.set_role", ch); err == nil {
 				t.Errorf("%q sets a role on %s", role, ch)
 			}
@@ -200,7 +200,7 @@ func TestRulesOfTheTable(t *testing.T) {
 }
 
 func TestUnknownVerbAndChannel(t *testing.T) {
-	if _, _, err := policy(Owner, "users.delete_all", Panel); !errors.Is(err, ErrUnknownVerb) {
+	if _, _, err := policy(Owner, "users.delete_all", ByPerson); !errors.Is(err, ErrUnknownVerb) {
 		t.Errorf("an unknown verb: %v", err)
 	}
 	if _, _, err := policy(Owner, "whoami", "ssh"); !errors.Is(err, ErrForbidden) {

@@ -58,7 +58,7 @@ func (f *fixture) withID(m member, verb, id, params string) v1.Response {
 func (f *fixture) interrupted(verb, id string) {
 	f.t.Helper()
 	req := v1.Request{Verb: verb, RequestID: id, Params: json.RawMessage(`{}`)}
-	c := &Call{Way: Socket, Request: identity.Request{Channel: identity.Panel, Actor: identity.Actor{Person: f.owner.id}}}
+	c := &Call{Way: Socket, Request: identity.Request{Channel: identity.ByPerson, Actor: identity.Actor{Person: f.owner.id}}}
 	c.Verb, _ = v1.Lookup(verb)
 	if b, stored, err := f.begin(c, &req); err != nil || b == nil || stored != nil {
 		f.t.Fatalf("begin: %v, %v, %v", b, stored, err)
@@ -118,7 +118,7 @@ func TestALedgerOfPendingRequestsRefusesANewOne(t *testing.T) {
 			t.Errorf("%s: %+v", id, resp)
 		}
 	}
-	if resp := f.panel(f.owner, "hello", `{}`); resp.Status != v1.StatusOK {
+	if resp := f.as(f.owner, "hello", `{}`); resp.Status != v1.StatusOK {
 		t.Errorf("a request without an ID: %+v", resp)
 	}
 	// They are as old as every other ID in the end.
@@ -260,7 +260,7 @@ func TestAUserHandedOnMeanwhileIsNotShown(t *testing.T) {
 		srv.set(srv.sara, func(u map[string]any) { u["owner"], u["name"] = srv.theirs.id, "Hidden" })
 		return []byte(doc("profile revoke", "ok", 0, "null", "")), nil
 	}
-	resp := srv.panel(srv.mine, "profiles.revoke", fmt.Sprintf(`{"user":%q,"profile":%q}`, srv.sara, saraProfile))
+	resp := srv.as(srv.mine, "profiles.revoke", fmt.Sprintf(`{"user":%q,"profile":%q}`, srv.sara, saraProfile))
 	raw, _ := json.Marshal(resp)
 	if resp.Status != v1.StatusPartial || strings.Contains(string(raw), "Hidden") || strings.Contains(string(raw), srv.theirs.id) {
 		t.Errorf("%s", raw)
@@ -337,7 +337,7 @@ func TestEveryVerbThatActsKnowsADeadCommand(t *testing.T) {
 	// A plan and a question change nothing: they failed, and a change that waits is never said to be none.
 	for verb, params := range map[string]string{"settings.plan": `{"changes":[{"key":"udp_port","value":"1544"}]}`,
 		"settings.pending": `{}`} {
-		if resp := srv.panel(srv.owner, verb, params); resp.Error != "internal" {
+		if resp := srv.as(srv.owner, verb, params); resp.Error != "internal" {
 			t.Errorf("%s: %+v", verb, resp)
 		}
 	}
@@ -424,7 +424,7 @@ func TestSettingsThatCannotBeReadAfterTheChange(t *testing.T) {
 	// A plan that was applied, with no deadline in its answer, is applied all the same.
 	srv.answer = doc("settings apply", "ok", 0, "null", "")
 	srv.Host.Darban = func(args ...string) ([]byte, error) { return []byte(srv.answer), nil }
-	if resp := srv.panel(srv.owner, "settings.apply", fmt.Sprintf(`{"plan":%q}`, strings.Repeat("b", 32))); resp.Status != v1.StatusPartial ||
+	if resp := srv.as(srv.owner, "settings.apply", fmt.Sprintf(`{"plan":%q}`, strings.Repeat("b", 32))); resp.Status != v1.StatusPartial ||
 		resp.Partial[0].What != partResult {
 		t.Errorf("an apply without its deadline: %+v", resp)
 	}
@@ -484,7 +484,7 @@ func TestARevokeWhoseSessionStayedOpenIsPartial(t *testing.T) {
 		{doc("profile revoke", "partial", 3, "error", open+links), []string{"links", partSession}},
 	} {
 		srv.answer = c.answer
-		resp := srv.panel(srv.mine, "profiles.revoke", fmt.Sprintf(`{"user":%q,"profile":%q}`, srv.sara, saraProfile))
+		resp := srv.as(srv.mine, "profiles.revoke", fmt.Sprintf(`{"user":%q,"profile":%q}`, srv.sara, saraProfile))
 		var u v1.User
 		result(t, resp, &u)
 		var what []string
@@ -530,7 +530,7 @@ func TestASessionOfAnotherSinceTheAdmissionIsNotEnded(t *testing.T) {
 		srv.set(srv.sara, func(u map[string]any) { u["owner"] = srv.theirs.id })
 	}}
 	srv.Host.Node.Engine = race
-	notFound(t, "a session handed on", srv.panel(srv.mine, "sessions.end", `{"session":"17"}`))
+	notFound(t, "a session handed on", srv.as(srv.mine, "sessions.end", `{"session":"17"}`))
 	if len(srv.engine.ended) != 0 {
 		t.Errorf("ended %v", srv.engine.ended)
 	}
@@ -551,8 +551,8 @@ func TestASessionOfAnotherSinceTheAdmissionIsNotEnded(t *testing.T) {
 // used: partial, never "nothing was changed".
 func TestAPasswordSetWithoutASession(t *testing.T) {
 	f := newFixture(t)
-	by := identity.Request{Channel: identity.Panel, Actor: identity.Actor{Person: f.owner.id}, Rechecked: true}
-	person, code, err := f.Identity.Add(by, identity.NewPerson{Name: "New", Role: identity.Viewer, SetupLink: true})
+	by := identity.Request{Channel: identity.ByPerson, Actor: identity.Actor{Person: f.owner.id}, Rechecked: true}
+	person, code, err := f.Identity.Add(by, identity.NewPerson{Name: "New", Role: identity.Viewer, SetupCode: true})
 	if err != nil {
 		t.Fatal(err)
 	}

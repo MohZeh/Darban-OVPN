@@ -11,7 +11,7 @@ import (
 	"github.com/MohZeh/Darban-VPN/internal/identity"
 )
 
-// handlers are the verbs the frame answers (G8b): its own, the jobs of G15 it reads, and the panel's sign-in. Every
+// handlers are the verbs the frame answers (G8b): its own, the jobs of G15 it reads, and the sign-in of persons. Every
 // other verb of the table is answered by G8c, and until then is not_available. A handler runs only after the
 // admission of Serve: none is reached any other way.
 var handlers = map[string]Handler{

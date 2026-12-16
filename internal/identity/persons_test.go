@@ -38,10 +38,10 @@ func newStore(t *testing.T) (*Store, *revoked) {
 
 var root = Request{Channel: Root}
 
-// panel is a request from the panel that gave the password again, as internal/auth's Recheck makes one: what
+// byPerson is a request through a console that gave the password again, as internal/auth's Recheck makes one: what
 // persons.add and persons.remove need there (TestRecheck).
-func panel(id string) Request {
-	return Request{Channel: Panel, Actor: Actor{Person: id}, Rechecked: true}
+func byPerson(id string) Request {
+	return Request{Channel: ByPerson, Actor: Actor{Person: id}, Rechecked: true}
 }
 
 // staffed is a directory with an owner added by root, and one person of each other role added by that owner.
@@ -62,7 +62,7 @@ func staffed(t *testing.T) (*Store, *revoked, map[Role]string) {
 // another is one more person of role, added by the owner of ids.
 func another(t *testing.T, s *Store, ids map[Role]string, role Role) string {
 	t.Helper()
-	p, _, err := s.Add(panel(ids[Owner]), NewPerson{Name: string(role), Role: role})
+	p, _, err := s.Add(byPerson(ids[Owner]), NewPerson{Name: string(role), Role: role})
 	if err != nil {
 		t.Fatalf("add %s: %v", role, err)
 	}
@@ -75,7 +75,7 @@ func TestOnlyAnOwnerGivesARoleAndNeverTheirOwn(t *testing.T) {
 	for _, by := range Roles {
 		for _, target := range Roles {
 			s, _, ids := staffed(t)
-			_, err := s.SetRole(panel(ids[by]), ids[target], Viewer)
+			_, err := s.SetRole(byPerson(ids[by]), ids[target], Viewer)
 			switch {
 			case by == target && by == Owner && !errors.Is(err, ErrSelfRole):
 				t.Errorf("an owner changed their own role: %v", err)
@@ -95,11 +95,11 @@ func TestRulesOfPersons(t *testing.T) {
 		want error
 	}{
 		{"owner promotes an operator", func(s *Store, ids map[Role]string) error {
-			_, err := s.SetRole(panel(ids[Owner]), ids[Operator], Owner)
+			_, err := s.SetRole(byPerson(ids[Owner]), ids[Operator], Owner)
 			return err
 		}, nil},
 		{"owner gives a role that is not a person's", func(s *Store, ids map[Role]string) error {
-			_, err := s.SetRole(panel(ids[Owner]), ids[Viewer], "admin")
+			_, err := s.SetRole(byPerson(ids[Owner]), ids[Viewer], "admin")
 			return err
 		}, ErrInvalid},
 		{"a role by a person on a channel that is not there", func(s *Store, ids map[Role]string) error {
@@ -107,47 +107,47 @@ func TestRulesOfPersons(t *testing.T) {
 			return err
 		}, ErrForbidden},
 		{"a role of nobody", func(s *Store, ids map[Role]string) error {
-			_, err := s.SetRole(panel(ids[Owner]), strings.Repeat("f", 32), Viewer)
+			_, err := s.SetRole(byPerson(ids[Owner]), strings.Repeat("f", 32), Viewer)
 			return err
 		}, ErrNotFound},
 		{"the last owner disables themself", func(s *Store, ids map[Role]string) error {
-			_, err := s.Disable(panel(ids[Owner]), ids[Owner])
+			_, err := s.Disable(byPerson(ids[Owner]), ids[Owner])
 			return err
 		}, ErrLastOwner},
 		{"the last owner removes themself", func(s *Store, ids map[Role]string) error {
-			return s.Remove(panel(ids[Owner]), ids[Owner])
+			return s.Remove(byPerson(ids[Owner]), ids[Owner])
 		}, ErrLastOwner},
 		{"an owner of two removes themself", func(s *Store, ids map[Role]string) error {
-			if _, err := s.SetRole(panel(ids[Owner]), ids[Operator], Owner); err != nil {
+			if _, err := s.SetRole(byPerson(ids[Owner]), ids[Operator], Owner); err != nil {
 				return err
 			}
-			return s.Remove(panel(ids[Owner]), ids[Owner])
+			return s.Remove(byPerson(ids[Owner]), ids[Owner])
 		}, nil},
 		{"the second owner demotes the first, then is the last", func(s *Store, ids map[Role]string) error {
-			if _, err := s.SetRole(panel(ids[Owner]), ids[Operator], Owner); err != nil {
+			if _, err := s.SetRole(byPerson(ids[Owner]), ids[Operator], Owner); err != nil {
 				return err
 			}
-			if _, err := s.SetRole(panel(ids[Operator]), ids[Owner], Viewer); err != nil {
+			if _, err := s.SetRole(byPerson(ids[Operator]), ids[Owner], Viewer); err != nil {
 				return err
 			}
-			_, err := s.Disable(panel(ids[Operator]), ids[Operator])
+			_, err := s.Disable(byPerson(ids[Operator]), ids[Operator])
 			return err
 		}, ErrLastOwner},
 		{"a disabled owner does not count", func(s *Store, ids map[Role]string) error {
-			if _, err := s.SetRole(panel(ids[Owner]), ids[Operator], Owner); err != nil {
+			if _, err := s.SetRole(byPerson(ids[Owner]), ids[Operator], Owner); err != nil {
 				return err
 			}
-			if _, err := s.Disable(panel(ids[Owner]), ids[Operator]); err != nil {
+			if _, err := s.Disable(byPerson(ids[Owner]), ids[Operator]); err != nil {
 				return err
 			}
-			return s.Remove(panel(ids[Owner]), ids[Owner])
+			return s.Remove(byPerson(ids[Owner]), ids[Owner])
 		}, ErrLastOwner},
 		{"an operator adds a person", func(s *Store, ids map[Role]string) error {
-			_, _, err := s.Add(panel(ids[Operator]), NewPerson{Name: "x", Role: Viewer})
+			_, _, err := s.Add(byPerson(ids[Operator]), NewPerson{Name: "x", Role: Viewer})
 			return err
 		}, ErrForbidden},
 		{"an owner adds a person of a role that is not there", func(s *Store, ids map[Role]string) error {
-			_, _, err := s.Add(panel(ids[Owner]), NewPerson{Name: "x", Role: "admin"})
+			_, _, err := s.Add(byPerson(ids[Owner]), NewPerson{Name: "x", Role: "admin"})
 			return err
 		}, ErrInvalid},
 		{"root adds a person but an owner", func(s *Store, ids map[Role]string) error {
@@ -155,37 +155,37 @@ func TestRulesOfPersons(t *testing.T) {
 			return err
 		}, ErrForbidden},
 		{"a name of nothing", func(s *Store, ids map[Role]string) error {
-			_, _, err := s.Add(panel(ids[Owner]), NewPerson{Name: "  ", Role: Viewer})
+			_, _, err := s.Add(byPerson(ids[Owner]), NewPerson{Name: "  ", Role: Viewer})
 			return err
 		}, ErrInvalid},
 		{"a viewer removes an operator", func(s *Store, ids map[Role]string) error {
-			return s.Remove(panel(ids[Viewer]), ids[Operator])
+			return s.Remove(byPerson(ids[Viewer]), ids[Operator])
 		}, ErrForbidden},
 		{"a viewer lists the persons", func(s *Store, ids map[Role]string) error {
-			_, err := s.List(panel(ids[Viewer]))
+			_, err := s.List(byPerson(ids[Viewer]))
 			return err
 		}, ErrForbidden},
 		{"an operator gets a person", func(s *Store, ids map[Role]string) error {
-			_, err := s.Get(panel(ids[Operator]), ids[Viewer])
+			_, err := s.Get(byPerson(ids[Operator]), ids[Viewer])
 			return err
 		}, nil},
 		{"someone not in the directory", func(s *Store, ids map[Role]string) error {
-			_, err := s.Whoami(panel(strings.Repeat("a", 32)))
+			_, err := s.Whoami(byPerson(strings.Repeat("a", 32)))
 			return err
 		}, ErrForbidden},
 		{"a disabled person", func(s *Store, ids map[Role]string) error {
-			if _, err := s.Disable(panel(ids[Owner]), ids[Operator]); err != nil {
+			if _, err := s.Disable(byPerson(ids[Owner]), ids[Operator]); err != nil {
 				return err
 			}
-			_, err := s.Whoami(panel(ids[Operator]))
+			_, err := s.Whoami(byPerson(ids[Operator]))
 			return err
 		}, ErrForbidden},
 		{"a verb not built yet, even by an owner", func(s *Store, ids map[Role]string) error {
-			_, err := check(mustLoad(s), panel(ids[Owner]), "users.renew")
+			_, err := check(mustLoad(s), byPerson(ids[Owner]), "users.renew")
 			return err
 		}, ErrNotBuilt},
-		{"nobody on the panel", func(s *Store, ids map[Role]string) error {
-			_, err := s.Whoami(Request{Channel: Panel})
+		{"nobody through a console", func(s *Store, ids map[Role]string) error {
+			_, err := s.Whoami(Request{Channel: ByPerson})
 			return err
 		}, ErrForbidden},
 		{"a person on the Root channel", func(s *Store, ids map[Role]string) error {
@@ -213,7 +213,7 @@ func mustLoad(s *Store) *directory {
 
 func TestSessionsEndWithEachChange(t *testing.T) {
 	s, r, ids := staffed(t)
-	owner := panel(ids[Owner])
+	owner := byPerson(ids[Owner])
 	disabled, removed := another(t, s, ids, Viewer), another(t, s, ids, Viewer)
 	steps := []func() error{
 		func() error { _, err := s.SetRole(owner, ids[Viewer], Operator); return err },
@@ -241,22 +241,22 @@ func TestSessionsEndWithEachChange(t *testing.T) {
 
 func TestWhoami(t *testing.T) {
 	s, _, ids := staffed(t)
-	me, err := s.Whoami(panel(ids[Owner]))
+	me, err := s.Whoami(byPerson(ids[Owner]))
 	if err != nil || me.Person == nil || me.Person.ID != ids[Owner] || me.Role != Owner {
 		t.Fatalf("whoami: %+v, %v", me, err)
 	}
 	for _, verb := range []string{"persons.set_role", "persons.add", "whoami"} {
 		if !slices.Contains(me.Verbs, verb) {
-			t.Errorf("an owner in the panel may %s", verb)
+			t.Errorf("an owner through a console may %s", verb)
 		}
 	}
 	for _, verb := range []string{"users.renew", "persons.add_owner"} {
 		if slices.Contains(me.Verbs, verb) {
-			t.Errorf("an owner in the panel is told of %s", verb)
+			t.Errorf("an owner through a console is told of %s", verb)
 		}
 	}
 	// A viewer reads, and keeps their own account (G19b); no verb that changes a user, a setting or a person.
-	me, _ = s.Whoami(panel(ids[Viewer]))
+	me, _ = s.Whoami(byPerson(ids[Viewer]))
 	if !slices.Equal(me.Verbs, []string{"account.password", "account.sessions", "account.sessions_end",
 		"account.totp_confirm", "account.totp_disable", "account.totp_enroll", "auth.login", "auth.logout", "auth.setup",
 		"dns.lists", "events.since", "hello", "jobs.get", "jobs.list", "plans.get", "plans.list", "sessions.list",
@@ -271,7 +271,7 @@ func TestNoDirectoryIsNoPerson(t *testing.T) {
 	if list, err := s.List(root); err != nil || len(list) != 0 {
 		t.Fatalf("list: %v, %v", list, err)
 	}
-	if _, err := s.Whoami(panel(origin)); !errors.Is(err, ErrForbidden) {
+	if _, err := s.Whoami(byPerson(origin)); !errors.Is(err, ErrForbidden) {
 		t.Errorf("whoami without a directory: %v", err)
 	}
 	if _, err := os.Stat(s.Path); !os.IsNotExist(err) {
@@ -298,11 +298,11 @@ func TestADamagedDirectoryStopsEverything(t *testing.T) {
 	}
 	verbs := map[string]func() error{
 		"list":           func() error { _, err := s.List(root); return err },
-		"whoami":         func() error { _, err := s.Whoami(panel(ids[Owner])); return err },
-		"add":            func() error { _, _, err := s.Add(panel(ids[Owner]), NewPerson{Name: "x", Role: Viewer}); return err },
-		"set_role":       func() error { _, err := s.SetRole(panel(ids[Owner]), ids[Viewer], Operator); return err },
-		"disable":        func() error { _, err := s.Disable(panel(ids[Owner]), ids[Viewer]); return err },
-		"remove":         func() error { return s.Remove(panel(ids[Owner]), ids[Viewer]) },
+		"whoami":         func() error { _, err := s.Whoami(byPerson(ids[Owner])); return err },
+		"add":            func() error { _, _, err := s.Add(byPerson(ids[Owner]), NewPerson{Name: "x", Role: Viewer}); return err },
+		"set_role":       func() error { _, err := s.SetRole(byPerson(ids[Owner]), ids[Viewer], Operator); return err },
+		"disable":        func() error { _, err := s.Disable(byPerson(ids[Owner]), ids[Viewer]); return err },
+		"remove":         func() error { return s.Remove(byPerson(ids[Owner]), ids[Viewer]) },
 		"add_owner":      func() error { _, _, err := s.AddOwner(root, "Second", "", true); return err },
 		"reset_password": func() error { return s.ResetPassword(root, ids[Viewer], "violet staple 4 river") },
 		"reset_2fa":      func() error { return s.Reset2FA(root, ids[Viewer]) },
@@ -390,11 +390,11 @@ func TestCheckPassword(t *testing.T) {
 	}
 }
 
-// TestRecheck: on the panel, adding or removing a person needs the password again; the other verbs need only the
+// TestRecheck: through a console, adding or removing a person needs the password again; the other verbs need only the
 // session, and the rule is checked after the role, so a refusal by role stays one.
 func TestRecheck(t *testing.T) {
 	s, _, ids := staffed(t)
-	session := func(id string) Request { return Request{Channel: Panel, Actor: Actor{Person: id}} }
+	session := func(id string) Request { return Request{Channel: ByPerson, Actor: Actor{Person: id}} }
 	if _, _, err := s.Add(session(ids[Owner]), NewPerson{Name: "x", Role: Viewer}); !errors.Is(err, ErrRecheck) {
 		t.Errorf("add without the password again: %v", err)
 	}
@@ -410,7 +410,7 @@ func TestRecheck(t *testing.T) {
 	if !NeedsRecheck("persons.add") || NeedsRecheck("persons.disable") || NeedsRecheck("nothing") {
 		t.Error("NeedsRecheck does not follow the table")
 	}
-	if err := s.Remove(panel(ids[Owner]), ids[Viewer]); err != nil {
+	if err := s.Remove(byPerson(ids[Owner]), ids[Viewer]); err != nil {
 		t.Errorf("remove after the password again: %v", err)
 	}
 }

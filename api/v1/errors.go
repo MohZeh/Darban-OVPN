@@ -131,7 +131,7 @@ var Errors = []ErrorDef{
 	{"request_pending", "DRB-CORE-207", "the first request with this request_id has not answered, or stopped without an answer; this one did nothing; ask again after Until when there is one",
 		[]string{"internal/api.ErrRequestPending"}},
 	{"core_unavailable", "DRB-CORE-501", "darban-core could not be reached or started",
-		[]string{"the web panel, not the core: the socket of darban-api.socket did not answer (docs/design/machine-api.md)"}},
+		[]string{"the program, not the core: the socket of darban-api.socket did not answer (docs/design/machine-api.md)"}},
 	{"internal", "DRB-CORE-502", "a fault of the core that is none of the above; nothing is known to have changed",
 		[]string{"exit status 1, reason error", "internal/api.ErrInternal"}},
 

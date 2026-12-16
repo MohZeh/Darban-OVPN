@@ -19,7 +19,7 @@ import (
 )
 
 // RateFile is the name, in Dir, of the rate limits: one bucket of tokens for each caller and each person, kept by a
-// hash of who it is. Each request of the panel takes a token from its caller's bucket before anything costly runs, and
+// hash of who it is. Each request of the console takes a token from its caller's bucket before anything costly runs, and
 // one from its person's after the check. Root has none.
 const RateFile = "rate.json"
 
@@ -35,7 +35,7 @@ type rate struct {
 	PerSecond float64
 }
 
-// callerRate is each caller's, an address of the panel, before the session or the person is known.
+// callerRate is each caller's, an address of the console, before the session or the person is known.
 var callerRate = rate{Burst: 60, PerSecond: 2}
 
 // personRates are each person's, by role, the tightest for viewers.
@@ -52,18 +52,18 @@ func personRate(role identity.Role) rate {
 	return personRates[identity.Viewer]
 }
 
-// callerKey is who a request says it comes from, before the core knows who it is: the panel's address. Root's is empty:
+// callerKey is who a request says it comes from, before the core knows who it is: the console's address. Root's is empty:
 // root is not limited.
 func callerKey(way Way, req *v1.Request) string {
 	if way != Socket {
 		return ""
 	}
 	if req.Session != nil {
-		return "panel-address:" + req.Session.Address
+		return "console-address:" + req.Session.Address
 	}
 	// auth.login and auth.setup: the address is in their params, read here only for the bucket; they are parsed
 	// strictly next, and a wrong one is refused there.
-	return "panel-address:" + preSessionAddress(req)
+	return "console-address:" + preSessionAddress(req)
 }
 
 // personKey is the person of an admitted call.

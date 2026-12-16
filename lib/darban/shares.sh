@@ -330,7 +330,7 @@ share_by_download() {
         }
         only=${kinds[CHOSEN - 1]}
     fi
-    download_panel "$file" "Profile for \"$(client_label "$name")\" rebuilt" "$only"
+    download_box "$file" "Profile for \"$(client_label "$name")\" rebuilt" "$only"
     info "Kept on the server: $file. $(kept_until "$name")"
     [[ -n $DOWNLOAD_SSH_HOST && $only != all ]] || return 0
     offer_copy 'the command' '' 'Copy the command' "$(download_command "$only" "$file")"

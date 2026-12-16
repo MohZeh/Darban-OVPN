@@ -24,25 +24,25 @@ const Usage = `Usage:
   darban-core api [--dir DIR] [--identity FILE] [--jobs DIR] [the server's options]
       One request of the machine interface on stdin, one response on stdout, as root: the channel root.
   darban-core api --socket [--dir DIR] [--identity FILE] [--jobs DIR] [the server's options]
-      One connection of darban-api.socket, the web panel's: the peer must be root or of the group darban-api.
+      One connection of darban-api.socket, a console's: the peer must be root or of the group darban-api.
   The server's options, each with its default: --users /var/lib/darban/users, --events /var/lib/darban/events,
       --links /run/darban-links, --server-conf /etc/openvpn/server/server.conf, --darban /usr/local/sbin/darban,
       --backups /var/backups/darban-pki, --uploads /run/darban-restore.
   darban-core api access [--dir DIR]
-  darban-core api access --channel panel --open yes|no --scopes read,manage,... [--dir DIR]
-      Show, or set, whether the panel's channel is open, and its ceiling: root's, from the SSH menu.
+  darban-core api access --channel person --open yes|no --scopes read,manage,... [--dir DIR]
+      Show, or set, whether the console's channel is open, and its ceiling: root's, from the SSH menu.
 The exit status is 0 for ok, 3 for partial, 1 for failed, and 2 for a mistake in the command.
 `
 
-// PanelGroup is the group whose processes may connect to the panel's socket.
-const PanelGroup = "darban-api"
+// SocketGroup is the group whose processes may connect to the core's socket.
+const SocketGroup = "darban-api"
 
 // process is what the entry point learns from the process it runs in. Main fills it from the system; a test gives
 // its own.
 type process struct {
 	euid int
 	// peer is the uid of the process at the other end of stdin, a Unix socket, and whether it is root or of
-	// PanelGroup.
+	// SocketGroup.
 	peer func() (uid int, allowed bool, err error)
 }
 
@@ -57,7 +57,7 @@ func systemProcess(stdin *os.File) process {
 			if uid == 0 {
 				return uid, true, nil
 			}
-			return uid, inGroup(uid, PanelGroup), nil
+			return uid, inGroup(uid, SocketGroup), nil
 		},
 	}
 }
@@ -146,7 +146,7 @@ func run(proc process, at paths, args []string, stdin io.Reader, stdout, stderr 
 
 var errUsage = errors.New("usage")
 
-// wayIn is the way a request comes in, from how the process was started: the panel's socket, or root. A way the process
+// wayIn is the way a request comes in, from how the process was started: the core's socket, or root. A way the process
 // is not is refused: the channel is never the caller's to choose.
 func wayIn(proc process, at *paths, args []string) (Way, error) {
 	flags := flag.NewFlagSet("darban-core api", flag.ContinueOnError)
@@ -180,7 +180,7 @@ func wayIn(proc process, at *paths, args []string) (Way, error) {
 			return "", fmt.Errorf("the caller of the socket is not known: %v", err)
 		}
 		if !allowed {
-			return "", fmt.Errorf("the process of uid %d is neither root nor of the group %s", uid, PanelGroup)
+			return "", fmt.Errorf("the process of uid %d is neither root nor of the group %s", uid, SocketGroup)
 		}
 		return Socket, nil
 	}

@@ -49,19 +49,19 @@ type PersonRef struct {
 	IfVersion uint64 `json:"if_version,omitempty"`
 }
 
-// PersonsAddParams are persons.add's. A person added from the panel has no password: SetupLink asks for a one-time
+// PersonsAddParams are persons.add's. A person added through a console has no password: SetupCode asks for a one-time
 // first sign-in code (H7).
 type PersonsAddParams struct {
 	Name      string `json:"name"`
 	Role      string `json:"role"`
-	SetupLink bool   `json:"setup_link,omitempty"`
+	SetupCode bool   `json:"setup_code,omitempty"`
 }
 
 // PersonsAddOwnerParams are persons.add_owner's, root's over SSH: a password, or a first sign-in code.
 type PersonsAddOwnerParams struct {
 	Name      string `json:"name"`
 	Password  string `json:"password,omitempty"`
-	SetupLink bool   `json:"setup_link,omitempty"`
+	SetupCode bool   `json:"setup_code,omitempty"`
 }
 
 // SetupCode is a first sign-in code, shown once: only its hash is kept. Expires is in seconds since the epoch.
@@ -88,7 +88,7 @@ type PersonsResetPasswordParams struct {
 	Password string `json:"password"`
 }
 
-// AuthLoginParams are auth.login's. Channel and Address are the panel's own connection's; X-Forwarded-For and
+// AuthLoginParams are auth.login's. Channel and Address are the console's own connection's; X-Forwarded-For and
 // X-Real-IP are never read (H8).
 type AuthLoginParams struct {
 	Person   string `json:"person"`

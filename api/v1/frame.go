@@ -14,8 +14,8 @@ import (
 // the type's own Validate when it has one.
 func Decode(data []byte, v any) error { return strictjson.Decode(data, v) }
 
-// Request is one request of the machine interface: one JSON document on stdin (sudo) or on the panel's
-// socket. Who asks comes from the way in, never from the body alone: the panel adds the session of the person it
+// Request is one request of the machine interface: one JSON document on stdin (sudo) or on the
+// core's socket. Who asks comes from the way in, never from the body alone: a console adds the session of the person it
 // serves, and root over sudo sends none.
 //
 // No field of a request carries the state of the server as the caller sees it: the core reads that itself, under
@@ -25,7 +25,7 @@ type Request struct {
 	Verb string `json:"verb"`
 	// RequestID makes a retried request act once (G8b).
 	RequestID string `json:"request_id,omitempty"`
-	// Session is the panel's: the core session token of the person signed in, and where they came from.
+	// Session is a console's: the core session token of the person signed in, and where they came from.
 	Session *Session `json:"session,omitempty"`
 	// Recheck is the password again, with the current code when the person's TOTP is on, for the verbs that need it
 	// (account.password, account.totp_enroll, account.totp_disable, persons.add, persons.remove, backup.set_key).
@@ -34,14 +34,14 @@ type Request struct {
 	Params json.RawMessage `json:"params"`
 }
 
-// Channels of a panel session, as internal/auth knows them: the panel took the address from its own connection.
+// Channels of a console session, as internal/auth knows them: the console took the address from its own connection.
 const (
 	ChannelLocal    = "local"
 	ChannelVPN      = "vpn"
 	ChannelInternet = "internet"
 )
 
-// Session is a panel person's session: the token auth.login or auth.setup gave, the channel and the address.
+// Session is the session of a person signed in through a console: the token auth.login or auth.setup gave, the channel and the address.
 type Session struct {
 	Token   string `json:"token"`
 	Channel string `json:"channel"`
