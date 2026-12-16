@@ -12633,8 +12633,9 @@ g18_versions() {
 test_g18_update_list_says_what_the_last_check_found() {
     # The machine interface asks GitHub no more often than the menu does, and a check that failed never reads as "up to
     # date". A release is offered once its version and its data format are known.
-    local out calls cache=$E/cfg/.latest-version failed=$E/cfg/.update-check-failed details=$E/cfg/.latest-release
+    local out calls format cache=$E/cfg/.latest-version failed=$E/cfg/.update-check-failed details=$E/cfg/.latest-release
     fake_release
+    format=$(awk -F= '$1 == "DARBAN_DATA_FORMAT" {print $2; exit}' "$REPO/lib/common.sh")
     set_installed_version 1.0.0
     mkdir -p "$E/varlib"
     : > "$STUB_LOG"
@@ -12649,7 +12650,7 @@ test_g18_update_list_says_what_the_last_check_found() {
     out=$(api_run update list --json)
     [[ $(g18_versions "$out") == 'offline 1' && $(grep -c '^curl ' "$STUB_LOG") == "$calls" ]]; rc_is 'a failed check is not repeated at once' 0 "$?"
     printf '%s offline\n' "$(( $(date -u +%s) - 1 ))" > "$failed"
-    echo 3 > "$RELEASE/DATA-FORMAT"
+    echo "$format" > "$RELEASE/DATA-FORMAT"
     out=$(FAKE_HEADERS='HTTP/2 302\r\nlast-modified: Tue, 01 Dec 2026 00:00:00 GMT\r\n\r\nHTTP/2 200\r\nLast-Modified: Wed, 16 Dec 2026 08:00:00 GMT\r\n\r\n' api_run update list --json)
     [[ $(g18_versions "$out") == 'new 2' ]]; rc_is 'once it is due, the release is there' 0 "$?"
     [[ $(json_at '" ".join(d["records"][1]["fields"][k] for k in ("version", "published", "raises_data_format"))' <<<"$out") == "9.9.9 $(date -u -d '2026-12-16 08:00:00' +%s) no" ]]; rc_is 'with when it was published and its way back' 0 "$?"
@@ -12660,7 +12661,7 @@ test_g18_update_list_says_what_the_last_check_found() {
     has 'a person reads it too' 'v9.9.9 is available' "$(mgr update list)"
     ok_if 'nothing was installed' test ! -e "$MARKER"
     rm -f "$details"
-    echo 4 > "$RELEASE/DATA-FORMAT"
+    echo "$((format + 1))" > "$RELEASE/DATA-FORMAT"
     out=$(api_run update list --json)
     [[ $(json_at 'd["records"][1]["fields"]["raises_data_format"]' <<<"$out") == yes ]]; rc_is 'a newer data format has no way back' 0 "$?"
     rm -f "$details" "$RELEASE/DATA-FORMAT"
