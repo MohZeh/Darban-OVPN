@@ -39,8 +39,6 @@ func TestEveryStoreVersionIsTiedToTheDataFormat(t *testing.T) {
 			s.Identity = v + 1
 		case "users":
 			s.Users = v + 1
-		case "credit":
-			s.Credit = v + 1
 		}
 		if s.check() == nil {
 			t.Errorf("a backup of %s at version %d is not refused", name, v+1)

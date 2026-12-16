@@ -128,12 +128,12 @@ func TestABackupIsListedAndReadInParts(t *testing.T) {
 func TestADownloadIsOfWhoBeganIt(t *testing.T) {
 	srv := backupServer(t)
 	d := srv.opened(srv.backup("x", 1, locked(100)))
-	other := srv.add(identity.Owner, 0)
+	other := srv.add(identity.Owner)
 	notFound(t, "the download of another owner", srv.part(other, d.Download, 0))
 	notFound(t, "a download nobody began", srv.part(srv.owner, strings.Repeat("0", 32), 0))
 	// Reading the list is for the staff; the bytes are an owner's only.
-	for _, role := range []identity.Role{identity.Operator, identity.Viewer, identity.Agent} {
-		m := srv.add(role, 0)
+	for _, role := range []identity.Role{identity.Operator, identity.Viewer} {
+		m := srv.add(role)
 		if resp := srv.part(m, d.Download, 0); resp.Error != "role_forbidden" {
 			t.Errorf("%s reads a part: %+v", role, resp)
 		}
@@ -291,7 +291,7 @@ func TestBackupNowIsAJobAndSaysWhyNot(t *testing.T) {
 	srv := backupServer(t)
 	job := strings.Repeat("ab", 16)
 	srv.answer = doc("job start", "ok", 0, "null", `{"kind":"job","fields":{"id":"`+job+`","what":"backup.now"}}`)
-	operator := srv.add(identity.Operator, 0)
+	operator := srv.add(identity.Operator)
 	var ref v1.JobRef
 	result(t, srv.panel(operator, "backup.now", `{}`), &ref)
 	want := []string{"job", "start", "--json", "--actor", "person:" + operator.id, "--", "backup.now"}

@@ -7,8 +7,7 @@ import (
 	"strings"
 )
 
-// Channel is the way a request came in. Each check names it, so the machine interface (G8) and the bot's channel
-// (G24) only pass it on.
+// Channel is the way a request came in. Each check names it, so the machine interface (G8) only passes it on.
 type Channel string
 
 const (
@@ -16,8 +15,6 @@ const (
 	Root Channel = "root"
 	// Panel is the web panel, through the core's socket (G8).
 	Panel Channel = "panel"
-	// Telegram is the bot, through SSH with a forced command (G8, G24).
-	Telegram Channel = "telegram"
 )
 
 // Scope is the scope of the machine interface a verb needs (G8b): a channel's ceiling is a set of them.
@@ -31,7 +28,9 @@ const (
 	ScopeAdmin    Scope = "admin"
 )
 
-// Access is how far a role reaches with a verb: not at all, only what the person owns, or everything.
+// Access is how far a caller reaches with a verb: not at all, only what they own, or everything. No role of the table
+// has Own: it is for a caller whose reach is its own users alone, and everything that reads or lists a user's objects
+// keeps to it.
 type Access int
 
 const (
@@ -40,10 +39,9 @@ const (
 	All
 )
 
-// Actor is who asks: a person by ID, or the service identity Sales, or neither on the Root channel.
+// Actor is who asks: a person by ID, or nobody on the Root channel.
 type Actor struct {
-	Person  string
-	Service Role
+	Person string
 }
 
 // Request is what each check is given. Rechecked is set only by internal/auth, once the actor gave their password
@@ -57,7 +55,7 @@ type Request struct {
 }
 
 // Decision is what the check allowed. Access Own means every object the handler reads or lists is limited to the
-// person's own, and one they do not own is not_found (H5). Scope is for the channel's ceiling (G8b).
+// caller's own, and one they do not own is not_found (H5). Scope is for the channel's ceiling (G8b).
 type Decision struct {
 	Person *Person
 	Role   Role
@@ -67,17 +65,15 @@ type Decision struct {
 
 // The refusals of the check, and of the rules of the directory. G8a gives each its DRB- code.
 var (
-	ErrUnknownVerb  = errors.New("unknown_verb")
-	ErrNotBuilt     = errors.New("not_available")
-	ErrForbidden    = errors.New("forbidden")
-	ErrNotTelegram  = errors.New("never_from_telegram")
-	ErrNotFound     = errors.New("not_found")
-	ErrInvalid      = errors.New("invalid")
-	ErrSelfRole     = errors.New("own_role")
-	ErrLastOwner    = errors.New("last_owner")
-	ErrTelegramUsed = errors.New("telegram_in_use")
-	ErrPassword     = errors.New("weak_password")
-	ErrRecheck      = errors.New("recheck_required")
+	ErrUnknownVerb = errors.New("unknown_verb")
+	ErrNotBuilt    = errors.New("not_available")
+	ErrForbidden   = errors.New("forbidden")
+	ErrNotFound    = errors.New("not_found")
+	ErrInvalid     = errors.New("invalid")
+	ErrSelfRole    = errors.New("own_role")
+	ErrLastOwner   = errors.New("last_owner")
+	ErrPassword    = errors.New("weak_password")
+	ErrRecheck     = errors.New("recheck_required")
 )
 
 // verb is one row of the table.
@@ -86,29 +82,26 @@ type verb struct {
 	group string
 	scope Scope
 	roles map[Role]Access
-	// root: root may use it on the Root channel. noBot: never through Telegram, whatever the role or the ceiling.
-	// botOnly: only through Telegram. recheck: on the panel, only with the password again (Request.Rechecked).
-	root, noBot, botOnly, recheck bool
+	// root: root may use it on the Root channel. recheck: on the panel, only with the password again
+	// (Request.Rechecked).
+	root, recheck bool
+	// personOnly: only a person's own session, or root, may ever use it; never a program, whatever it is given. It is a
+	// mark for now: every caller is a person or root, and the check of a program's own access (#134) enforces it.
+	personOnly bool
 }
 
-// v is a row: roles names each role that may use the verb, with ":own" when only on its own objects.
+// v is a row: roles names each role that may use the verb, on every object.
 func v(name, group string, scope Scope, roles string, flags ...string) verb {
 	row := verb{name: name, group: group, scope: scope, roles: map[Role]Access{}}
 	for _, r := range strings.Fields(roles) {
-		role, own := strings.CutSuffix(r, ":own")
-		row.roles[Role(role)] = All
-		if own {
-			row.roles[Role(role)] = Own
-		}
+		row.roles[Role(r)] = All
 	}
 	for _, f := range flags {
 		switch f {
 		case "root":
 			row.root = true
-		case "no-bot":
-			row.noBot = true
-		case "bot-only":
-			row.botOnly = true
+		case "person-only":
+			row.personOnly = true
 		case "recheck":
 			row.recheck = true
 		default:
@@ -120,32 +113,31 @@ func v(name, group string, scope Scope, roles string, flags ...string) verb {
 
 // The roles of the table, in short.
 const (
-	staff     = "owner operator"
-	readers   = "owner operator viewer"
-	ownReader = "owner operator viewer agent:own buyer:own"
-	everyone  = "owner operator viewer agent buyer"
+	staff    = "owner operator"
+	readers  = "owner operator viewer"
+	everyone = readers
 )
 
 // table is every verb of issues #110 to #134 and #148, the group that builds it, and who may use it. It lives only
 // here, and api/v1 has a request and a result type for each (a test there says so).
-// Agents and buyers only read, and act on their own profiles; an agent also sells their own user (G23). Volume,
-// duration, start and reset are for owners and operators only, always, as are group actions (G10).
+// A viewer only reads. Volume, duration, start and reset are for owners and operators only, always, as are group
+// actions (G10).
 var table = []verb{
 	// G7: commands without the menu.
 	v("status", "G7", ScopeRead, readers),
-	v("users.expiring", "G7", ScopeRead, ownReader),
+	v("users.expiring", "G7", ScopeRead, readers),
 	v("users.add_days", "G7", ScopeManage, staff),
 	v("users.add_volume", "G7", ScopeManage, staff),
 	// G8: the machine interface.
-	v("hello", "G8b", ScopeRead, everyone+" sales"),
+	v("hello", "G8b", ScopeRead, everyone),
 	v("audit.list", "G8b", ScopeAdmin, staff),
 	v("audit.get", "G8b", ScopeAdmin, staff),
-	v("events.since", "G8c", ScopeRead, ownReader),
-	v("sessions.list", "G8c", ScopeRead, ownReader),
-	v("sessions.end", "G8c", ScopeManage, staff+" agent:own buyer:own"),
-	v("shares.create", "G8c", ScopeManage, staff+" agent:own buyer:own"),
-	v("shares.list", "G8c", ScopeRead, ownReader),
-	v("shares.end", "G8c", ScopeManage, staff+" agent:own buyer:own"),
+	v("events.since", "G8c", ScopeRead, readers),
+	v("sessions.list", "G8c", ScopeRead, readers),
+	v("sessions.end", "G8c", ScopeManage, staff),
+	v("shares.create", "G8c", ScopeManage, staff),
+	v("shares.list", "G8c", ScopeRead, readers),
+	v("shares.end", "G8c", ScopeManage, staff),
 	// G10: renew, suspend, group actions.
 	v("users.renew", "G10", ScopeManage, staff),
 	v("users.suspend", "G10", ScopeManage, staff, "root"),
@@ -175,79 +167,66 @@ var table = []verb{
 	v("backup.list", "G18", ScopeAdmin, staff),
 	v("backup.download", "G18", ScopeAdmin, "owner"),
 	v("backup.download_part", "G18", ScopeAdmin, "owner"),
-	v("backup.set_key", "G18", ScopeAdmin, "owner", "no-bot", "recheck"),
-	v("restore.upload_part", "G18", ScopeAdmin, "owner", "no-bot"),
-	v("restore.upload", "G18", ScopeAdmin, "owner", "no-bot"),
-	v("restore.preview", "G18", ScopeAdmin, "owner", "no-bot"),
-	v("restore.run", "G18", ScopeAdmin, "owner", "no-bot"),
-	v("restore.resume", "G18", ScopeAdmin, "owner", "no-bot"),
-	v("restore.rollback", "G18", ScopeAdmin, "owner", "no-bot"),
+	v("backup.set_key", "G18", ScopeAdmin, "owner", "person-only", "recheck"),
+	v("restore.upload_part", "G18", ScopeAdmin, "owner", "person-only"),
+	v("restore.upload", "G18", ScopeAdmin, "owner", "person-only"),
+	v("restore.preview", "G18", ScopeAdmin, "owner", "person-only"),
+	v("restore.run", "G18", ScopeAdmin, "owner", "person-only"),
+	v("restore.resume", "G18", ScopeAdmin, "owner", "person-only"),
+	v("restore.rollback", "G18", ScopeAdmin, "owner", "person-only"),
 	v("update.list", "G18", ScopeAdmin, staff),
 	v("update.run", "G18", ScopeAdmin, "owner"),
 	v("update.rollback", "G18", ScopeAdmin, "owner"),
-	v("panel.update", "G18", ScopeAdmin, "owner"),
 	v("crl.fix", "G18", ScopeAdmin, staff),
 	// G19a: persons and roles.
-	v("whoami", "G19a", ScopeRead, everyone+" sales"),
+	v("whoami", "G19a", ScopeRead, everyone),
 	v("persons.list", "G19a", ScopeRead, staff, "root"),
 	v("persons.get", "G19a", ScopeRead, staff, "root"),
-	v("persons.add", "G19a", ScopeAdmin, "owner", "no-bot", "recheck"),
-	v("persons.set_role", "G19a", ScopeAdmin, "owner", "no-bot"),
-	v("persons.disable", "G19a", ScopeAdmin, "owner", "no-bot"),
-	v("persons.remove", "G19a", ScopeAdmin, "owner", "no-bot", "recheck"),
-	v("persons.add_owner", "G19a", ScopeAdmin, "", "root", "no-bot"),
-	v("persons.reset_password", "G19a", ScopeAdmin, "", "root", "no-bot"),
-	v("persons.reset_2fa", "G19a", ScopeAdmin, "", "root", "no-bot"),
+	v("persons.add", "G19a", ScopeAdmin, "owner", "person-only", "recheck"),
+	v("persons.set_role", "G19a", ScopeAdmin, "owner", "person-only"),
+	v("persons.disable", "G19a", ScopeAdmin, "owner", "person-only"),
+	v("persons.remove", "G19a", ScopeAdmin, "owner", "person-only", "recheck"),
+	v("persons.add_owner", "G19a", ScopeAdmin, "", "root", "person-only"),
+	v("persons.reset_password", "G19a", ScopeAdmin, "", "root", "person-only"),
+	v("persons.reset_2fa", "G19a", ScopeAdmin, "", "root", "person-only"),
 	// G19b: panel sign-in and the person's own account (internal/auth).
-	v("auth.setup", "G19b", ScopeRead, everyone, "no-bot"),
-	v("auth.login", "G19b", ScopeRead, everyone, "no-bot"),
-	v("auth.logout", "G19b", ScopeRead, everyone, "no-bot"),
-	v("account.sessions", "G19b", ScopeRead, everyone, "no-bot"),
-	v("account.sessions_end", "G19b", ScopeRead, everyone, "no-bot"),
-	v("account.password", "G19b", ScopeRead, everyone, "no-bot", "recheck"),
-	v("account.totp_enroll", "G19b", ScopeRead, everyone, "no-bot", "recheck"),
-	v("account.totp_confirm", "G19b", ScopeRead, everyone, "no-bot"),
-	v("account.totp_disable", "G19b", ScopeRead, everyone, "no-bot", "recheck"),
+	v("auth.setup", "G19b", ScopeRead, everyone, "person-only"),
+	v("auth.login", "G19b", ScopeRead, everyone, "person-only"),
+	v("auth.logout", "G19b", ScopeRead, everyone, "person-only"),
+	v("account.sessions", "G19b", ScopeRead, everyone, "person-only"),
+	v("account.sessions_end", "G19b", ScopeRead, everyone, "person-only"),
+	v("account.password", "G19b", ScopeRead, everyone, "person-only", "recheck"),
+	v("account.totp_enroll", "G19b", ScopeRead, everyone, "person-only", "recheck"),
+	v("account.totp_confirm", "G19b", ScopeRead, everyone, "person-only"),
+	v("account.totp_disable", "G19b", ScopeRead, everyone, "person-only", "recheck"),
 	// G20: users and profiles. Root reaches them over SSH (darban-core users), as the menu does.
-	v("users.list", "G20", ScopeRead, ownReader, "root"),
-	v("users.get", "G20", ScopeRead, ownReader, "root"),
-	// G23: an agent sells a user of their own, from a plan opened for them, and pays its cost (internal/users).
-	v("users.create", "G20", ScopeManage, staff+" sales agent:own", "root"),
+	v("users.list", "G20", ScopeRead, readers, "root"),
+	v("users.get", "G20", ScopeRead, readers, "root"),
+	v("users.create", "G20", ScopeManage, staff, "root"),
 	v("users.rename", "G20", ScopeManage, staff, "root"),
 	v("users.set_volume", "G20", ScopeManage, staff, "root"),
 	v("users.set_duration", "G20", ScopeManage, staff, "root"),
 	v("users.set_start", "G20", ScopeManage, staff, "root"),
 	v("users.set_reset", "G20", ScopeManage, staff, "root"),
-	v("profiles.rename", "G20", ScopeManage, staff+" agent:own buyer:own", "root"),
+	v("profiles.rename", "G20", ScopeManage, staff, "root"),
 	v("profiles.add", "G20", ScopeManage, staff, "root"),
-	v("profiles.revoke", "G20", ScopeManage, staff+" agent:own buyer:own", "root"),
+	v("profiles.revoke", "G20", ScopeManage, staff, "root"),
 	v("profiles.remove", "G20", ScopeManage, staff, "root"),
-	v("profiles.download", "G20", ScopeRead, staff+" agent:own buyer:own"),
-	v("plans.list", "G20", ScopeRead, readers+" agent:own", "root"),
-	v("plans.get", "G20", ScopeRead, readers+" agent:own", "root"),
+	v("profiles.download", "G20", ScopeRead, staff),
+	v("plans.list", "G20", ScopeRead, readers, "root"),
+	v("plans.get", "G20", ScopeRead, readers, "root"),
 	v("plans.create", "G20", ScopeManage, staff, "root"),
 	v("plans.update", "G20", ScopeManage, staff, "root"),
 	v("plans.remove", "G20", ScopeManage, staff, "root"),
 	// G21: usage.
 	v("usage.server", "G21", ScopeRead, readers),
-	v("usage.user", "G21", ScopeRead, ownReader),
+	v("usage.user", "G21", ScopeRead, readers),
 	// G22: the overview.
 	v("overview.addresses", "G22", ScopeRead, readers),
 	v("overview.attention", "G22", ScopeRead, readers),
 	v("overview.health", "G22", ScopeRead, readers),
-	// G23: agent credit. An add-on to a user is how an agent adds volume or days, for units, once G23 opens it. Root
-	// reaches the credit over SSH (darban-core users credit-get, ...), as it does the users.
-	// An agent puts an add-on opened for them on their own user, and pays its cost (internal/users).
-	v("users.addon", "G23", ScopeManage, staff+" sales agent:own", "root"),
-	v("agents.credit_get", "G23", ScopeRead, staff+" agent:own", "root"),
-	v("agents.credit_ledger", "G23", ScopeRead, staff+" agent:own", "root"),
-	v("agents.credit_add", "G23", ScopeManage, "owner sales", "root"),
-	v("agents.set_cap", "G23", ScopeManage, "owner", "root"),
-	v("agents.set_plans", "G23", ScopeManage, "owner", "root"),
-	// G24: the bot's channel. Sales creates buyers; a person links their own Telegram account from the panel.
-	v("buyers.create", "G24", ScopeManage, "sales", "bot-only"),
-	v("telegram.link", "G24", ScopeManage, "owner:own operator:own viewer:own agent:own", "no-bot"),
-	v("telegram.bind", "G24", ScopeManage, "owner:own operator:own viewer:own agent:own", "bot-only"),
+	// G23: the add-ons, which add volume, days or profiles to a user.
+	v("users.addon", "G23", ScopeManage, staff, "root"),
 }
 
 // built are the verbs with a handler. Each group adds its own; any other verb of the table is refused.
@@ -268,9 +247,8 @@ var built = map[string]bool{
 	"users.set_duration": true, "users.set_start": true, "users.set_reset": true, "profiles.rename": true,
 	"profiles.add": true, "profiles.revoke": true, "profiles.remove": true, "plans.list": true, "plans.get": true,
 	"plans.create": true, "plans.update": true, "plans.remove": true,
-	// G23: the agents' credit, an agent's sale (users.create, above) and the add-ons.
-	"users.addon": true, "agents.credit_get": true, "agents.credit_ledger": true, "agents.credit_add": true, "agents.set_cap": true,
-	"agents.set_plans": true,
+	// G23: the add-ons.
+	"users.addon": true,
 	// G10: suspend and resume, and the group actions.
 	"users.suspend": true, "users.resume": true, "groups.suspend": true, "groups.resume": true,
 	"groups.add_days": true, "groups.add_volume": true,
@@ -319,13 +297,6 @@ func policy(role Role, name string, channel Channel) (Access, Scope, error) {
 		}
 		return All, row.scope, nil
 	case Panel:
-		if row.botOnly || role == Sales {
-			return None, "", ErrForbidden
-		}
-	case Telegram:
-		if row.noBot {
-			return None, "", ErrNotTelegram
-		}
 	default:
 		return None, "", fmt.Errorf("%w: no channel %q", ErrForbidden, channel)
 	}
@@ -345,11 +316,6 @@ func check(d *directory, req Request, name string) (Decision, error) {
 		if req.Actor != (Actor{}) {
 			return decision, ErrForbidden
 		}
-	case req.Actor.Service != "":
-		if req.Actor.Service != Sales || req.Actor.Person != "" || req.Channel != Telegram {
-			return decision, ErrForbidden
-		}
-		decision.Role = Sales
 	default:
 		p := d.find(req.Actor.Person)
 		if p == nil || p.Disabled {

@@ -65,8 +65,6 @@ var Kinds = map[string][]string{
 	// darban batch (G10): one for each user asked, in the order asked: ok, partial or failed, and the reason ("-" for none).
 	"item":    {"user", "status", "reason"},
 	"partial": {"what", "id", "detail"},
-	// darban user addon (G23): the entry of the agents' credit an agent paid the add-on with, and its units.
-	"charge": {"entry", "units"},
 	// darban profile link: the link made, by its ID (the name of its files), when it expires, and its address.
 	"share": {"id", "expires", "url"},
 	// darban job start: the job that was started, by its ID, and its kind (G15).

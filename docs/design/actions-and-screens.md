@@ -39,10 +39,9 @@ at its end.
 | 42 | `ACT_NOT_FOUND` | What it acts on is not there any more. |
 | 43 | `ACT_PARTIAL` | The main step is done; a later one is not, and the action said what is left. |
 | 44 | `ACT_UNAVAILABLE` | This server cannot do it. |
-| 45 | `ACT_SHORT` | An agent's balance is short of the cost (G23). Nothing changed. |
-| 46 | `ACT_CAP` | An agent's cap on active users is full (G23). Nothing changed. |
 
-A number never changes and is never reused. `run_action` reports 40 to 46 as 1, as the menu and the commands did
+A number never changes and is never reused. 45 and 46 are retired: they stood for a sale the core refused, in builds
+between two releases, and the core sells nothing (#227). They get no new meaning. `run_action` reports 40 to 44 as 1, as the menu and the commands did
 before there were actions.
 
 ## Going back to the previous version

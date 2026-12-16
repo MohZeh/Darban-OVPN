@@ -24,18 +24,17 @@ this server. DIR is the users' folder, FILE the identity directory. "-" stands f
            prints "clash PROFILE USER OTHER" for each profile that a restore of the users in DIR would leave held by
            two users: USER holds it here (or came first in DIR), OTHER is the user of DIR that holds it too. Writes nothing
   list [--search TEXT] [--status active|suspended] [--page N] [--per-page N] [--shares DIR]
-           prints "user ID STATUS PROFILES OWNER NAME" for each user of the page, then "page N PAGES TOTAL", then
+           prints "user ID STATUS PROFILES NAME" for each user of the page, then "page N PAGES TOTAL", then
            "damaged ID" for each user whose file cannot be read; TEXT is a user's ID, part of a name, a profile's
            ID, or the ID of a share of the files kept in DIR
   get --id USER
-           prints "user ID STATUS OWNER PLAN VOLUME RESET DURATION START STARTED VERSION NAME", then
+           prints "user ID STATUS PLAN VOLUME RESET DURATION START STARTED VERSION NAME", then
            "profile ID STATUS CA_ID NAME" for each profile that is not removed
-  create --name NAME [--owner PERSON] [--plan PLAN] [--bytes N] [--days N] [--reset R] [--start S] [--profile CN --ledger DIR]
+  create --name NAME [--plan PLAN] [--bytes N] [--days N] [--reset R] [--start S] [--profile CN --ledger DIR]
          [--profile-name NAME] [--caller CALLER]
            a user, with the profile of a certificate issued already, whose CA its record names; prints "user ID".
            --bytes, --days, --reset (never|30d) and --start (first|created) win over the plan's values. CALLER is
-           who asked, checked again here as the machine interface checked them: root (the default), sales, or
-           panel:PERSON or telegram:PERSON; an agent sells their own user from a plan opened for them, and pays its cost
+           who asked, checked again here as the machine interface checked them: root (the default) or panel:PERSON
   rename --id USER --name NAME
   set-volume --id USER --bytes N             0 is no limit
   set-duration --id USER --days N            0 is no limit
@@ -49,7 +48,7 @@ this server. DIR is the users' folder, FILE the identity directory. "-" stands f
   addon --id USER --plan PLAN [--caller CALLER] [--certs CN,CN... --names NAME,NAME... --ledger DIR]
            the add-on plan on the user: its volume and days added to the user's, and its profiles, the certificates
            issued for it, as many as it gives, with the names addon-check gave; prints "user ID VERSION", "limit volume
-           BYTES" and "limit duration DAYS", then "charge ENTRY UNITS" when an agent paid for it
+           BYTES" and "limit duration DAYS"
   set-start --id USER --start first|created|EPOCH
   set-reset --id USER --reset never|30d
   profile-name --id USER [--name NAME]
@@ -68,24 +67,10 @@ this server. DIR is the users' folder, FILE the identity directory. "-" stands f
   plan-list
            prints "plan ID KIND VOLUME DURATION RESET START PROFILES NAME" for each plan
   plan-get --plan ID
-  plan-create --name NAME --kind base|addon [--bytes N] [--days N] [--reset R] [--start first|created] [--profiles N] [--cost N]
+  plan-create --name NAME --kind base|addon [--bytes N] [--days N] [--reset R] [--start first|created] [--profiles N]
   plan-update --plan ID --name NAME --kind base|addon [the same values]
-           each prints the plan's line, then "cost ID UNITS" when the plan has a cost in the agents' units; --cost 0
-           removes it, and plan-update without --cost leaves it as it is
+           each prints the plan's line
   plan-remove --plan ID
-  credit-get --agent PERSON
-           prints "credit AGENT BALANCE CAP ACTIVE", CAP "-" for none, then "plan ID" for each plan opened for them
-  credit-ledger --agent PERSON [--page N] [--per-page N]
-           prints "entry ID TIME KIND UNITS BY ORDER PLAN USER" for each entry of the page, the latest first, then
-           "page N PAGES TOTAL"
-  credit-add --agent PERSON --units N
-           prints the entry's line, then the credit's lines
-  set-cap --agent PERSON --cap N|none
-  set-plans --agent PERSON --plans ID,ID...|-
-           each prints the credit's lines
-  credit-merge --backup FILE
-           merges the credit of a backup into this server's, as a restore does: an entry, an agent's terms or a cost
-           only the backup has comes back; what this server has stays
 A store or a record that cannot be read is "ERROR: damaged: PATH: REASON" with exit status 3, and is left as it was.
 A refusal by the rules (no such user, a name with a control character, a profile another user holds, no store before
 migrate, ...) is "REFUSED: REASON" with exit status 4. Other errors exit 1.
@@ -115,8 +100,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 
 func refusal(err error) bool {
 	for _, e := range []error{identity.ErrForbidden, identity.ErrNotFound, identity.ErrInvalid, identity.ErrNotBuilt,
-		identity.ErrUnknownVerb, ErrInUse, ErrNoStore, ErrNotServable, ErrEnded, ErrInsufficientCredit, ErrCapReached,
-		ErrOrderUsed} {
+		identity.ErrUnknownVerb, ErrInUse, ErrNoStore, ErrNotServable, ErrEnded} {
 		if errors.Is(err, e) {
 			return true
 		}
@@ -130,8 +114,8 @@ var commands = map[string][2][]string{
 	"merge-check":    {{"backup"}, nil},
 	"list":           {nil, {"search", "status", "page", "per-page", "shares"}},
 	"get":            {{"id"}, nil},
-	"create":         {{"name"}, {"owner", "plan", "profile", "ledger", "bytes", "days", "reset", "start", "profile-name", "caller"}},
-	"create-check":   {{"name"}, {"owner", "plan", "bytes", "days", "reset", "start", "profile-name", "caller"}},
+	"create":         {{"name"}, {"plan", "profile", "ledger", "bytes", "days", "reset", "start", "profile-name", "caller"}},
+	"create-check":   {{"name"}, {"plan", "bytes", "days", "reset", "start", "profile-name", "caller"}},
 	"add-volume":     {{"id", "bytes"}, nil},
 	"addon-check":    {{"id", "plan"}, {"caller"}},
 	"addon":          {{"id", "plan"}, {"caller", "certs", "names", "ledger"}},
@@ -152,20 +136,14 @@ var commands = map[string][2][]string{
 	"denied":         {nil, nil},
 	"plan-list":      {nil, nil},
 	"plan-get":       {{"plan"}, nil},
-	"plan-create":    {{"name", "kind"}, {"bytes", "days", "reset", "start", "profiles", "cost"}},
-	"plan-update":    {{"plan", "name", "kind"}, {"bytes", "days", "reset", "start", "profiles", "cost"}},
+	"plan-create":    {{"name", "kind"}, {"bytes", "days", "reset", "start", "profiles"}},
+	"plan-update":    {{"plan", "name", "kind"}, {"bytes", "days", "reset", "start", "profiles"}},
 	"plan-remove":    {{"plan"}, nil},
-	"credit-get":     {{"agent"}, nil},
-	"credit-ledger":  {{"agent"}, {"page", "per-page"}},
-	"credit-add":     {{"agent", "units"}, nil},
-	"set-cap":        {{"agent", "cap"}, nil},
-	"set-plans":      {{"agent", "plans"}, nil},
-	"credit-merge":   {{"backup"}, nil},
 }
 
 var optionNames = []string{"dir", "identity", "backup", "pki", "ledger", "server-serial", "search", "status", "page", "per-page",
-	"shares", "id", "name", "owner", "plan", "profile", "bytes", "days", "start", "reset", "kind", "profiles", "cost",
-	"agent", "units", "cap", "plans", "profile-name", "caller", "certs", "names"}
+	"shares", "id", "name", "plan", "profile", "bytes", "days", "start", "reset", "kind", "profiles",
+	"profile-name", "caller", "certs", "names"}
 
 func run(args []string, stdout io.Writer) error {
 	if len(args) == 0 {
@@ -254,7 +232,7 @@ func run(args []string, stdout io.Writer) error {
 			return err
 		}
 		for _, u := range page.Users {
-			w.Write("user", u.ID, u.Status, strconv.Itoa(len(u.Profiles)), dash(u.Owner), u.Name)
+			w.Write("user", u.ID, u.Status, strconv.Itoa(len(u.Profiles)), u.Name)
 		}
 		w.Write("page", strconv.Itoa(page.Page), strconv.Itoa(page.Pages), strconv.Itoa(page.Total))
 		for _, id := range page.Damaged {
@@ -265,13 +243,13 @@ func run(args []string, stdout io.Writer) error {
 		if u, err = store.Get(root, o("id")); err != nil {
 			return err
 		}
-		w.Write("user", u.ID, u.Status, dash(u.Owner), dash(u.Plan), strconv.FormatUint(u.Volume, 10), u.Reset,
+		w.Write("user", u.ID, u.Status, dash(u.Plan), strconv.FormatUint(u.Volume, 10), u.Reset,
 			strconv.Itoa(u.Duration), u.Start, strconv.FormatInt(u.Started, 10), strconv.FormatUint(u.Version, 10), u.Name)
 		for _, p := range u.Profiles {
 			w.Write("profile", p.ID, p.Status, dash(p.CAID), p.Name)
 		}
 	case "create", "create-check":
-		in := NewUser{Name: o("name"), Owner: o("owner"), Plan: o("plan"), Reset: o("reset"), Start: o("start")}
+		in := NewUser{Name: o("name"), Plan: o("plan"), Reset: o("reset"), Start: o("start")}
 		if given["bytes"] {
 			bytes, err := strconv.ParseUint(o("bytes"), 10, 64)
 			if err != nil {
@@ -365,16 +343,12 @@ func run(args []string, stdout io.Writer) error {
 			}
 		}
 		var u UserView
-		var paid *Entry
-		if u, paid, err = store.Addon(by, o("id"), o("plan"), profiles); err != nil {
+		if u, err = store.Addon(by, o("id"), o("plan"), profiles); err != nil {
 			return err
 		}
 		w.Write("user", u.ID, strconv.FormatUint(u.Version, 10))
 		w.Write("limit", "volume", strconv.FormatUint(u.Volume, 10))
 		w.Write("limit", "duration", strconv.Itoa(u.Duration))
-		if paid != nil {
-			w.Write("charge", paid.ID, strconv.Itoa(paid.Units))
-		}
 	case "add-days":
 		var days int
 		if days, err = number(o("days")); err != nil {
@@ -469,69 +443,6 @@ func run(args []string, stdout io.Writer) error {
 		writePlan(w, p)
 	case "plan-remove":
 		err = store.RemovePlan(root, o("plan"))
-	case "credit-get":
-		var c CreditView
-		if c, err = store.CreditGet(root, o("agent")); err != nil {
-			return err
-		}
-		writeCredit(w, c)
-	case "credit-ledger":
-		page, per := 0, 0
-		if given["page"] {
-			if page, err = number(o("page")); err != nil {
-				return err
-			}
-		}
-		if given["per-page"] {
-			if per, err = number(o("per-page")); err != nil {
-				return err
-			}
-		}
-		var l LedgerPage
-		if l, err = store.CreditLedger(root, o("agent"), page, per); err != nil {
-			return err
-		}
-		for _, e := range l.Entries {
-			writeEntry(w, e)
-		}
-		w.Write("page", strconv.Itoa(l.Page), strconv.Itoa(l.Pages), strconv.Itoa(l.Total))
-	case "credit-add":
-		units, err := number(o("units"))
-		if err != nil {
-			return err
-		}
-		e, c, err := store.CreditAdd(root, o("agent"), units, "")
-		if err != nil {
-			return err
-		}
-		writeEntry(w, e)
-		writeCredit(w, c)
-	case "set-cap":
-		var limit *int
-		if o("cap") != "none" {
-			n, err := number(o("cap"))
-			if err != nil {
-				return err
-			}
-			limit = &n
-		}
-		var c CreditView
-		if c, err = store.SetCap(root, o("agent"), limit); err != nil {
-			return err
-		}
-		writeCredit(w, c)
-	case "set-plans":
-		plans := []string{}
-		if o("plans") != "-" {
-			plans = strings.Split(o("plans"), ",")
-		}
-		var c CreditView
-		if c, err = store.SetPlans(root, o("agent"), plans); err != nil {
-			return err
-		}
-		writeCredit(w, c)
-	case "credit-merge":
-		err = store.MergeCredit(o("backup"))
 	}
 	if err != nil {
 		return err
@@ -579,41 +490,13 @@ func planValues(o func(string) string, given map[string]bool) (PlanValues, error
 			return v, err
 		}
 	}
-	if given["cost"] {
-		cost, err := number(o("cost"))
-		if err != nil {
-			return v, err
-		}
-		v.Cost = &cost
-	}
 	return v, nil
 }
 
-// writePlan is a plan's line, then its cost's when it has one.
+// writePlan is a plan's line.
 func writePlan(w *records.Writer, p Plan) {
 	w.Write("plan", p.ID, p.Kind, strconv.FormatUint(p.Volume, 10), strconv.Itoa(p.Duration), dash(p.Reset),
 		dash(p.Start), strconv.Itoa(p.Profiles), p.Name)
-	if p.Cost > 0 {
-		w.Write("cost", p.ID, strconv.Itoa(p.Cost))
-	}
-}
-
-// writeCredit is an agent's credit: its line, then a line for each plan opened for them.
-func writeCredit(w *records.Writer, c CreditView) {
-	limit := "-"
-	if c.Cap != nil {
-		limit = strconv.Itoa(*c.Cap)
-	}
-	w.Write("credit", c.Agent, strconv.Itoa(c.Balance), limit, strconv.Itoa(c.ActiveUsers))
-	for _, p := range c.Plans {
-		w.Write("plan", p)
-	}
-}
-
-// writeEntry is one entry of the ledger.
-func writeEntry(w *records.Writer, e Entry) {
-	w.Write("entry", e.ID, strconv.FormatInt(e.Time, 10), e.Kind, strconv.Itoa(e.Units), e.By, dash(e.Order),
-		dash(e.Plan), dash(e.User))
 }
 
 // number is a whole number of at most nine digits.
@@ -632,18 +515,15 @@ func dash(s string) string {
 	return s
 }
 
-// caller is the request of --caller: root, sales, or a person on the panel or through Telegram. The machine interface
-// gives it, so a verb it admitted for a caller is checked here again, under the users' lock, for the same caller.
+// caller is the request of --caller: root, or a person on the panel. The machine interface gives it, so a verb it
+// admitted for a caller is checked here again, under the users' lock, for the same caller.
 func caller(text string) (identity.Request, error) {
-	switch text {
-	case "root":
+	if text == "root" {
 		return identity.Request{Channel: identity.Root}, nil
-	case "sales":
-		return identity.Request{Channel: identity.Telegram, Actor: identity.Actor{Service: identity.Sales}}, nil
 	}
-	channel, person, ok := strings.Cut(text, ":")
-	if !ok || !identity.ValidID(person) || channel != string(identity.Panel) && channel != string(identity.Telegram) {
+	person, ok := strings.CutPrefix(text, string(identity.Panel)+":")
+	if !ok || !identity.ValidID(person) {
 		return identity.Request{}, errUsage
 	}
-	return identity.Request{Channel: identity.Channel(channel), Actor: identity.Actor{Person: person}}, nil
+	return identity.Request{Channel: identity.Panel, Actor: identity.Actor{Person: person}}, nil
 }

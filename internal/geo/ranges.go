@@ -3,7 +3,7 @@
 // and writes each list in one step, so a reader sees the last list or the new one, never half of one.
 //
 // Everything downloaded is data: each line must be an address range or a name, and nothing else in it is used. The
-// folder a list comes from is given by the manager in Bash from its own code, never by an API, a panel or a bot.
+// folder a list comes from is given by the manager in Bash from its own code, never by the machine interface.
 package geo
 
 import (

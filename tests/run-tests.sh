@@ -7355,6 +7355,9 @@ elif case == 'notcert':
     result = [(m, b'-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n') if m.name == 'pki/issued/alice.crt' else (m, d) for m, d in result]
 elif case == 'notrecord':
     result.append(regular('clients/x', b'first_seen=1\n`reboot`\n'))
+elif case == 'format3':
+    result.append(regular('darban/credit', b'{"format":1,"agents":[],"costs":[],"entries":[]}\n'))
+    manifest['stores']['credit'] = 1
 if not keep:
     manifest['members'] = {m.name: {'sha256': hashlib.sha256(d).hexdigest(), 'size': len(d)} for m, d in result if m.isreg()}
 with tarfile.open(out, 'w', format=tarfile.PAX_FORMAT) as tar:
@@ -7665,7 +7668,7 @@ test_backups_record_the_server_and_their_order() {
     [[ $id =~ ^[0-9a-f]{32}$ ]]; rc_is 'the first backup makes the server ID' 0 "$?"
     has 'it is readable by root only' 'mode 600' "mode $(stat -c %a "$E/varlib/server-id")"
     [[ $(manifest_value server_id) == "$id" && $(manifest_value sequence) == 1 ]]; rc_is 'the manifest names it, with sequence 1' 0 "$?"
-    [[ $(manifest_value stores) == '{"credit": 0, "identity": 0, "users": 1}' ]]; rc_is 'and holds the users, and no identity directory or credit ledger yet' 0 "$?"
+    [[ $(manifest_value stores) == '{"identity": 0, "users": 1}' ]]; rc_is 'and holds the users, and no identity directory yet' 0 "$?"
     menu '1\ncarol\n0\n' >/dev/null
     [[ $(cat "$E/varlib/server-id") == "$id" && $(manifest_value server_id) == "$id" ]]; rc_is 'the next backup keeps the ID' 0 "$?"
     [[ $(manifest_value sequence) == 2 ]]; rc_is 'and has the next sequence' 0 "$?"
@@ -7686,7 +7689,7 @@ test_clients_become_users() {
     ok_if 'no users before the menu opens' test ! -e "$E/varlib/users"
     before=$(cat "$PKI/issued/alice.crt" "$PKI/private/alice.key" "$E/varlib/clients/alice" 2>/dev/null | sha256sum)
     menu '0\n' >/dev/null
-    has 'alice is a user with one profile' $'\tactive\t1\t-\talice' "$(users_of list --search alice)"
+    has 'alice is a user with one profile' $'\tactive\t1\talice' "$(users_of list --search alice)"
     after=$(cat "$PKI/issued/alice.crt" "$PKI/private/alice.key" "$E/varlib/clients/alice" 2>/dev/null | sha256sum)
     [[ $after == "$before" ]]; rc_is 'and her certificate, key and record are as they were' 0 "$?"
     lacks 'the server is no user' 'server_abc123' "$(users_of list --search server_abc123)"
@@ -7695,7 +7698,7 @@ test_clients_become_users() {
     user=$(users_of list --search "$id" | awk -F '\t' '$1 == "user" {print $2}')
     [[ $user =~ ^[0-9a-f]{32}$ ]]; rc_is 'a new client is a user' 0 "$?"
     has 'with its certificate as its first profile' $'profile\t'"$id"$'\tactive' "$(users_of get --id "$user")"
-    [[ $(manifest_value stores) == '{"credit": 0, "identity": 0, "users": 1}' ]]; rc_is 'the backup holds the users' 0 "$?"
+    [[ $(manifest_value stores) == '{"identity": 0, "users": 1}' ]]; rc_is 'the backup holds the users' 0 "$?"
     revoke_menu kian >/dev/null
     has 'a revoked profile stays listed, as revoked' $'profile\t'"$id"$'\trevoked' "$(users_of get --id "$user")"
     has 'a name with a line break is refused' 'REFUSED: invalid' "$(users_of rename --id "$user" --name $'x\nup /bin/sh')"
@@ -7753,7 +7756,7 @@ cli_stdout() { bash "$E/manager.sh" "$@" 2>/dev/null </dev/null; }
 json_at() { python3 -c 'import json, sys
 d = json.load(sys.stdin)
 print(eval(sys.argv[1], {"d": d}))' "$1"; }
-user_id() { users_of list --search "$1" --per-page 500 | awk -F '\t' -v n="$1" '$1 == "user" && $6 == n {print $2}'; }
+user_id() { users_of list --search "$1" --per-page 500 | awk -F '\t' -v n="$1" '$1 == "user" && $5 == n {print $2}'; }
 test_an_addon_on_a_user() {
     # G23: darban user addon puts an add-on plan on a user: its bytes and days on the user's limits, and each profile it
     # gives a new certificate, given to the user in the same write. A user with no limit has nothing to add to, and
@@ -7945,7 +7948,7 @@ test_a_restore_keeps_a_suspended_user_refused() {
 }
 test_a_certificate_signed_whose_issue_failed_is_partial() {
     # G23: signing is not the last step of an issue. A certificate the CA signed whose issue then failed is partial,
-    # never failed: it is valid, its record stays, and no user is made for it, so no agent pays for it.
+    # never failed: it is valid, its record stays, and no user is made for it.
     local out rc id
     template_server
     out=$(FAIL_AFTER_SIGN=1 bash "$E/manager.sh" user create Signed --json 2>/dev/null </dev/null); rc=$?
@@ -8184,6 +8187,7 @@ SH
     # A mistake in the command is exit 2, before anything is read.
     for args in user 'user create' 'user rename Kian' 'user add-days Kian abc' 'user add-days Kian 0' 'user create A --bogus' 'user create A B' \
         'profile add' 'profile revoke x' 'profile share x --protocol ftp' 'profile rename a' 'expiring --days x' 'expiring now' 'backup' 'backup set-key' 'backup set-key age1x' 'backup set-key AGE-SECRET-KEY-1X' "backup set-key $AGE_KEY --caller sales" \
+        "user create A --caller telegram:$(printf '%032d' 0)" "user create A --owner $(printf '%032d' 0)" \
         "backup set-key $AGE_KEY --user x" 'crl' 'crl fix now' 'crl fix --yes --days 1' 'update list now' 'update list --days 1' 'update lists' '--json user create A'; do
         out=$(mgr $args); rc_is "usage: $args" 2 "$?"
     done
@@ -8226,7 +8230,7 @@ test_persons_from_ssh_and_in_the_backup() {
     has 'shows how it is used' 'Usage: darban persons' "$out"
 
     menu '1\nbob\n0\n' >/dev/null
-    [[ $(manifest_value stores) == '{"credit": 0, "identity": 1, "users": 1}' ]]; rc_is 'the backup holds the identity directory' 0 "$?"
+    [[ $(manifest_value stores) == '{"identity": 1, "users": 1}' ]]; rc_is 'the backup holds the identity directory' 0 "$?"
     (cd "$E" && opened_backup "$E/backup.tar")
     before=$(cat "$E/varlib/identity.json")
     printf 'Reza\n' | bash "$E/manager.sh" persons add-owner --setup-link >/dev/null 2>&1
@@ -8293,18 +8297,19 @@ test_a_backup_of_the_python_version_restores() {
 
 test_a_restore_refuses_a_member_that_is_not_data() {
     # G11: every member is read as data of its kind: a setting that is a command, a certificate that is not one, a
-    # record that is not one. Each refuses the whole archive before anything changes.
+    # record that is not one. Each refuses the whole archive before anything changes. So is a backup of data format 3,
+    # which only builds between two releases made: it holds a store this version does not have (#227).
     local fp kind out snapshot
     backed_up_server
     fp=$(ca_fp)
-    snapshot=$(cat "$PKI/index.txt" "$SERVER_CONF" "$E/cfg/config")
+    snapshot=$(cat "$PKI/index.txt" "$SERVER_CONF" "$E/cfg/config" "$E/varlib/users"/*.json)
     for kind in notsetting:'darban/config is not valid data' notcert:'pki/issued/alice.crt is not valid data' \
-        notrecord:'is not valid data' extra:'not one a backup holds'; do
+        notrecord:'is not valid data' extra:'not one a backup holds' format3:'member darban/credit is not one a backup holds'; do
         craft "$E/backup.tar" "$E/bad.tar" "${kind%%:*}"
         out=$(printf '2\n' | bash "$E/manager.sh" restore "$E/bad.tar" --ca-fingerprint "$fp" 2>&1); rc_is "${kind%%:*}: refused" 1 "$?"
         has "${kind%%:*}: with why" "${kind#*:}" "$out"
         has "${kind%%:*}: and that nothing changed" 'Nothing on this server was changed.' "$out"
-        [[ $(cat "$PKI/index.txt" "$SERVER_CONF" "$E/cfg/config") == "$snapshot" && ! -e $E/varlib/restore.journal ]]; rc_is "${kind%%:*}: nothing changed" 0 "$?"
+        [[ $(cat "$PKI/index.txt" "$SERVER_CONF" "$E/cfg/config" "$E/varlib/users"/*.json) == "$snapshot" && ! -e $E/varlib/restore.journal ]]; rc_is "${kind%%:*}: nothing changed" 0 "$?"
     done
 }
 
@@ -12628,8 +12633,9 @@ g18_versions() {
 test_g18_update_list_says_what_the_last_check_found() {
     # The machine interface asks GitHub no more often than the menu does, and a check that failed never reads as "up to
     # date". A release is offered once its version and its data format are known.
-    local out calls cache=$E/cfg/.latest-version failed=$E/cfg/.update-check-failed details=$E/cfg/.latest-release
+    local out calls format cache=$E/cfg/.latest-version failed=$E/cfg/.update-check-failed details=$E/cfg/.latest-release
     fake_release
+    format=$(awk -F= '$1 == "DARBAN_DATA_FORMAT" {print $2; exit}' "$REPO/lib/common.sh")
     set_installed_version 1.0.0
     mkdir -p "$E/varlib"
     : > "$STUB_LOG"
@@ -12644,7 +12650,7 @@ test_g18_update_list_says_what_the_last_check_found() {
     out=$(api_run update list --json)
     [[ $(g18_versions "$out") == 'offline 1' && $(grep -c '^curl ' "$STUB_LOG") == "$calls" ]]; rc_is 'a failed check is not repeated at once' 0 "$?"
     printf '%s offline\n' "$(( $(date -u +%s) - 1 ))" > "$failed"
-    echo 3 > "$RELEASE/DATA-FORMAT"
+    echo "$format" > "$RELEASE/DATA-FORMAT"
     out=$(FAKE_HEADERS='HTTP/2 302\r\nlast-modified: Tue, 01 Dec 2026 00:00:00 GMT\r\n\r\nHTTP/2 200\r\nLast-Modified: Wed, 16 Dec 2026 08:00:00 GMT\r\n\r\n' api_run update list --json)
     [[ $(g18_versions "$out") == 'new 2' ]]; rc_is 'once it is due, the release is there' 0 "$?"
     [[ $(json_at '" ".join(d["records"][1]["fields"][k] for k in ("version", "published", "raises_data_format"))' <<<"$out") == "9.9.9 $(date -u -d '2026-12-16 08:00:00' +%s) no" ]]; rc_is 'with when it was published and its way back' 0 "$?"
@@ -12655,7 +12661,7 @@ test_g18_update_list_says_what_the_last_check_found() {
     has 'a person reads it too' 'v9.9.9 is available' "$(mgr update list)"
     ok_if 'nothing was installed' test ! -e "$MARKER"
     rm -f "$details"
-    echo 4 > "$RELEASE/DATA-FORMAT"
+    echo "$((format + 1))" > "$RELEASE/DATA-FORMAT"
     out=$(api_run update list --json)
     [[ $(json_at 'd["records"][1]["fields"]["raises_data_format"]' <<<"$out") == yes ]]; rc_is 'a newer data format has no way back' 0 "$?"
     rm -f "$details" "$RELEASE/DATA-FORMAT"

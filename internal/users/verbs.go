@@ -1,7 +1,6 @@
 package users
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -48,7 +47,7 @@ func (s *Store) write(req identity.Request, verb string, fn func(identity.Decisi
 	return fn(d)
 }
 
-// reaches reports whether the decision reaches u: every user, or only the person's own.
+// reaches reports whether the decision reaches u: every user, or only those that belong to the person who asks.
 func reaches(d identity.Decision, u *User) bool {
 	switch d.Access {
 	case identity.All:
@@ -85,11 +84,11 @@ func (s *Store) Allowed(req identity.Request, verb, user string) error {
 	})
 }
 
-// UserView is a user as the verbs show them: without their removed profiles.
+// UserView is a user as the verbs show them: without their removed profiles, and without their owner, which only the
+// store's own checks read.
 type UserView struct {
 	ID       string    `json:"id"`
 	Name     string    `json:"name"`
-	Owner    string    `json:"owner,omitempty"`
 	Engine   string    `json:"engine"`
 	Status   string    `json:"status"`
 	Version  uint64    `json:"version"`
@@ -104,7 +103,7 @@ type UserView struct {
 }
 
 func (u *User) view() UserView {
-	v := UserView{ID: u.ID, Name: u.Name, Owner: u.Owner, Engine: u.Engine, Status: u.Status, Version: u.Version,
+	v := UserView{ID: u.ID, Name: u.Name, Engine: u.Engine, Status: u.Status, Version: u.Version,
 		Created: u.Created, Plan: u.Plan, Volume: u.Volume, Reset: u.Reset, Duration: u.Duration, Start: u.Start,
 		Started: u.Started, Profiles: []Profile{}}
 	for _, p := range u.Profiles {
@@ -142,54 +141,60 @@ type Page struct {
 	Damaged []string   `json:"damaged,omitempty"`
 }
 
-// List is the verb users.list. Ownership limits it: an agent or a buyer finds only their own users, whatever they
-// search for.
+// List is the verb users.list. Ownership limits it: a caller who reaches only their own users finds no other, whatever
+// they search for.
 func (s *Store) List(req identity.Request, q Query) (Page, error) {
-	var out Page
 	if q.Status != "" && q.Status != Active && q.Status != Suspended {
-		return out, fmt.Errorf("%w: %q is not a state of a user", identity.ErrInvalid, q.Status)
+		return Page{}, fmt.Errorf("%w: %q is not a state of a user", identity.ErrInvalid, q.Status)
 	}
 	if q.PerPage == 0 {
 		q.PerPage = DefaultPerPage
 	}
 	if q.Page < 1 || q.PerPage < 1 || q.PerPage > MaxPerPage {
-		return out, fmt.Errorf("%w: a page counts from 1, with 1 to %d users", identity.ErrInvalid, MaxPerPage)
+		return Page{}, fmt.Errorf("%w: a page counts from 1, with 1 to %d users", identity.ErrInvalid, MaxPerPage)
 	}
-	search := strings.TrimSpace(q.Search)
-	if len(search) > 256 || strings.ContainsFunc(search, unicode.IsControl) {
-		return out, fmt.Errorf("%w: a search is at most 256 bytes, none a control character", identity.ErrInvalid)
+	q.Search = strings.TrimSpace(q.Search)
+	if len(q.Search) > 256 || strings.ContainsFunc(q.Search, unicode.IsControl) {
+		return Page{}, fmt.Errorf("%w: a search is at most 256 bytes, none a control character", identity.ErrInvalid)
 	}
+	var out Page
 	err := s.read(req, "users.list", func(d identity.Decision) error {
-		users, damaged, err := s.all()
-		if err != nil {
-			return err
-		}
-		match := func(*User) bool { return true }
-		if search != "" {
-			match = s.matcher(search)
-		}
-		var found []UserView
-		for _, u := range users {
-			if reaches(d, u) && (q.Status == "" || u.Status == q.Status) && match(u) {
-				found = append(found, u.view())
-			}
-		}
-		sort.Slice(found, func(i, j int) bool {
-			if found[i].Name != found[j].Name {
-				return found[i].Name < found[j].Name
-			}
-			return found[i].ID < found[j].ID
-		})
-		out.Total, out.Page = len(found), q.Page
-		out.Pages = (len(found) + q.PerPage - 1) / q.PerPage
-		from := min((q.Page-1)*q.PerPage, len(found))
-		out.Users = append([]UserView{}, found[from:min(from+q.PerPage, len(found))]...)
-		if d.Access == identity.All {
-			out.Damaged = damaged
-		}
-		return nil
+		var err error
+		out, err = s.list(d, q)
+		return err
 	})
 	return out, err
+}
+
+// list is the page q asks for, of the users the decision reaches. List has checked q.
+func (s *Store) list(d identity.Decision, q Query) (Page, error) {
+	users, damaged, err := s.all()
+	if err != nil {
+		return Page{}, err
+	}
+	match := func(*User) bool { return true }
+	if q.Search != "" {
+		match = s.matcher(q.Search)
+	}
+	var found []UserView
+	for _, u := range users {
+		if reaches(d, u) && (q.Status == "" || u.Status == q.Status) && match(u) {
+			found = append(found, u.view())
+		}
+	}
+	sort.Slice(found, func(i, j int) bool {
+		if found[i].Name != found[j].Name {
+			return found[i].Name < found[j].Name
+		}
+		return found[i].ID < found[j].ID
+	})
+	out := Page{Total: len(found), Page: q.Page, Pages: (len(found) + q.PerPage - 1) / q.PerPage}
+	from := min((q.Page-1)*q.PerPage, len(found))
+	out.Users = append([]UserView{}, found[from:min(from+q.PerPage, len(found))]...)
+	if d.Access == identity.All {
+		out.Damaged = damaged
+	}
+	return out, nil
 }
 
 // matcher is the test of a search: the user's ID, part of the name in any letter case, a profile's ID, or the ID of
@@ -250,11 +255,10 @@ type NewProfile struct {
 	ID, CAID, Name string
 }
 
-// NewUser is what users.create is given. Owner is "" or the person, an agent or a buyer, whose user it is. Plan is
-// "" or a base plan, whose values the user starts with.
+// NewUser is what users.create is given. Plan is "" or a base plan, whose values the user starts with.
 type NewUser struct {
-	Name, Owner, Plan string
-	Profiles          []NewProfile
+	Name, Plan string
+	Profiles   []NewProfile
 	// Limits given by value, which win over the plan's: nil, or "" for Reset and Start, is not given. Start is
 	// StartFirst or StartCreated.
 	Volume       *uint64
@@ -262,19 +266,16 @@ type NewUser struct {
 	Reset, Start string
 }
 
-// Create is the verb users.create: a user with its profiles, each the certificate of one device. The owner and
-// operators make a user of anyone; sales, through the bot, only a buyer's. An agent sells one of their own, from a base
-// plan the owner opened for them, and pays its cost (G23): the taken entry is written first, marked pending, then the
-// index and the user's file, so a stop in between is given back by the next write of the credit.
+// Create is the verb users.create: a user with its profiles, each the certificate of one device.
 func (s *Store) Create(req identity.Request, in NewUser) (UserView, error) {
 	var out UserView
 	name, err := cleanName(in.Name)
 	if err != nil {
 		return out, err
 	}
-	err = s.write(req, "users.create", func(d identity.Decision) error {
+	err = s.write(req, "users.create", func(identity.Decision) error {
 		now := s.now()
-		u, err := s.newUser(d, name, in, now)
+		u, err := s.newUser(name, in, now)
 		if err != nil {
 			return err
 		}
@@ -294,21 +295,10 @@ func (s *Store) Create(req identity.Request, in NewUser) (UserView, error) {
 			}
 		}
 		// The index first, then the user's file: the index never lacks a profile a user holds.
-		write := func() error {
-			if err := s.saveIndex(ix); err != nil {
-				return err
-			}
-			return s.writeUser(u)
+		if err := s.saveIndex(ix); err != nil {
+			return err
 		}
-		if d.Role == identity.Agent {
-			f, e, err := s.sale(d, u)
-			if err != nil {
-				return err
-			}
-			if _, err := s.commit(f, e, u, write); err != nil {
-				return err
-			}
-		} else if err := write(); err != nil {
+		if err := s.writeUser(u); err != nil {
 			return err
 		}
 		out = u.view()
@@ -317,45 +307,11 @@ func (s *Store) Create(req identity.Request, in NewUser) (UserView, error) {
 	return out, err
 }
 
-// sale is what an agent's users.create takes for u, checked against the credit as it is under the users' lock,
-// repaired first: the user's plan opened for them, its cost, their cap and their balance. It writes nothing.
-func (s *Store) sale(d identity.Decision, u *User) (*creditFile, Entry, error) {
-	f, err := s.loadCredit()
-	if err != nil {
-		return nil, Entry{}, err
-	}
-	if _, err := s.repair(f); err != nil {
-		return nil, Entry{}, err
-	}
-	e, err := s.charge(f, d.Person.ID, u, u.Plan, Base, true)
-	return f, e, err
-}
-
-// newUser is the user Create writes, without its ID and profiles, after every check: the owner, the plan, and the
-// limits given by value. It writes nothing.
-func (s *Store) newUser(d identity.Decision, name string, in NewUser, now int64) (*User, error) {
-	if d.Role == identity.Agent {
-		if err := in.sold(d); err != nil {
-			return nil, err
-		}
-		in.Owner = d.Person.ID
-	}
-	if err := s.ownerOK(d, in.Owner); err != nil {
-		return nil, err
-	}
-	u := &User{Format: FormatVersion, Name: name, Owner: in.Owner, Engine: Engine, Status: Active, Version: 1,
-		Created: now, Reset: ResetNever, Start: StartFirst, Profiles: []Profile{}}
+// newUser is the user Create writes, without its ID and profiles, after every check: the plan, and the limits given by
+// value. It writes nothing.
+func (s *Store) newUser(name string, in NewUser, now int64) (*User, error) {
+	u := &User{Format: FormatVersion, Name: name, Engine: Engine, Status: Active, Version: 1, Created: now, Reset: ResetNever, Start: StartFirst, Profiles: []Profile{}}
 	if in.Plan != "" {
-		if d.Role == identity.Agent {
-			// A plan not opened for the agent is not_found, whatever it is, before anything of it is read.
-			f, err := s.loadCredit()
-			if err != nil {
-				return nil, err
-			}
-			if !f.opened(d.Person.ID, in.Plan) {
-				return nil, fmt.Errorf("%w: no such plan is opened for this agent", identity.ErrNotFound)
-			}
-		}
 		plan, err := s.plan(in.Plan)
 		if err != nil {
 			return nil, err
@@ -374,39 +330,16 @@ func (s *Store) newUser(d identity.Decision, name string, in NewUser, now int64)
 	return u, nil
 }
 
-// sold checks what an agent may give a user they sell: the user is their own, made from a plan, with the plan's values
-// only. An owner that is another person is not_found, as a user of theirs would be (H5).
-func (in NewUser) sold(d identity.Decision) error {
-	if d.Person == nil {
-		return identity.ErrForbidden
-	}
-	if in.Owner != "" && in.Owner != d.Person.ID {
-		return fmt.Errorf("%w: no such agent", identity.ErrNotFound)
-	}
-	if in.Plan == "" {
-		return fmt.Errorf("%w: an agent sells a user from a plan opened for them", identity.ErrInvalid)
-	}
-	if in.Volume != nil || in.Duration != nil || in.Reset != "" || in.Start != "" {
-		return fmt.Errorf("%w: a user an agent sells has the plan's values, and no other", identity.ErrInvalid)
-	}
-	return nil
-}
-
 // CheckCreate runs every check of Create, under the store's lock, and writes nothing: a caller that issues a
-// certificate before it makes the user asks it first, so a plan or a limit the store refuses, or for an agent a plan
-// not opened, a cap reached or a balance short of the cost, stops it before anything is issued. Create checks them
-// again.
+// certificate before it makes the user asks it first, so a plan or a limit the store refuses stops it before anything is
+// issued. Create checks them again.
 func (s *Store) CheckCreate(req identity.Request, in NewUser) error {
 	name, err := cleanName(in.Name)
 	if err != nil {
 		return err
 	}
-	return s.write(req, "users.create", func(d identity.Decision) error {
-		u, err := s.newUser(d, name, in, s.now())
-		if err != nil || d.Role != identity.Agent {
-			return err
-		}
-		_, _, err = s.sale(d, u)
+	return s.write(req, "users.create", func(identity.Decision) error {
+		_, err := s.newUser(name, in, s.now())
 		return err
 	})
 }
@@ -441,31 +374,6 @@ func (in NewUser) applyLimits(u *User, now int64) error {
 		u.Start, u.Started = StartAt, now
 	default:
 		return fmt.Errorf("%w: %q is not a start", identity.ErrInvalid, in.Start)
-	}
-	return nil
-}
-
-// ownerOK checks the owner of a new user. Sales makes only buyers' users. The owner and operators give a user to no
-// one, or to an agent or a buyer who is in the directory and not disabled; never to a person found by name.
-func (s *Store) ownerOK(d identity.Decision, owner string) error {
-	if owner == "" {
-		if d.Role == identity.Sales {
-			return fmt.Errorf("%w: sales makes a user for a buyer", identity.ErrInvalid)
-		}
-		return nil
-	}
-	if !identity.ValidID(owner) {
-		return fmt.Errorf("%w: the owner is not a person's ID", identity.ErrInvalid)
-	}
-	p, err := s.Identity.Lookup(owner)
-	if errors.Is(err, identity.ErrNotFound) || err == nil && p.Disabled {
-		return fmt.Errorf("%w: no such person can own a user", identity.ErrInvalid)
-	}
-	if err != nil {
-		return err
-	}
-	if p.Role != identity.Buyer && (p.Role != identity.Agent || d.Role == identity.Sales) {
-		return fmt.Errorf("%w: a user belongs to an agent or a buyer", identity.ErrInvalid)
 	}
 	return nil
 }
@@ -646,7 +554,7 @@ func (s *Store) AddVolume(req identity.Request, id string, bytes uint64) (UserVi
 }
 
 // Suspend is the verb users.suspend: the user may not connect, and no link or file of theirs is handed out, until
-// Resume; nothing is revoked, so every certificate stays valid. A suspended user still counts toward an agent's cap.
+// Resume; nothing is revoked, so every certificate stays valid. A suspended user still counts as an active one (counts).
 // Suspending a user that is suspended already changes nothing.
 func (s *Store) Suspend(req identity.Request, id string) (UserView, error) {
 	return s.setStatus(req, "users.suspend", id, Suspended)
@@ -754,7 +662,7 @@ func (s *Store) SetReset(req identity.Request, id, reset string) (UserView, erro
 }
 
 // AddProfile is the verb profiles.add: one more profile for the user, the certificate of one more device, which the
-// engine has issued already. For the owner and operators: an agent adds profiles only with an add-on (G23).
+// engine has issued already.
 func (s *Store) AddProfile(req identity.Request, user string, p NewProfile) (UserView, error) {
 	var out UserView
 	err := s.write(req, "profiles.add", func(d identity.Decision) error {
@@ -822,7 +730,7 @@ func (s *Store) profileVerb(req identity.Request, verb, user, profile string, fn
 	return out, err
 }
 
-// RenameProfile is the verb profiles.rename. Agents and buyers rename their own users' profiles.
+// RenameProfile is the verb profiles.rename.
 func (s *Store) RenameProfile(req identity.Request, user, profile, name string) (UserView, error) {
 	name, err := cleanName(name)
 	if err != nil {

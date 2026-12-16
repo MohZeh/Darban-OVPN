@@ -89,7 +89,7 @@ func TestMigration(t *testing.T) {
 	unchanged(t, files)
 	s := f.store
 	a := byProfile(t, s, alice)
-	if a.Name != persianName || a.Owner != "" || a.Volume != 0 || a.Duration != 0 || a.Reset != ResetNever ||
+	if a.Name != persianName || a.Volume != 0 || a.Duration != 0 || a.Reset != ResetNever ||
 		a.Start != StartFirst || a.Started != 1700000000 || a.Engine != Engine || len(a.Profiles) != 1 {
 		t.Errorf("alice: %+v", a)
 	}

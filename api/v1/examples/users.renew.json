@@ -19,7 +19,6 @@
     "result": {
       "id": "6f1c2a9e4b7d40e8a3c5f0b2d9e81a47",
       "name": "Sara",
-      "owner": "9d3a7e1f5b2c48d6a0e4f7b1c3d5e826",
       "engine": "openvpn",
       "status": "active",
       "version": 8,

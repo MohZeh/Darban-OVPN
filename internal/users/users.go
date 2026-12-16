@@ -1,4 +1,4 @@
-// Package users is the users of a server and their profiles (G20, #130): a user is what the owner sells or gives, and
+// Package users is the users of a server and their profiles (G20, #130): a user is whom the server serves, and
 // a profile is the certificate of one of the user's devices. The number of profiles is the user's device limit.
 //
 // The store is one folder, root's only (/var/lib/darban/users): one file for each user, <ID>.json, holding the user
@@ -95,8 +95,9 @@ type User struct {
 	Format int    `json:"format"`
 	ID     string `json:"id"`
 	Name   string `json:"name"`
-	// Owner is the person (an agent or a buyer) whose user it is, or "" for the owner and operators'. Ownership stays
-	// on person IDs, so it follows the person through a merge of several servers' directories.
+	// Owner is the ID of the one whose user it is, or "" for the server's own. A caller whose decision is identity.Own
+	// reaches only the users with their ID here (reaches). Nothing sets it yet, and no verb shows it: it is the base of
+	// what a program may reach (#134).
 	Owner   string `json:"owner,omitempty"`
 	Engine  string `json:"engine"`
 	Status  string `json:"status"`
@@ -233,13 +234,11 @@ func UserFile(name string) (string, bool) {
 // Store is the users' folder Dir, and the only way to it.
 type Store struct {
 	Dir string
-	// Identity is the identity directory: the check of every verb, and the persons who own users.
+	// Identity is the identity directory: the check of every verb, run before its handler.
 	Identity *identity.Store
 	// Shares is the folder of the profiles kept on the server, whose records give the share IDs users.list searches
 	// (internal/ledger, share); "" searches none.
 	Shares string
-	// Credit is the agents' credit file (G23); "" is credit.json beside Dir.
-	Credit string
 	Now    func() time.Time
 }
 

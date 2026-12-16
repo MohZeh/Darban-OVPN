@@ -286,37 +286,56 @@ func TestTheErrorTableOnlyGrows(t *testing.T) {
 	}
 }
 
+// The rows nothing raises any more say so, each alone in what it stands for, and they are exactly these: a row is never
+// removed, renamed or numbered again, so a retired one stays in the table and in testdata/codes.txt.
+func TestTheRetiredCodes(t *testing.T) {
+	retired := map[string]bool{"DRB-AUTH-305": true, "DRB-PERS-202": true, "DRB-PERS-203": true, "DRB-CRED-204": true,
+		"DRB-CRED-301": true, "DRB-CRED-302": true}
+	for _, e := range Errors {
+		says := false
+		for _, from := range e.From {
+			says = says || strings.HasPrefix(from, "retired")
+		}
+		if says != retired[e.Code] || says && len(e.From) != 1 {
+			t.Errorf("%s %s stands for %q; retired: %v", e.Code, e.Name, e.From, retired[e.Code])
+		}
+		delete(retired, e.Code)
+	}
+	if len(retired) != 0 {
+		t.Errorf("retired codes that are not in the table: %v", retired)
+	}
+	for _, v := range verbs {
+		if v.Area == AreaCred {
+			t.Errorf("%s has the retired area %s", v.Name, v.Area)
+		}
+	}
+}
+
 // Every refusal the core has now stands for a code of the table (B4-09).
 func TestTheRefusalsOfTheCoreAreInTheTable(t *testing.T) {
 	refusals := map[string]error{
-		"internal/identity.ErrUnknownVerb":     identity.ErrUnknownVerb,
-		"internal/identity.ErrNotBuilt":        identity.ErrNotBuilt,
-		"internal/identity.ErrForbidden":       identity.ErrForbidden,
-		"internal/identity.ErrNotTelegram":     identity.ErrNotTelegram,
-		"internal/identity.ErrNotFound":        identity.ErrNotFound,
-		"internal/identity.ErrInvalid":         identity.ErrInvalid,
-		"internal/identity.ErrSelfRole":        identity.ErrSelfRole,
-		"internal/identity.ErrLastOwner":       identity.ErrLastOwner,
-		"internal/identity.ErrTelegramUsed":    identity.ErrTelegramUsed,
-		"internal/identity.ErrPassword":        identity.ErrPassword,
-		"internal/identity.ErrRecheck":         identity.ErrRecheck,
-		"internal/auth.ErrSignIn":              auth.ErrSignIn,
-		"internal/auth.ErrTOTPRequired":        auth.ErrTOTPRequired,
-		"internal/auth.ErrSetup":               auth.ErrSetup,
-		"internal/auth.ErrSession":             auth.ErrSession,
-		"internal/auth.ErrBanned":              auth.ErrBanned,
-		"internal/auth.ErrSlowDown":            auth.ErrSlowDown,
-		"internal/users.ErrInUse":              users.ErrInUse,
-		"internal/users.ErrNoStore":            users.ErrNoStore,
-		"internal/users.ErrNotServable":        users.ErrNotServable,
-		"internal/users.ErrEnded":              users.ErrEnded,
-		"internal/users.ErrInsufficientCredit": users.ErrInsufficientCredit,
-		"internal/users.ErrCapReached":         users.ErrCapReached,
-		"internal/users.ErrOrderUsed":          users.ErrOrderUsed,
-		"internal/users.ErrCreditFull":         users.ErrCreditFull,
-		"internal/mgmt.ErrBusy":                mgmt.ErrBusy,
-		"internal/mgmt.ErrNoInterface":         mgmt.ErrNoInterface,
-		"internal/mgmt.ErrTimeout":             mgmt.ErrTimeout,
+		"internal/identity.ErrUnknownVerb": identity.ErrUnknownVerb,
+		"internal/identity.ErrNotBuilt":    identity.ErrNotBuilt,
+		"internal/identity.ErrForbidden":   identity.ErrForbidden,
+		"internal/identity.ErrNotFound":    identity.ErrNotFound,
+		"internal/identity.ErrInvalid":     identity.ErrInvalid,
+		"internal/identity.ErrSelfRole":    identity.ErrSelfRole,
+		"internal/identity.ErrLastOwner":   identity.ErrLastOwner,
+		"internal/identity.ErrPassword":    identity.ErrPassword,
+		"internal/identity.ErrRecheck":     identity.ErrRecheck,
+		"internal/auth.ErrSignIn":          auth.ErrSignIn,
+		"internal/auth.ErrTOTPRequired":    auth.ErrTOTPRequired,
+		"internal/auth.ErrSetup":           auth.ErrSetup,
+		"internal/auth.ErrSession":         auth.ErrSession,
+		"internal/auth.ErrBanned":          auth.ErrBanned,
+		"internal/auth.ErrSlowDown":        auth.ErrSlowDown,
+		"internal/users.ErrInUse":          users.ErrInUse,
+		"internal/users.ErrNoStore":        users.ErrNoStore,
+		"internal/users.ErrNotServable":    users.ErrNotServable,
+		"internal/users.ErrEnded":          users.ErrEnded,
+		"internal/mgmt.ErrBusy":            mgmt.ErrBusy,
+		"internal/mgmt.ErrNoInterface":     mgmt.ErrNoInterface,
+		"internal/mgmt.ErrTimeout":         mgmt.ErrTimeout,
 	}
 	stands := map[string][]string{}
 	for _, e := range Errors {
@@ -434,6 +453,11 @@ func TestDecodeRefusesCaseVariantsAndDuplicates(t *testing.T) {
 		`{"verb":"whoami","verb":"hello","params":{}}`,
 		`{"verb":"whoami","params":{},"session":{"token":"t","Token":"u","channel":"vpn","address":"10.8.0.2"}}`,
 		`{"verb":"whoami","params":{}} {}`,
+		// No request names who asks: the way in does.
+		`{"verb":"whoami","params":{},"actor":{"id":1}}`,
+		`{"verb":"whoami","params":{},"actor":{"service":"x"}}`,
+		`{"verb":"whoami","params":{},"actor":{}}`,
+		`{"verb":"whoami","params":{},"actor":null}`,
 	} {
 		if err := Decode([]byte(doc), &Request{}); !strictjson.IsRefused(err) {
 			t.Errorf("%s: %v, want a refusal", doc, err)
@@ -449,9 +473,7 @@ func TestDecodeRefusesCaseVariantsAndDuplicates(t *testing.T) {
 		`{"verb":"whoami"}`,
 		`{"verb":"whoami","params":[]}`,
 		`{"verb":"whoami","params":{},"session":{"token":"t","channel":"web","address":"a"}}`,
-		`{"verb":"whoami","params":{},"session":{"token":"t","channel":"vpn","address":"a"},"actor":{"telegram":1}}`,
-		`{"verb":"whoami","params":{},"actor":{"telegram":1,"service":"sales"}}`,
-		`{"verb":"whoami","params":{},"actor":{}}`,
+		`{"verb":"whoami","params":{},"session":{"token":"t","channel":"","address":"a"}}`,
 	} {
 		if err := Decode([]byte(doc), &Request{}); err == nil {
 			t.Errorf("%s was taken", doc)

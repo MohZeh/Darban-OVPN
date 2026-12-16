@@ -10,7 +10,7 @@
     "params": {
       "person": "9d3a7e1f5b2c48d6a0e4f7b1c3d5e826",
       "if_version": 3,
-      "role": "operator"
+      "role": "viewer"
     }
   },
   "response": {
@@ -19,14 +19,13 @@
     "result": {
       "id": "9d3a7e1f5b2c48d6a0e4f7b1c3d5e826",
       "name": "Reza",
-      "role": "operator",
+      "role": "viewer",
       "disabled": false,
       "origin": "7a5c3e1f9b8d46a2c0e4f6b8d1a3c5e7",
       "version": 4,
       "created": 1792627200,
       "has_password": true,
-      "totp": true,
-      "telegram": 123456789
+      "totp": true
     }
   }
 }

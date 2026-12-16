@@ -8,7 +8,6 @@ import (
 	"github.com/MohZeh/Darban-OVPN/internal/clijson"
 	"github.com/MohZeh/Darban-OVPN/internal/identity"
 	"github.com/MohZeh/Darban-OVPN/internal/jobs"
-	"github.com/MohZeh/Darban-OVPN/internal/users"
 )
 
 // The result rule (N30-13), which every verb of G8c follows when it runs a command of darban:
@@ -81,9 +80,6 @@ var reasons = map[string]error{
 	"not_found":   ErrNotFound,
 	"unavailable": ErrUnavailable,
 	"busy":        jobs.ErrBusy,
-	// An agent's sale (G23).
-	"insufficient_credit": users.ErrInsufficientCredit,
-	"agent_cap_reached":   users.ErrCapReached,
 	// darban settings (G16).
 	"plan_stale":      ErrPlanStale,
 	"confirm_expired": ErrConfirmExpired,

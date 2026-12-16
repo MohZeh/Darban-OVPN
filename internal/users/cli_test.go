@@ -43,9 +43,9 @@ func TestTheCommands(t *testing.T) {
 		{[]string{"set-start", "--id", user, "--start", "1700000000"}, "user\t" + user + "\t4\n"},
 		{[]string{"set-reset", "--id", user, "--reset", "30d"}, "user\t" + user + "\t5\n"},
 		{[]string{"profile-rename", "--profile", id, "--name", "گوشی"}, "user\t" + user + "\t6\n"},
-		{[]string{"get", "--id", user}, "user\t" + user + "\tactive\t-\t-\t1073741824\t30d\t30\tat\t1700000000\t6\tAli\n" +
+		{[]string{"get", "--id", user}, "user\t" + user + "\tactive\t-\t1073741824\t30d\t30\tat\t1700000000\t6\tAli\n" +
 			"profile\t" + id + "\tactive\t" + caID + "\tگوشی\n"},
-		{[]string{"list", "--search", "ali", "--per-page", "10"}, "user\t" + user + "\tactive\t1\t-\tAli\npage\t1\t1\t1\n"},
+		{[]string{"list", "--search", "ali", "--per-page", "10"}, "user\t" + user + "\tactive\t1\tAli\npage\t1\t1\t1\n"},
 		// Asked before a certificate is issued: P1 is free again since the profile was renamed.
 		{[]string{"profile-name", "--id", user}, "name\tP1\n"},
 		{[]string{"profile-name", "--id", user, "--name", " Tablet "}, "name\tTablet\n"},
@@ -85,6 +85,11 @@ func TestTheCommands(t *testing.T) {
 		{[]string{"get", "--id", user, "--name", "x"}, 2, "darban-core users COMMAND"},
 		{[]string{"create", "--name", "x", "--profile", id}, 2, "darban-core users COMMAND"},
 		{[]string{"list", "--path", "/etc"}, 2, "darban-core users COMMAND"},
+		{[]string{"create", "--name", "x", "--owner", ownerID}, 2, "darban-core users COMMAND"},
+		{[]string{"create-check", "--name", "x", "--caller", "service"}, 2, "darban-core users COMMAND"},
+		{[]string{"create-check", "--name", "x", "--caller", "web:" + ownerID}, 2, "darban-core users COMMAND"},
+		{[]string{"create-check", "--name", "x", "--caller", "panel:x"}, 2, "darban-core users COMMAND"},
+		{[]string{"create-check", "--name", "x", "--caller", "panel:" + viewerID}, 4, "REFUSED: forbidden"},
 		{[]string{"delete", "--id", user}, 2, "darban-core users COMMAND"},
 	} {
 		if rc, out, errText := call(f, c.args...); rc != c.rc || out != "" || !strings.Contains(errText, c.want) {

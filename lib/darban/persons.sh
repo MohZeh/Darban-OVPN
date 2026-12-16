@@ -51,7 +51,7 @@ persons_id_ok() {
 }
 persons_command() {
     # persons_command <command> [options]: darban persons.
-    local sub=${1:-} out name password id code expires role state telegram
+    local sub=${1:-} out name password id code expires role state
     if (( $# )); then shift; fi
     case $sub:$# in
         list:0)
@@ -60,9 +60,9 @@ persons_command() {
                 say 'No person yet. Add the first owner: sudo darban persons add-owner'
                 return 0
             fi
-            printf '%-32s  %-8s  %-8s  %-12s  %s\n' ID ROLE STATE TELEGRAM NAME
-            while IFS=$'\t' read -r _ id role state telegram name; do
-                printf '%-32s  %-8s  %-8s  %-12s  %s\n' "$id" "$role" "$state" "$telegram" "$name"
+            printf '%-32s  %-8s  %-8s  %s\n' ID ROLE STATE NAME
+            while IFS=$'\t' read -r _ id role state name; do
+                printf '%-32s  %-8s  %-8s  %s\n' "$id" "$role" "$state" "$name"
             done <<<"$out" ;;
         add-owner:0|add-owner:1)
             if (( $# )) && [[ $1 != --setup-link ]]; then persons_usage >&2; return 1; fi

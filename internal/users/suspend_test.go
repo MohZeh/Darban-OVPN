@@ -14,7 +14,7 @@ func TestSuspendAndResume(t *testing.T) {
 	f := migrated(t)
 	s := f.store
 	a, b, c := cn(t), cn(t), cn(t)
-	u := create(t, s, root, NewUser{Name: "Kian", Owner: agentID, Profiles: []NewProfile{{ID: a}, {ID: b}, {ID: c}}})
+	u := create(t, s, root, NewUser{Name: "Kian", Profiles: []NewProfile{{ID: a}, {ID: b}, {ID: c}}})
 	if _, err := s.RevokeProfile(root, u.ID, c); err != nil {
 		t.Fatal(err)
 	}
@@ -65,12 +65,11 @@ func TestSuspendAndResume(t *testing.T) {
 	}
 }
 
-// Only the owner and operators suspend; an agent and a buyer are forbidden, a viewer too, and an unknown user is
-// not_found.
+// Only the owner and operators suspend; a viewer is forbidden, and an unknown user is not_found.
 func TestSuspendRoles(t *testing.T) {
 	f := migrated(t)
 	s := f.store
-	u := create(t, s, root, NewUser{Name: "Kian", Owner: agentID, Profiles: []NewProfile{{ID: cn(t)}}})
+	u := create(t, s, root, NewUser{Name: "Kian", Profiles: []NewProfile{{ID: cn(t)}}})
 	for _, who := range []string{ownerID, operatorID} {
 		if _, err := s.Suspend(panel(who), u.ID); err != nil {
 			t.Errorf("%s: %v", who, err)
@@ -79,7 +78,7 @@ func TestSuspendRoles(t *testing.T) {
 			t.Errorf("%s: %v", who, err)
 		}
 	}
-	for _, who := range []string{agentID, viewerID, buyerID, otherAgent} {
+	for _, who := range []string{viewerID, disabledID} {
 		if _, err := s.Suspend(panel(who), u.ID); !errors.Is(err, identity.ErrForbidden) {
 			t.Errorf("%s suspends: %v", who, err)
 		}
@@ -92,11 +91,11 @@ func TestSuspendRoles(t *testing.T) {
 	}
 }
 
-// A suspended user still counts toward an agent's cap (G23): suspending is not ending.
+// A suspended user still counts as an active one: suspending is not ending.
 func TestASuspendedUserStillCounts(t *testing.T) {
 	f := migrated(t)
 	s := f.store
-	u := create(t, s, root, NewUser{Name: "Kian", Owner: agentID, Profiles: []NewProfile{{ID: cn(t)}}})
+	u := create(t, s, root, NewUser{Name: "Kian", Profiles: []NewProfile{{ID: cn(t)}}})
 	if _, err := s.Suspend(root, u.ID); err != nil {
 		t.Fatal(err)
 	}

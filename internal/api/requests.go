@@ -114,16 +114,13 @@ type begun struct {
 
 func (s *Service) requestsPath() string { return filepath.Join(s.Dir, RequestsFile) }
 
-// actorKey is who asks, for the scope of a request ID: root, a person, the service sales, or, before a session, the
-// panel's address.
+// actorKey is who asks, for the scope of a request ID: root, a person, or, before a session, the panel's address.
 func actorKey(c *Call, req *v1.Request) string {
 	switch {
 	case c.Request.Channel == identity.Root:
 		return "root"
 	case c.Request.Actor.Person != "":
 		return "person:" + c.Request.Actor.Person
-	case c.Request.Actor.Service != "":
-		return "service:" + string(c.Request.Actor.Service)
 	}
 	return "address:" + preSessionAddress(req)
 }

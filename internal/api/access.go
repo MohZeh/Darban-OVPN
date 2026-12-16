@@ -35,18 +35,14 @@ type ChannelAccess struct {
 
 // Access is the file.
 type Access struct {
-	Version  int           `json:"version"`
-	Panel    ChannelAccess `json:"panel"`
-	Telegram ChannelAccess `json:"telegram"`
+	Version int           `json:"version"`
+	Panel   ChannelAccess `json:"panel"`
 }
 
 // DefaultAccess is the access of a server whose file is not written yet: the panel open with every scope (only a
-// process of the group darban-api reaches its socket); the bot closed, with read, manage and settings for when it is
-// opened. network and admin are opened for the bot only from the SSH menu.
+// process of the group darban-api reaches its socket).
 func DefaultAccess() Access {
-	return Access{Version: accessVersion,
-		Panel:    ChannelAccess{Open: true, Scopes: slices.Clone(Scopes)},
-		Telegram: ChannelAccess{Open: false, Scopes: []identity.Scope{identity.ScopeRead, identity.ScopeManage, identity.ScopeSettings}}}
+	return Access{Version: accessVersion, Panel: ChannelAccess{Open: true, Scopes: slices.Clone(Scopes)}}
 }
 
 // Validate is called by strictjson on the file it decoded.
@@ -54,17 +50,15 @@ func (a *Access) Validate() error {
 	if a.Version != accessVersion {
 		return fmt.Errorf("the access has version %d, which this version does not know", a.Version)
 	}
-	for _, c := range []ChannelAccess{a.Panel, a.Telegram} {
-		if c.Scopes == nil {
-			return errors.New("a channel has no list of scopes")
+	if a.Panel.Scopes == nil {
+		return errors.New("a channel has no list of scopes")
+	}
+	seen := map[identity.Scope]bool{}
+	for _, sc := range a.Panel.Scopes {
+		if !slices.Contains(Scopes, sc) || seen[sc] {
+			return fmt.Errorf("%q is not a scope, or is there twice", sc)
 		}
-		seen := map[identity.Scope]bool{}
-		for _, sc := range c.Scopes {
-			if !slices.Contains(Scopes, sc) || seen[sc] {
-				return fmt.Errorf("%q is not a scope, or is there twice", sc)
-			}
-			seen[sc] = true
-		}
+		seen[sc] = true
 	}
 	return nil
 }
@@ -102,14 +96,10 @@ func (s *Service) WriteAccess(ch identity.Channel, c ChannelAccess) error {
 	if err != nil {
 		return err
 	}
-	switch ch {
-	case identity.Panel:
-		a.Panel = c
-	case identity.Telegram:
-		a.Telegram = c
-	default:
-		return fmt.Errorf("%w: only the panel's and the bot's access are set", identity.ErrInvalid)
+	if ch != identity.Panel {
+		return fmt.Errorf("%w: only the panel's access is set", identity.ErrInvalid)
 	}
+	a.Panel = c
 	if err := a.Validate(); err != nil {
 		return fmt.Errorf("%w: %v", identity.ErrInvalid, err)
 	}
@@ -129,10 +119,10 @@ func (s *Service) open(ch identity.Channel, scope identity.Scope) error {
 	if err != nil {
 		return err
 	}
-	c := a.Panel
-	if ch == identity.Telegram {
-		c = a.Telegram
+	if ch != identity.Panel {
+		return fmt.Errorf("%w: no channel %q", ErrChannelClosed, ch)
 	}
+	c := a.Panel
 	if !c.Open {
 		return fmt.Errorf("%w: the %s channel is closed", ErrChannelClosed, ch)
 	}

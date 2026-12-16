@@ -148,8 +148,8 @@ func TestAnOpenedBackupIsUploadedInParts(t *testing.T) {
 
 func TestThereIsOneUploadAndItIsItsPersons(t *testing.T) {
 	srv := uploadServer(t)
-	other := srv.add(identity.Owner, 0)
-	want(t, "an operator", "role_forbidden", srv.sendPart(srv.add(identity.Operator, 0), "", 0, 4, []byte("data")))
+	other := srv.add(identity.Owner)
+	want(t, "an operator", "role_forbidden", srv.sendPart(srv.add(identity.Operator), "", 0, 4, []byte("data")))
 	var p v1.UploadPart
 	result(t, srv.sendPart(srv.owner, "", 0, 8, []byte("data")), &p)
 	resp := srv.sendPart(other, "", 0, 4, []byte("mine"))
@@ -340,7 +340,7 @@ func TestARestoreIsPreviewedAndRunByItsID(t *testing.T) {
 func TestARestoreTakesNoPath(t *testing.T) {
 	srv := uploadServer(t)
 	id := srv.uploadWhole(srv.owner, []byte("data"))
-	other := srv.add(identity.Owner, 0)
+	other := srv.add(identity.Owner)
 	srv.restoring(previewRecord("no"))
 	want(t, "another owner's upload", "not_found", srv.panel(other, "restore.run", fmt.Sprintf(`{"restore":%q,"ca_fingerprint":%q}`, id, caHex)))
 	want(t, "no fingerprint", "invalid", srv.panel(srv.owner, "restore.run", fmt.Sprintf(`{"restore":%q}`, id)))

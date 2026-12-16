@@ -255,7 +255,7 @@ func TestARefreshIsAJob(t *testing.T) {
 	}
 }
 
-// B5-08: a job is for who the check accepted, on each way in, and nothing of a request says who.
+// B5-08: a job is for who the check accepted, whoever that is, and nothing of a request says who.
 func TestAJobIsStartedForWhoeverWasAccepted(t *testing.T) {
 	srv := settingsServer(t)
 	srv.answer = `{"version":1,"kind":"result","command":"job start","status":"ok","exit":0,"reason":null,"records":[` +
@@ -275,11 +275,8 @@ func TestAJobIsStartedForWhoeverWasAccepted(t *testing.T) {
 		}
 	}
 	asked(srv.panel(srv.owner, "geo.refresh", `{}`), "person:"+srv.owner.id)
-	admin := srv.add(identity.Operator, 7001)
-	if err := srv.WriteAccess(identity.Telegram, ChannelAccess{Open: true, Scopes: Scopes}); err != nil {
-		t.Fatal(err)
-	}
-	asked(srv.bot(v1.Actor{Telegram: 7001}, "geo.refresh", `{}`), "person:"+admin.id)
+	admin := srv.add(identity.Operator)
+	asked(srv.panel(admin, "geo.refresh", `{}`), "person:"+admin.id)
 	before := len(srv.asked)
 	// Root's channel of the interface starts no job: root starts one with darban job start, under their own name.
 	if resp := srv.send(Sudo, v1.Request{Verb: "geo.refresh", RequestID: "job-root", Params: []byte(`{}`)}); resp.Error != "role_forbidden" || len(srv.asked) != before {

@@ -1,7 +1,7 @@
 # Work for other programs
 
 The core has one job: running the VPN server. Some of what was designed or built here belongs to other programs: a web
-panel, a Telegram bot, a shop. It leaves the core before v1.1.0 ([#227](https://github.com/MohZeh/Darban-OVPN/issues/227),
+panel, a Telegram bot, a shop ([the boundary of the core](core-boundary.md)). It leaves the core before v1.1.0 ([#227](https://github.com/MohZeh/Darban-OVPN/issues/227),
 [#134](https://github.com/MohZeh/Darban-OVPN/issues/134)). This list says what there is, where to find it, and what to
 change when it is used again, so nobody has to start from nothing. What #134 gives to every program is planned, not built yet.
 

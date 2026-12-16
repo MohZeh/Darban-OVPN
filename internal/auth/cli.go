@@ -64,7 +64,7 @@ func refusal(err error) bool {
 	var bad *strictjson.Error
 	for _, e := range []error{ErrSignIn, ErrTOTPRequired, ErrSetup, ErrSession, ErrBanned, ErrSlowDown,
 		identity.ErrForbidden, identity.ErrNotFound, identity.ErrInvalid, identity.ErrPassword, identity.ErrNotBuilt,
-		identity.ErrNotTelegram, identity.ErrRecheck} {
+		identity.ErrRecheck} {
 		if errors.Is(err, e) {
 			return true
 		}

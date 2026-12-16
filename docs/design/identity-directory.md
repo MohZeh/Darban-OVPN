@@ -1,7 +1,7 @@
 # The identity directory
 
-The persons who may use the web panel and the Telegram bot, their roles, and the one check that decides what each
-of them may do. The panel and the bot never decide it themselves; the core does, for every request. The code is
+The persons who may manage the server through the web panel, their roles, and the one check that decides what each
+of them may do. The panel never decides it itself; the core does, for every request. The code is
 `internal/identity`; root reaches it over SSH with `sudo darban persons`.
 
 ## The file
@@ -22,42 +22,42 @@ of them may do. The panel and the bot never decide it themselves; the core does,
 | --- | --- |
 | `id` | 128 random bits, as 32 hexadecimal digits. Global: no two servers make the same one. |
 | `name` | A label for menus, 1 to 64 characters of any script. Never used to find or merge a person. |
-| `role` | Exactly one of `owner`, `operator`, `viewer`, `agent`, `buyer`. |
+| `role` | Exactly one of `owner`, `operator`, `viewer`. |
 | `disabled` | The person stays, and can no longer act. |
 | `origin` | The ID of the server where the person was added (`/var/lib/darban/server-id`). |
 | `version` | Grows by one at each change of the person. |
 | `created` | Seconds since the epoch. |
 | `password` | Optional. PBKDF2-HMAC-SHA256 from the Go standard library, 600,000 rounds, its own 16-byte salt. |
 | `totp` | Optional second factor: the base32 secret, whether it is active, the last step used, and a new secret waiting for its first code (docs/design/panel-sign-in.md). |
-| `telegram` | Optional numeric Telegram ID, never a username. One person at most has a given ID. |
 | `setup` | Optional one-time first sign-in code: its SHA-256 and when it expires. The code itself is never kept. |
 
-`sales` is not a person and has no entry: it is the service identity of the bot's payments, and acts only through
-Telegram.
+Every person here manages the server. A customer of a shop, or an account of a chat, is no person of the core: the
+program that has them keeps them (docs/design/core-boundary.md).
 
 ## The check
 
 Every verb goes through one function before its handler runs. It takes the channel and the actor:
 
 1. The actor, as the directory holds them now. A person who is not there, or is disabled, may do nothing. On the
-   `root` channel the actor is root itself and no person; `sales` exists only on the `telegram` channel.
+   `root` channel the actor is root itself and no person.
 2. The table of verbs: the role's access on that channel, `none`, `own` or `all`. `own` means every object the
-   handler reads or lists is limited to the person's own, and any other is `not_found`.
+   handler reads or lists is limited to the caller's own, and any other is `not_found`. No role has `own` today; the
+   rule, and the owner a user's file can hold, are kept and tested for the programs of #134.
 3. Whether the verb is built. A verb of the table that no group has built yet is refused, whoever asks.
 
 The decision also carries the verb's scope (`read`, `manage`, `settings`, `network`, `admin`), which the machine
 interface (G8b) intersects with the ceiling it gives the channel.
 
 The table names every verb of issues #110 to #134, and lives only in the core. `whoami` returns the person, the role
-and the verbs they may use on their channel now, so the panel and the bot build their menus from it.
+and the verbs they may use on their channel now, so a program builds its menus from it.
 
 Rules the table keeps:
 
-- Until G23, agents and buyers only read, and act on their own profiles.
 - Volume, duration, start and reset of a user, and group actions, are for owners and operators only.
-- Never through Telegram, whatever the role or the ceiling: restore, account actions (password, TOTP, sessions),
-  sign-in, adding, removing or disabling persons and changing roles, and changing the backup key. `sales` creates
-  buyers with its own verb, `buyers.create`.
+- `person-only` marks the verbs that only a person's own session, or root, may ever use: restore, account actions
+  (password, TOTP, sessions), sign-in, adding, removing or disabling persons and changing roles, and changing the backup
+  key. Every caller today is a person or root, so the mark refuses nothing yet; #134, which lets other programs in,
+  enforces it. A test holds which verbs have it.
 
 Rules of the persons' verbs:
 
@@ -101,7 +101,5 @@ Written now, for a future main server; nothing merges yet.
 
 - IDs are global, so two servers' persons never collide. Two entries with the same ID are the same person; the one
   with the higher `version` wins, and `origin` says where the person began.
-- Two persons with the same Telegram ID are the same person.
 - Nothing is ever merged by name or by any other free text.
-- Plans and credit entries come with their own global IDs, and are merged by them.
-- Ownership of users and credit stay on person IDs, so they follow the person through a merge.
+- Plans come with their own global IDs, and are merged by them.

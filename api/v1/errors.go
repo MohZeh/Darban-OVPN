@@ -13,10 +13,10 @@ const (
 	AreaVPN  Area = "VPN"  // OpenVPN: sessions, shares, events, the CRL
 	AreaCore Area = "CORE" // the frame, jobs, status and the overview
 	AreaBak  Area = "BAK"  // backup and restore
-	AreaUpd  Area = "UPD"  // updates of Darban and of the panel
+	AreaUpd  Area = "UPD"  // updates of Darban
 	AreaLim  Area = "LIM"  // volume, duration and rate limits, and usage
-	AreaPers Area = "PERS" // persons, roles and the Telegram link
-	AreaCred Area = "CRED" // agent credit
+	AreaPers Area = "PERS" // persons and roles
+	AreaCred Area = "CRED" // retired: no verb has it (docs/design/core-boundary.md)
 )
 
 // Areas are every area, in the order of the table.
@@ -34,7 +34,8 @@ type ErrorDef struct {
 	Code    string
 	Meaning string
 	// From are the refusals of the core this code stands for now: a Go error by its package, a status of the
-	// commands of darban (ACT_*, internal/clijson), or "reserved" with the group that will raise it.
+	// commands of darban (ACT_*, internal/clijson), "reserved" with the group that will raise it, or "retired" when
+	// nothing raises it any more. A retired row stays, and its number is never given to anything else.
 	From []string
 }
 
@@ -69,7 +70,7 @@ var Errors = []ErrorDef{
 	{"role_forbidden", "DRB-AUTH-304", "the caller's role may not use the verb on this channel",
 		[]string{"internal/identity.ErrForbidden"}},
 	{"never_from_telegram", "DRB-AUTH-305", "the verb is never used through Telegram, whatever the role or the ceiling",
-		[]string{"internal/identity.ErrNotTelegram"}},
+		[]string{"retired (#227): the core has no such channel"}},
 	{"address_banned", "DRB-AUTH-306", "the address is banned after wrong attempts, until Until",
 		[]string{"internal/auth.ErrBanned"}},
 	{"slow_down", "DRB-AUTH-307", "too many wrong attempts on this account and channel; ask again after Until",
@@ -119,11 +120,9 @@ var Errors = []ErrorDef{
 		[]string{"internal/identity.ErrInvalid", "ACT_INVALID (40), reason invalid"}},
 	{"busy", "DRB-CORE-201", "another heavy job runs; one at a time", []string{"internal/jobs.ErrBusy"}},
 	{"conflict", "DRB-CORE-202", "a name matches more than one object; nothing was changed",
-		[]string{"ACT_CONFLICT (41), reason conflict", "internal/api.ErrConflict",
-			"internal/users.ErrOrderUsed"}},
+		[]string{"ACT_CONFLICT (41), reason conflict", "internal/api.ErrConflict"}},
 	{"unavailable", "DRB-CORE-203", "this server cannot do it now, or cannot say; nothing was changed",
-		[]string{"ACT_UNAVAILABLE (44), reason unavailable", "internal/api.ErrUnavailable",
-			"internal/users.ErrCreditFull"}},
+		[]string{"ACT_UNAVAILABLE (44), reason unavailable", "internal/api.ErrUnavailable"}},
 	{NotFound, "DRB-CORE-204", "no such job or audit entry", []string{"internal/identity.ErrNotFound"}},
 	{"not_available", "DRB-CORE-205", "the verb is in the table, but the group that builds it has not landed",
 		[]string{"internal/identity.ErrNotBuilt"}},
@@ -153,18 +152,18 @@ var Errors = []ErrorDef{
 	// PERS.
 	{"last_owner", "DRB-PERS-201", "the last owner cannot be removed, disabled or demoted",
 		[]string{"internal/identity.ErrLastOwner"}},
-	{"link_expired", "DRB-PERS-202", "the one-time link or code is used or expired", []string{"reserved (G19a, G24)"}},
+	{"link_expired", "DRB-PERS-202", "the one-time link or code is used or expired", []string{"retired (#227): no verb gives such a link; a wrong first sign-in code is setup_failed"}},
 	{"telegram_in_use", "DRB-PERS-203", "another person holds this Telegram account",
-		[]string{"internal/identity.ErrTelegramUsed"}},
+		[]string{"retired (#227): a person has no such account in the core"}},
 	{NotFound, "DRB-PERS-204", "no such person", []string{"internal/identity.ErrNotFound"}},
 	{"own_role", "DRB-PERS-301", "nobody changes their own role", []string{"internal/identity.ErrSelfRole"}},
 
 	// CRED.
-	{NotFound, "DRB-CRED-204", "no such agent or credit entry the caller reaches", []string{"internal/identity.ErrNotFound"}},
+	{NotFound, "DRB-CRED-204", "no such agent or credit entry the caller reaches", []string{"retired (#227)"}},
 	{"insufficient_credit", "DRB-CRED-301", "the agent's balance is short of the cost; nothing was taken",
-		[]string{"internal/users.ErrInsufficientCredit"}},
+		[]string{"retired (#227): the core sells nothing"}},
 	{"agent_cap_reached", "DRB-CRED-302", "the agent has as many active users as the cap allows",
-		[]string{"internal/users.ErrCapReached"}},
+		[]string{"retired (#227): the core sells nothing"}},
 }
 
 // ErrorByCode is the row of a code.

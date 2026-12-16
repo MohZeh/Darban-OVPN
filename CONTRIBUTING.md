@@ -44,6 +44,7 @@ Pass part of a test name to run a subset: `bash tests/run-tests.sh temporary_lin
 - **Fail closed.** If a check cannot run, treat the result as a failure.
 - **Tell the truth.** Never report success, or "nothing changed", without knowing it.
 - **Ask before changing a server, and keep a way back.** The safe answer is always the default.
+- **Keep the core to its one job: running the VPN server.** Selling, chats and web pages belong to other programs. [The boundary of the core](docs/design/core-boundary.md) says how to decide; `scripts/check-modules.py` refuses the words of selling in the core's code.
 - **Add no dependency without a clear need.** Install it only when it is used.
 
 ## Commit messages

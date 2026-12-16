@@ -25,13 +25,14 @@ func FuzzServe(f *testing.F) {
 			Request json.RawMessage `json:"request"`
 		}
 		if json.Unmarshal(data, &e) == nil {
-			for way := range 3 {
+			for way := range 2 {
 				f.Add(byte(way), []byte(e.Request))
 			}
 		}
 	}
 	for _, seed := range []string{``, `{}`, `[]`, `{"verb":"whoami","params":{},"Params":{}}`,
 		`{"verb":"whoami","params":{"a":{"b":[1,{"c":"\u0000"}]}}}`, "{\"verb\":\"\xff\",\"params\":{}}",
+		`{"verb":"whoami","actor":{"service":"x"},"params":{}}`,
 		`{"verb":"auth.login","params":{"person":"x","password":"y","channel":"local","address":"::1"}}`} {
 		f.Add(byte(0), []byte(seed))
 	}
@@ -44,7 +45,7 @@ func FuzzServe(f *testing.F) {
 	for name := range handlers {
 		s.Handlers[name] = stub(calls)
 	}
-	ways := []Way{Sudo, Socket, Bot}
+	ways := []Way{Sudo, Socket}
 	f.Fuzz(func(t *testing.T, way byte, body []byte) {
 		before := len(calls)
 		total := 0

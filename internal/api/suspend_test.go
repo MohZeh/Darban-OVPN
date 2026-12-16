@@ -8,10 +8,11 @@ import (
 	"testing"
 
 	v1 "github.com/MohZeh/Darban-OVPN/api/v1"
+	"github.com/MohZeh/Darban-OVPN/internal/identity"
 )
 
 // users.suspend and users.resume run darban user suspend|resume, as every verb that touches OpenVPN does, and reach
-// only what the table says: the owner and operators, any user; an agent is forbidden; an unknown user, not_found. A
+// only what the table says: the owner and operators, any user; a viewer is forbidden; an unknown user, not_found. A
 // session that could not be ended, or a step darban says it left, is partial, never ok and never failed.
 func TestUsersSuspendAndResumeThroughTheInterface(t *testing.T) {
 	srv := newServer(t)
@@ -48,10 +49,11 @@ func TestUsersSuspendAndResumeThroughTheInterface(t *testing.T) {
 	}
 
 	// Refused before darban runs.
+	viewer := srv.add(identity.Viewer)
 	before := len(srv.asked)
 	for _, verb := range []string{"users.suspend", "users.resume"} {
-		if resp := srv.panel(srv.mine, verb, params); resp.Code != code(t, "role_forbidden") {
-			t.Errorf("an agent's %s: %+v", verb, resp)
+		if resp := srv.panel(viewer, verb, params); resp.Code != code(t, "role_forbidden") {
+			t.Errorf("a viewer's %s: %+v", verb, resp)
 		}
 		notFound(t, "an unknown user", srv.panel(srv.owner, verb, `{"user":"99999999999999999999999999999999"}`))
 	}

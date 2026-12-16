@@ -23,38 +23,24 @@ import (
 const Usage = `Usage:
   darban-core api [--dir DIR] [--identity FILE] [--jobs DIR] [the server's options]
       One request of the machine interface on stdin, one response on stdout, as root: the channel root.
-  darban-core api --bot
-      The bot's: the only command its SSH key runs, as the account darban-bot through sudo. It takes no other
-      argument, refuses a command the SSH client asked for, and reads the request on stdin only.
   darban-core api --socket [--dir DIR] [--identity FILE] [--jobs DIR] [the server's options]
       One connection of darban-api.socket, the web panel's: the peer must be root or of the group darban-api.
   The server's options, each with its default: --users /var/lib/darban/users, --events /var/lib/darban/events,
       --links /run/darban-links, --server-conf /etc/openvpn/server/server.conf, --darban /usr/local/sbin/darban,
       --backups /var/backups/darban-pki, --uploads /run/darban-restore.
   darban-core api access [--dir DIR]
-  darban-core api access --channel panel|telegram --open yes|no --scopes read,manage,... [--dir DIR]
-      Show, or set, which channel is open and its ceiling: root's, from the SSH menu.
+  darban-core api access --channel panel --open yes|no --scopes read,manage,... [--dir DIR]
+      Show, or set, whether the panel's channel is open, and its ceiling: root's, from the SSH menu.
 The exit status is 0 for ok, 3 for partial, 1 for failed, and 2 for a mistake in the command.
 `
 
-// The accounts of the ways in.
-const (
-	// BotAccount is the system account of the bot's channel: no real shell, one key, one command.
-	BotAccount = "darban-bot"
-	// PanelGroup is the group whose processes may connect to the panel's socket.
-	PanelGroup = "darban-api"
-	// BotCommand is the command of the bot's key: sudo lets darban-bot run exactly this, with
-	// SSH_ORIGINAL_COMMAND kept, so the core itself refuses a command the client asked for.
-	BotCommand = "sudo -n /usr/local/lib/darban/darban-core api --bot"
-)
+// PanelGroup is the group whose processes may connect to the panel's socket.
+const PanelGroup = "darban-api"
 
 // process is what the entry point learns from the process it runs in. Main fills it from the system; a test gives
 // its own.
 type process struct {
-	euid   int
-	getenv func(string) string
-	// lookupUID is the uid of a system account by its name.
-	lookupUID func(name string) (int, error)
+	euid int
 	// peer is the uid of the process at the other end of stdin, a Unix socket, and whether it is root or of
 	// PanelGroup.
 	peer func() (uid int, allowed bool, err error)
@@ -62,15 +48,7 @@ type process struct {
 
 func systemProcess(stdin *os.File) process {
 	return process{
-		euid:   os.Geteuid(),
-		getenv: os.Getenv,
-		lookupUID: func(name string) (int, error) {
-			u, err := user.Lookup(name)
-			if err != nil {
-				return -1, err
-			}
-			return strconv.Atoi(u.Uid)
-		},
+		euid: os.Geteuid(),
 		peer: func() (int, bool, error) {
 			uid, err := peerUID(stdin)
 			if err != nil {
@@ -146,20 +124,14 @@ func run(proc process, at paths, args []string, stdin io.Reader, stdout, stderr 
 	}
 	s.AuditFailed = func(err error) { fmt.Fprintf(stderr, "WARNING: the audit entry was not written: %v\n", err) }
 	var resp v1.Response
-	if way == Bot && proc.getenv("SSH_ORIGINAL_COMMAND") != "" {
-		// The client asked for a command of its own: the key runs only this one, and the request is read from stdin
-		// alone. Nothing of the client's command is read or kept.
-		resp = s.Refuse(way, fmt.Errorf("%w: the bot's key runs no command of the client's; send the request on stdin", ErrBadRequest))
-	} else {
-		body, err := io.ReadAll(io.LimitReader(stdin, strictjson.MaxSize+1))
-		switch {
-		case err != nil:
-			resp = s.Refuse(way, fmt.Errorf("%w: the request could not be read: %v", ErrBadRequest, err))
-		case len(body) > strictjson.MaxSize:
-			resp = s.Refuse(way, fmt.Errorf("%w: a request is at most %d bytes", ErrBadRequest, strictjson.MaxSize))
-		default:
-			resp = s.Serve(way, body)
-		}
+	body, err := io.ReadAll(io.LimitReader(stdin, strictjson.MaxSize+1))
+	switch {
+	case err != nil:
+		resp = s.Refuse(way, fmt.Errorf("%w: the request could not be read: %v", ErrBadRequest, err))
+	case len(body) > strictjson.MaxSize:
+		resp = s.Refuse(way, fmt.Errorf("%w: a request is at most %d bytes", ErrBadRequest, strictjson.MaxSize))
+	default:
+		resp = s.Serve(way, body)
 	}
 	out, err := json.Marshal(resp)
 	if err != nil {
@@ -174,25 +146,9 @@ func run(proc process, at paths, args []string, stdin io.Reader, stdout, stderr 
 
 var errUsage = errors.New("usage")
 
-// wayIn is the way a request comes in, from how the process was started: the bot's command, the panel's socket, or
-// root. A way the process is not is refused: the channel is never the caller's to choose.
+// wayIn is the way a request comes in, from how the process was started: the panel's socket, or root. A way the process
+// is not is refused: the channel is never the caller's to choose.
 func wayIn(proc process, at *paths, args []string) (Way, error) {
-	if len(args) > 0 && args[0] == "--bot" {
-		if len(args) != 1 {
-			return "", fmt.Errorf("%w: --bot takes no other argument", errUsage)
-		}
-		if proc.euid != 0 {
-			return "", errors.New("the bot's command runs as root, through sudo")
-		}
-		bot, err := proc.lookupUID(BotAccount)
-		if err != nil {
-			return "", fmt.Errorf("the bot's account %s is not there: %v", BotAccount, err)
-		}
-		if uid, err := strconv.Atoi(proc.getenv("SUDO_UID")); err != nil || uid != bot {
-			return "", fmt.Errorf("only the account %s runs the bot's command", BotAccount)
-		}
-		return Bot, nil
-	}
 	flags := flag.NewFlagSet("darban-core api", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	socket := flags.Bool("socket", false, "")
@@ -227,11 +183,6 @@ func wayIn(proc process, at *paths, args []string) (Way, error) {
 			return "", fmt.Errorf("the process of uid %d is neither root nor of the group %s", uid, PanelGroup)
 		}
 		return Socket, nil
-	}
-	if bot, err := proc.lookupUID(BotAccount); err == nil {
-		if uid, err := strconv.Atoi(proc.getenv("SUDO_UID")); err == nil && uid == bot {
-			return "", fmt.Errorf("the account %s uses darban-core api --bot", BotAccount)
-		}
 	}
 	return Sudo, nil
 }
@@ -309,18 +260,4 @@ func parseAccess(open, scopes string) (ChannelAccess, error) {
 		}
 	}
 	return c, nil
-}
-
-// keyForm is one OpenSSH public key: its type, its base64 body, and no options or comment.
-var keyForm = regexp.MustCompile(`^(ssh-ed25519|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521|sk-ssh-ed25519@openssh\.com) [A-Za-z0-9+/]+={0,3}$`)
-
-// BotKeyLine is the line of ~darban-bot/.ssh/authorized_keys for the bot's public key (G24 writes it, and removes it
-// when the channel is turned off). restrict closes the PTY, every forwarding, the agent and X11; command runs the
-// interface whatever the client asked for. A key with options or a comment of its own is refused.
-func BotKeyLine(publicKey string) (string, error) {
-	key := strings.TrimSpace(publicKey)
-	if !keyForm.MatchString(key) {
-		return "", fmt.Errorf("%w: one OpenSSH public key, ed25519 or ECDSA, without options or a comment", identity.ErrInvalid)
-	}
-	return fmt.Sprintf("restrict,command=%q %s darban-bot", BotCommand, key), nil
 }

@@ -17,7 +17,7 @@
 //	darban-core persons list|add-owner|reset-password|reset-2fa [options]
 //	darban-core users migrate|list|get|create|rename|set-*|profile-*|plan-* [options]
 //	darban-core auth login|setup|session|logout|sessions|...|bans|unban --dir DIR [options] < JSON
-//	darban-core api [--bot|--socket|access] [options] < JSON
+//	darban-core api [--socket|access] [options] < JSON
 package main
 
 import (
@@ -67,7 +67,7 @@ const usage = `Usage:
   darban-core persons COMMAND [options]
   darban-core users COMMAND [options]
   darban-core auth VERB --dir DIR [options] < JSON
-  darban-core api [--bot|--socket|access] [options] < JSON
+  darban-core api [--socket|access] [options] < JSON
 
 Views of the CA database (index.txt), its certificates and the CRL, as records for the manager:
   list     the rows of "darban list", and why a valid certificate cannot be revoked here

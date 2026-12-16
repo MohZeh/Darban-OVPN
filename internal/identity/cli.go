@@ -17,7 +17,7 @@ import (
 const Usage = `
 darban-core persons COMMAND [options]: the identity directory, for root on this server (lib/darban/persons.sh).
   list --file FILE
-           prints "person ID ROLE STATE TELEGRAM NAME" for each person: STATE active or disabled, TELEGRAM - for none
+           prints "person ID ROLE STATE NAME" for each person: STATE active or disabled
   add-owner --file FILE --server-id FILE --name NAME (--password-stdin | --setup-link)
            adds an owner with the password on the first line of standard input, or with a first sign-in code
            instead; prints "person ID", then "setup CODE EXPIRES" for the code, good once until EXPIRES (epoch)
@@ -55,7 +55,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, serverID func
 
 func refusal(err error) bool {
 	for _, e := range []error{ErrForbidden, ErrNotFound, ErrInvalid, ErrPassword, ErrLastOwner, ErrSelfRole,
-		ErrTelegramUsed, ErrNotTelegram, ErrNotBuilt, ErrUnknownVerb, ErrRecheck} {
+		ErrNotBuilt, ErrUnknownVerb, ErrRecheck} {
 		if errors.Is(err, e) {
 			return true
 		}
@@ -108,14 +108,11 @@ func run(args []string, stdin io.Reader, stdout io.Writer, serverID func(string)
 			return err
 		}
 		for _, p := range persons {
-			state, telegram := "active", "-"
+			state := "active"
 			if p.Disabled {
 				state = "disabled"
 			}
-			if p.Telegram != 0 {
-				telegram = strconv.FormatInt(p.Telegram, 10)
-			}
-			w.Write("person", p.ID, string(p.Role), state, telegram, p.Name)
+			w.Write("person", p.ID, string(p.Role), state, p.Name)
 		}
 	case "add-owner":
 		if !(only("server-id", "name", "password-stdin") && *fromStdin) && !(only("server-id", "name", "setup-link") && *setupLink) {

@@ -30,15 +30,12 @@ RESTORE_EXTRAS=/var/lib/darban/restore-extras
 # The ID of this server, 32 hexadecimal digits, which each backup's manifest records. darban-core backup pack makes
 # it once, the first time a backup is made, and never replaces it.
 SERVER_ID_FILE=/var/lib/darban/server-id
-# The identity directory: the persons of the web panel and the bot, and their roles. Only darban-core persons reads
+# The identity directory: the persons of the server, and their roles. Only darban-core persons reads
 # and writes it (internal/identity); it is in each backup, as darban/identity.
 IDENTITY_FILE=/var/lib/darban/identity.json
 # The users and their profiles, a file for each user, and the plans: a client of the menu is a user with one profile.
 # Only darban-core users reads and writes them (internal/users); they are in each backup, as users/.
 USERS_DIR=/var/lib/darban/users
-# The agents' credit (G23): what the owner gives each agent, the cost of each plan, and the ledger of every change of a
-# balance. Only darban-core users writes it, under the users' lock; it is in each backup, as darban/credit.
-CREDIT_FILE=${USERS_DIR%/*}/credit.json
 # The events of the machine interface's events.since, beside the users: written by darban-core eventlog only.
 EVENTLOG_DIR=${USERS_DIR%/*}/events
 # The long-running jobs (G15): a file for each job, which only darban-core job reads and writes (internal/jobs).
@@ -248,9 +245,7 @@ ACT_CONFLICT=41
 ACT_NOT_FOUND=42
 ACT_PARTIAL=43
 ACT_UNAVAILABLE=44
-# G23: an agent's sale refused by their credit: the balance is short of the cost, or the cap on active users is full.
-ACT_SHORT=45
-ACT_CAP=46
+# 45 and 46 were used between two releases and are retired: no other meaning is given to them.
 ACTION_RC=0
 ACTION_RAW_RC=0
 # What darban user create gives the new user: the options of darban-core users create (a plan, or limits), which

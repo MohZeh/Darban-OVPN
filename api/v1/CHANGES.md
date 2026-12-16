@@ -259,3 +259,21 @@ the contract only grows (README.md).
   `update.rollback` is `data_format_newer` (DRB-UPD-201), raised now, when the version kept cannot read the data, `not_found`
   with `no_previous`, `conflict` with `change_waiting`, or `unavailable` with `restore_unfinished`.
 - No code is added. These are additions.
+- #227, the core sells nothing. The owner decided on 2026-12-16 that the core has one job, running the VPN server; a shop, a
+  bot and a web panel are programs of their own that use it (docs/design/core-boundary.md). What follows was never in a
+  release, and is removed now because nothing of `api/v1` is removed after `v1.1.0`. What another program can use again is
+  listed in docs/design/work-for-other-programs.md.
+  - Removed verbs, with their types and examples: `agents.credit_get`, `agents.credit_ledger`, `agents.credit_add`,
+    `agents.set_cap`, `agents.set_plans` and `buyers.create`, since selling and customers are a shop's; `telegram.link` and
+    `telegram.bind`, since which chat account is whose is the bot's; `panel.update`, since the panel updates itself.
+  - Removed roles: `agent`, `buyer` and `sales`. They were parts of a shop. The roles are `owner`, `operator` and `viewer`.
+  - Removed from the frame: `actor`, with its type, and the channel `telegram`. They were the bot's way in. A request that
+    has `actor` is refused as any unknown key is (`bad_request`). #134 gives every program a way in of its own.
+  - Removed fields: `telegram` of a person and of `persons.add`, for the same reason; `cost` of a plan, of `plans.create`
+    and of `plans.update`, since the shop keeps the price by the plan's ID; `owner` of a user and of `users.create`, since it
+    named an agent or a buyer.
+  - `users.addon` answers a `User`, as the other verbs of a user do, and no longer `Addon` with `cost` and `balance`: nobody
+    pays here. What it adds, and its checks, are the same.
+  - Codes: none is removed or renumbered. These are retired, never raised again and never used for something else:
+    `never_from_telegram` (DRB-AUTH-305), `link_expired` (DRB-PERS-202), `telegram_in_use` (DRB-PERS-203), the `not_found` of
+    the area CRED (DRB-CRED-204), `insufficient_credit` (DRB-CRED-301) and `agent_cap_reached` (DRB-CRED-302).

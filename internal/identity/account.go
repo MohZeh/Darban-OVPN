@@ -7,7 +7,7 @@ import (
 )
 
 // The ways internal/auth reaches a person's own password, TOTP and first sign-in code. Only that package calls them:
-// the verbs of the panel and the bot go through it, and these never return the secrets to anyone else.
+// the verbs of sign-in and of a person's account go through it, and these never return the secrets to anyone else.
 
 // Secrets is a copy of the person with id as the directory holds them now, their password hash, TOTP and first
 // sign-in code included. A person who is not there is ErrNotFound.
@@ -41,24 +41,6 @@ func (s *Store) BySetup(code string) (string, error) {
 		return "", ErrNotFound
 	}
 	return found, nil
-}
-
-// ByTelegram is the ID of the person who holds the Telegram account telegram: who writes through the bot (G8b). None
-// is ErrNotFound.
-func (s *Store) ByTelegram(telegram int64) (string, error) {
-	if telegram < 1 {
-		return "", ErrNotFound
-	}
-	d, err := load(s.Path)
-	if err != nil {
-		return "", err
-	}
-	for _, p := range d.Persons {
-		if p.Telegram == telegram {
-			return p.ID, nil
-		}
-	}
-	return "", ErrNotFound
 }
 
 // Account runs fn on the actor's own person, under the directory's lock, after the check of verb for req. When fn
