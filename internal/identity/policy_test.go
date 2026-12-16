@@ -17,7 +17,7 @@ var classes = map[string][]string{
 	// Owners only.
 	"owner": {"persons.add", "persons.set_role", "persons.disable", "persons.remove", "backup.download",
 		"backup.download_part", "backup.set_key",
-		"restore.upload", "restore.preview", "restore.run", "restore.resume", "restore.rollback", "update.run",
+		"restore.upload_part", "restore.upload", "restore.preview", "restore.run", "restore.resume", "restore.rollback", "update.run",
 		"update.rollback", "panel.update", "agents.set_cap", "agents.set_plans"},
 	"owner+sales": {"agents.credit_add"},
 	// Owners and operators only, always: the volume, duration, start and reset setters and the group actions among them.

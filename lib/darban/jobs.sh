@@ -69,6 +69,12 @@ job_args_ok() {
         restore.run)
             file=${1:-}
             if (( $# )); then shift; fi
+            # The machine interface names a file it uploaded, by its ID.
+            if [[ $file == --upload ]]; then
+                [[ ${1:-} =~ ^[0-9a-f]{32}$ ]] || { job_bad '--upload takes the ID of an uploaded backup.'; return 2; }
+                file=$RESTORE_UPLOADS/$1.tar
+                shift
+            fi
             while (( $# )); do
                 case $1 in
                     --ca-fingerprint) fingerprint=${2:-}; shift 2 || shift ;;
@@ -78,21 +84,35 @@ job_args_ok() {
             done
             valid_abs_path "$file" || { job_bad 'restore.run takes the opened backup, as a full path that starts with /.'; return 2; }
             fingerprint_hex "$fingerprint" >/dev/null || { job_bad 'restore.run needs --ca-fingerprint, the SHA-256 fingerprint of the CA the backup must hold.'; return 2; } ;;
+        restore.resume|restore.rollback)
+            # The machine interface says which restore it asks for, so no other is finished or undone.
+            if (( $# )) && [[ $# != 2 || $1 != --restore || ! $2 =~ ^[0-9A-Za-z]{1,40}$ ]]; then job_bad "$kind takes no argument."; return 2; fi ;;
         *) (( $# == 0 )) || { job_bad "$kind takes no argument."; return 2; } ;;
     esac
 }
 job_why_not() {
-    # job_why_not <kind>: for the machine interface only, in one word, why a job of the kind could not do anything now;
-    # nothing when it may, and while another job runs, which is "busy". The menu and the command line start the job, whose
-    # output says it.
-    [[ ${DARBAN_CALLER:-} == api && $1 == backup.now && -z $(job_core list --state running 2>/dev/null) ]] || return 0
-    if [[ -f $DARBAN_RESTORE_JOURNAL ]]; then printf 'restore_unfinished'
-    elif ! backup_recipient >/dev/null; then printf 'no_key'
-    elif ! command -v age >/dev/null; then printf 'no_age'; fi
+    # job_why_not <kind> [argument]...: for the machine interface only, why a job of the kind could not do anything now: the
+    # reason of its refusal and one word; nothing when it may, and while another job runs, which is "busy". The menu and
+    # the command line start the job, whose output says it.
+    [[ ${DARBAN_CALLER:-} == api && ( $1 == backup.now || $1 == restore.* ) ]] || return 0
+    [[ -z $(job_core list --state running 2>/dev/null) ]] || return 0
+    case $1 in
+        backup.now)
+            if [[ -f $DARBAN_RESTORE_JOURNAL ]]; then printf 'unavailable restore_unfinished'
+            elif ! backup_recipient >/dev/null; then printf 'unavailable no_key'
+            elif ! command -v age >/dev/null; then printf 'unavailable no_age'; fi ;;
+        restore.run)
+            if [[ -f $DARBAN_RESTORE_JOURNAL ]]; then printf 'unavailable restore_unfinished'
+            elif [[ ${2:-} == --upload ]] && ! restore_upload_file "$3" >/dev/null; then printf 'not_found upload_gone'; fi ;;
+        restore.resume|restore.rollback)
+            if [[ ! -f $DARBAN_RESTORE_JOURNAL || $(journal_value id) != "${3:-}" ]]; then printf 'not_found no_such_restore'
+            elif [[ $1 == restore.resume && $(restore_state) == undoing ]]; then printf 'conflict undoing'
+            elif [[ $1 == restore.rollback && $(restore_state) == committed ]]; then printf 'conflict committed'; fi ;;
+    esac
 }
 job_start() {
     # job_start <kind> [argument]...: the job is made and started; its ID is JOB_ID. 1: it was not started, and JOB_WHY
-    # says why: busy (another job runs), unavailable (with JOB_WORD, job_why_not), or error. 2: usage. The job lock is held
+    # says why: busy (another job runs), a reason of job_why_not, with its word in JOB_WORD, or error. 2: usage. The job lock is held
     # by darban-core only while the job is made, never here: the process of the job takes its own locks after this has returned. JOB_FOR and JOB_GEN are the
     # options --actor and --gen; darban-core checks the generation under the job lock, as ca_lock checks it (N30-08).
     local kind=$1 steps actor=root out rc=0
@@ -104,8 +124,8 @@ job_start() {
     elif [[ ${SUDO_USER:-} =~ ^[A-Za-z_][A-Za-z0-9_.-]{0,31}$ ]]; then
         actor=$SUDO_USER
     fi
-    JOB_ID='' JOB_WHY=error JOB_WORD=$(job_why_not "$kind")
-    if [[ -n $JOB_WORD ]]; then JOB_WHY=unavailable; fail "The job $kind cannot run now: $JOB_WORD."; return 1; fi
+    JOB_ID='' JOB_WHY=error JOB_WORD=$(job_why_not "$kind" "$@")
+    if [[ -n $JOB_WORD ]]; then JOB_WHY=${JOB_WORD% *} JOB_WORD=${JOB_WORD#* }; fail "The job $kind cannot run now: $JOB_WORD."; return 1; fi
     out=$(job_core new --kind "$kind" --actor "$actor" --gen "${JOB_GEN:-${DARBAN_GEN-}}" --installed "$SBIN_DIR/darban" --steps "$steps" 2>&1) || rc=$?
     if (( rc != 0 )); then
         case $out in
@@ -147,15 +167,20 @@ job_update() {
 job_do() {
     # job_do <kind> [argument]...: the action the kind stands for. It is the action of the menu and of the commands,
     # not a copy of it; a restore is the restore of "darban restore", with its journal.
-    local kind=$1
+    local kind=$1 file
     shift
+    if [[ $kind == restore.run && ${1:-} == --upload ]]; then
+        file=$(restore_upload_file "${2:-}") || { fail 'The uploaded backup is not there any more: upload it again. Nothing was changed.'; return "$ACT_NOT_FOUND"; }
+        shift 2
+        set -- "$file" "$@"
+    fi
     case $kind in
         geo.refresh) job_body act_update_lists ;;
         dns.refresh) job_body act_update_name_lists ;;
         backup.now) job_body act_backup_now ;;
         restore.run) job_body scr_restore_from "$@" --confirmed ;;
-        restore.resume) job_body act_restore_resume ;;
-        restore.rollback) job_body act_restore_rollback ;;
+        restore.resume) job_body act_restore_resume "${2:-}" ;;
+        restore.rollback) job_body act_restore_rollback "${2:-}" ;;
         # Gets it only: the links keep theirs until link_cert=letsencrypt (act_cert_get).
         cert.get) job_body act_cert_get ;;
         update.run) job_update "$@" ;;
@@ -185,9 +210,13 @@ job_run() {
     # Not registered with darban_tmp_register: the subshell of run_action removes what is, when it ends, and these are
     # read after it.
     JOB_RESULT_FILE=$(mktemp) && JOB_RC_FILE=$(mktemp) && JOB_OUT_FILE=$(mktemp) || { job_core fail --id "$id" --text 'No temporary file could be made.' --code internal; return 1; }
-    trap 'rm -f -- "$JOB_RESULT_FILE" "$JOB_RC_FILE" "$JOB_OUT_FILE"' EXIT
+    # An uploaded backup holds the CA key in the clear: it goes however the restore ends, before the end is written.
+    JOB_UPLOAD_FILE=''
+    if [[ $kind == restore.run && ${1:-} == --upload && ${2:-} =~ ^[0-9a-f]{32}$ ]]; then JOB_UPLOAD_FILE=$RESTORE_UPLOADS/$2.tar; fi
+    trap 'rm -f -- "$JOB_RESULT_FILE" "$JOB_RC_FILE" "$JOB_OUT_FILE" ${JOB_UPLOAD_FILE:+"$JOB_UPLOAD_FILE"}' EXIT
     { run_action job_do "$kind" "$@"; printf '%s' "$ACTION_RAW_RC" >"$JOB_RC_FILE"; } 2>&1 \
         | tee -- "$JOB_OUT_FILE" | job_core pump --id "$id" || true
+    if [[ -n $JOB_UPLOAD_FILE ]]; then rm -f -- "$JOB_UPLOAD_FILE"; fi
     rc=$(<"$JOB_RC_FILE") || rc=1
     [[ $rc =~ ^[0-9]{1,3}$ ]] || rc=1
     result=$(tr '\t\n' ' ;' <"$JOB_RESULT_FILE")

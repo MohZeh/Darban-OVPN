@@ -167,7 +167,7 @@ sudo darban expiring [--days N]
 | دستور | `kind` | محتوا |
 |---|---|---|
 | ‏`list --json` | ‏`list` | ‏`summary` (معتبر، باطل، منقضی، نزدیک به انقضا)، ‏`clients` (شناسه، نام، وضعیت، انقضا، روز مانده، آخرین دیدن، متصل بودن، پروفایل روی سرور، دلیل نشدن ابطال)، ‏`hidden`، ‏`pending` |
-| ‏`status --json` | ‏`status` | ‏`ok`، ‏`counts`، ‏`checks` (گروه، سطح، متن)، و `vpn_network`: ‏`cidr`، ‏`pool_size` (برای یک /24 برابر ۲۵۳)، ‏`connected` و `free` که اگر سرور نتواند بگوید چه کسی متصل است `null` هستند |
+| ‏`status --json` | ‏`status` | ‏`ok`، ‏`counts`، ‏`checks` (گروه، سطح، متن)، و `vpn_network`: ‏`cidr`، ‏`pool_size` (برای یک /24 برابر ۲۵۳)، ‏`connected` و `free` که اگر سرور نتواند بگوید چه کسی متصل است `null` هستند؛ و `restore`، یعنی بازیابیِ نیمه‌کاره: ‏`id`، ‏`state` ‏(`open`: می‌شود آن را تمام کرد یا برگرداند، ‏`committed`: فقط می‌شود تمامش کرد، ‏`undoing`: فقط می‌شود برگرداند) و زمان ساخت پشتیبان آن (`created`)، یا `null` |
 | ‏`expiring --json` | ‏`expiring` | ‏`days`، ‏`certificates`، ‏`users` |
 | دستورهایی که چیزی را تغییر می‌دهند | ‏`result` | ‏`status` (یکی از `ok`، ‏`partial`، ‏`failed`)، ‏`exit`، ‏`reason`، و `records` از آنچه انجام شد |
 

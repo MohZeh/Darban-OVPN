@@ -70,8 +70,15 @@ var Kinds = map[string][]string{
 	// lists and when it must be renewed.
 	"backup_key": {"fingerprint", "changed"},
 	"crl":        {"revoked", "next_update"},
-	// Why a command changed nothing, in one word, beside the reason of its document: restore_unfinished, no_key, no_age.
+	// Why a command changed nothing, in one word, beside the reason of its document: restore_unfinished, no_key, no_age,
+	// and those of act_restore_preview and job_why_not.
 	"why": {"word"},
+	// darban backup preview (G18): what a restore of an uploaded backup would put back: when it was made (seconds since
+	// the epoch, 0 when it does not say), by which version, the fingerprint of its CA, how many valid clients, users and
+	// persons it holds, and whether this server cannot know what was revoked after it (yes or no). And each profile that a
+	// user of it and another of this server both hold.
+	"restore_preview": {"created", "version?", "fingerprint", "clients", "users", "persons", "unverified"},
+	"clash":           {"profile"},
 	// darban settings (G16): a plan, with its expiry and its effects, and each line of its difference; a change applied,
 	// with the deadline of its confirmation; its end, confirmed or rolled back; and the change that waits, with the
 	// seconds left. sessions_cut is null when OpenVPN cannot say how many are connected; links_move says that links made

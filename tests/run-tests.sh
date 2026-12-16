@@ -12461,6 +12461,166 @@ test_g18_a_request_of_the_interface_never_finishes_a_restore() {
     mgr crl fix >/dev/null
     ok_if 'the command line finishes it first' test ! -e "$E/varlib/restore.journal"
 }
+g18_upload() {
+    # g18_upload <file>: a whole upload of the machine interface with the bytes of the file; prints the ID of its restore.
+    local id dir=$E/run/darban-restore
+    id=$(printf '%032x' "$(( RANDOM * 32768 + RANDOM + 1 ))")
+    mkdir -p "$dir" && chmod 700 "$dir" && cp "$1" "$dir/$id.tar" && chmod 600 "$dir/$id.tar" && printf '%s' "$id"
+}
+g18_why() { json_at 'd["reason"] + " " + d["records"][0]["fields"]["word"]' <<<"$1"; }
+test_g18_a_preview_of_an_uploaded_backup_changes_nothing() {
+    # What a restore would put back, by its own checks, with the CA named from outside; a backup that would be refused says
+    # why in one word, and names no client. Nothing on the server changes, and the upload stays for the restore.
+    local out rc fp id bad before wrong dir=$E/run/darban-restore
+    wrong=$(printf 'ab%.0s' {1..32})
+    backed_up_server
+    fp=$(ca_fp)
+    id=$(g18_upload "$E/backup.tar")
+    before=$(server_tree)
+    out=$(api_run backup preview --json --ca-fingerprint "$fp" -- "$id"); rc=$?
+    rc_is 'the preview' 0 "$rc"
+    [[ $(json_at 'd["command"] + " " + d["records"][0]["kind"] + " " + d["records"][0]["fields"]["unverified"]' <<<"$out") == 'backup preview restore_preview no' ]]; rc_is 'says that nothing after the backup is unknown' 0 "$?"
+    [[ $(json_at 'd["records"][0]["fields"]["fingerprint"]' <<<"$out") == "$fp" ]]; rc_is 'and whose CA it is' 0 "$?"
+    [[ $(json_at 'int(d["records"][0]["fields"]["created"]) > 1700000000' <<<"$out") == True ]]; rc_is 'and when it was made' 0 "$?"
+    has 'with as many clients as darban restore --check says' "$(json_at 'd["records"][0]["fields"]["clients"]' <<<"$out") valid" "$(restore_run --check "$E/backup.tar" --ca-fingerprint "$fp")"
+    [[ $(json_at 'd["records"][0]["fields"]["users"]' <<<"$out") == "$(tar -tf "$E/backup.tar" | grep -cE '^users/[0-9a-f]{32}\.json$')" ]]; rc_is 'and as many users as the archive holds' 0 "$?"
+    [[ $(json_at 'len(d["records"])' <<<"$out") == 1 ]]; rc_is 'and no clash' 0 "$?"
+    out=$(api_run backup preview --json --ca-fingerprint "$wrong" -- "$id"); rc_is 'another CA is refused' 1 "$?"
+    [[ $(g18_why "$out") == 'invalid other_ca' ]]; rc_is 'as that' 0 "$?"
+    printf 'not an archive\n' >"$E/bad.tar"
+    bad=$(g18_upload "$E/bad.tar")
+    out=$(api_run backup preview --json --ca-fingerprint "$fp" -- "$bad"); rc_is 'a file that is no backup is refused' 1 "$?"
+    [[ $(g18_why "$out") == 'invalid bad_backup' ]]; rc_is 'as that' 0 "$?"
+    out=$(api_run backup preview --json --ca-fingerprint "$fp" -- ffffffffffffffffffffffffffffffff); rc_is 'an upload that is not there' 1 "$?"
+    [[ $(g18_why "$out") == 'not_found upload_gone' ]]; rc_is 'is gone' 0 "$?"
+    api_run backup preview --json --ca-fingerprint "$fp" -- "$E/backup.tar" >/dev/null; rc_is 'a path is no upload' 2 "$?"
+    api_run backup preview --json --ca-fingerprint "$fp" -- "../darban-restore/$id" >/dev/null; rc_is 'nor is a way to one' 2 "$?"
+    api_run backup preview --json -- "$id" >/dev/null; rc_is 'and the CA must be named' 2 "$?"
+    [[ $(server_tree) == "$before" ]]; rc_is 'no file of the server changed' 0 "$?"
+    has 'no temporary folder is left' 'left 0' "left $(drill_leftovers)"
+    ok_if 'no journal' test ! -e "$E/varlib/restore.journal"
+    ok_if 'and the upload is still there' cmp -s "$E/backup.tar" "$dir/$id.tar"
+    # This server's users are made again, as another server's would be: the same client, held by another user.
+    rm -rf "$E/varlib/users"
+    menu '0\n' >/dev/null
+    out=$(api_run backup preview --json --ca-fingerprint "$fp" -- "$id"); rc_is 'a clash is shown, not refused' 0 "$?"
+    [[ $(json_at 'd["records"][0]["kind"] + " " + str(len([r for r in d["records"] if r["kind"] == "clash"]) > 0)' <<<"$out") == 'restore_preview True' ]]; rc_is 'with each profile' 0 "$?"
+    revoke_menu bob >/dev/null
+    out=$(api_run backup preview --json --ca-fingerprint "$fp" -- "$id"); rc_is 'a backup older than a revocation is refused' 1 "$?"
+    [[ $(g18_why "$out") == 'conflict older_than_ca' ]]; rc_is 'as that' 0 "$?"
+    lacks 'and the client is not named' bob "$out"
+    sed -i '1s/.*/# made by hand/' "$SERVER_CONF"
+    out=$(api_run backup preview --json --ca-fingerprint "$fp" -- "$id"); rc_is 'a server this tool did not set up' 1 "$?"
+    [[ $(g18_why "$out") == 'unavailable not_set_up' ]]; rc_is 'cannot be restored to' 0 "$?"
+}
+test_g18_a_restore_of_an_upload_is_a_job_that_deletes_it() {
+    local out fp id job gone=ffffffffffffffffffffffffffffffff dir=$E/run/darban-restore
+    backed_up_server
+    fp=$(ca_fp)
+    id=$(g18_upload "$E/backup.tar")
+    : > "$PKI/old-pki"
+    : > "$STUB_LOG"
+    out=$(api_run job start --json --actor person:0b8e4f2a -- restore.run --upload "$id" --ca-fingerprint "$fp"); rc_is 'the job starts' 0 "$?"
+    job=$(json_at 'd["records"][0]["fields"]["id"]' <<<"$out")
+    has 'in its own unit, with the ID' "job run $job restore.run --upload $id" "$(cat "$STUB_LOG")"
+    bash "$E/manager.sh" job run "$job" restore.run --upload "$id" --ca-fingerprint "$fp" >/dev/null 2>&1 </dev/null; rc_is 'it ends well' 0 "$?"
+    out=$(mgr job get "$job" --json)
+    has 'it is done' '"state":"done"' "$out"
+    has 'for the person who asked' '"actor":"person:0b8e4f2a"' "$out"
+    ok_if 'the backup is in place' test ! -e "$PKI/old-pki"
+    ok_if 'no journal is left' test ! -e "$E/varlib/restore.journal"
+    ok_if 'and the upload is deleted' test ! -e "$dir/$id.tar"
+    # One that is refused changes nothing, and deletes its upload too.
+    : > "$PKI/old-pki"
+    id=$(g18_upload "$E/backup.tar")
+    job=$(job_id_of "$(mgr job start restore.run --upload "$id" --ca-fingerprint "$(printf 'ab%.0s' {1..32})")")
+    bash "$E/manager.sh" job run "$job" restore.run --upload "$id" --ca-fingerprint "$(printf 'ab%.0s' {1..32})" >/dev/null 2>&1 </dev/null; rc_is 'a restore of another CA fails' 1 "$?"
+    has 'as a failure: nothing changed' '"state":"failed"' "$(mgr job get "$job" --json)"
+    ok_if 'nothing did' test -e "$PKI/old-pki"
+    ok_if 'and its upload is deleted' test ! -e "$dir/$id.tar"
+    # An upload that is gone: the interface starts no job, and a job that finds it gone says so.
+    out=$(api_run job start --json -- restore.run --upload "$gone" --ca-fingerprint "$fp"); rc_is 'without the upload no job starts' 1 "$?"
+    [[ $(g18_why "$out") == 'not_found upload_gone' ]]; rc_is 'for that reason' 0 "$?"
+    job=$(job_id_of "$(mgr job start restore.run --upload "$gone" --ca-fingerprint "$fp")")
+    bash "$E/manager.sh" job run "$job" restore.run --upload "$gone" --ca-fingerprint "$fp" >/dev/null 2>&1 </dev/null; rc_is 'a job whose upload is gone fails' 1 "$?"
+    has 'as not found' '"code":"not_found"' "$(mgr job get "$job" --json)"
+    mgr job start restore.run --upload "../$gone" --ca-fingerprint "$fp" >/dev/null; rc_is 'a path is no upload' 2 "$?"
+}
+test_g18_an_unfinished_restore_is_ended_by_its_id() {
+    # The status names the restore that stopped half way and what may end it; the jobs of the interface end that one only.
+    local out fp id first job journal=$E/varlib/restore.journal
+    backed_up_server
+    fp=$(ca_fp)
+    [[ $(json_at 'd["restore"]' <<<"$(cli_stdout status --json)") == None ]]; rc_is 'no restore is unfinished' 0 "$?"
+    out=$(api_run job start --json -- restore.resume --restore 2026121608000012345); rc_is 'none can be finished' 1 "$?"
+    [[ $(g18_why "$out") == 'not_found no_such_restore' ]]; rc_is 'since none is there' 0 "$?"
+    : > "$PKI/old-pki"
+    printf '2\n' | DARBAN_TEST_RESTORE_STOP=2 bash "$E/manager.sh" restore "$E/backup.tar" --ca-fingerprint "$fp" >/dev/null 2>&1; rc_is 'a restore stops half way' 99 "$?"
+    first=$(sed -n 's/^id=//p' "$journal")
+    out=$(cli_stdout status --json)
+    [[ $(json_at 'd["restore"]["id"] + " " + d["restore"]["state"] + " " + str(d["restore"]["created"] > 1700000000)' <<<"$out") == "$first open True" ]]; rc_is 'the status has its ID, its state and the time of its backup' 0 "$?"
+    id=$(g18_upload "$E/backup.tar")
+    out=$(api_run job start --json -- restore.run --upload "$id" --ca-fingerprint "$fp"); rc_is 'no other restore starts' 1 "$?"
+    [[ $(g18_why "$out") == 'unavailable restore_unfinished' ]]; rc_is 'while it is there' 0 "$?"
+    out=$(api_run job start --json -- restore.rollback --restore "${first}9"); rc_is 'another ID undoes nothing' 1 "$?"
+    [[ $(g18_why "$out") == 'not_found no_such_restore' ]]; rc_is 'since it is not this one' 0 "$?"
+    mgr job start restore.rollback --restore ../x >/dev/null; rc_is 'nor does a path' 2 "$?"
+    out=$(api_run job start --json -- restore.rollback --restore "$first"); rc_is 'its own ID starts the job' 0 "$?"
+    job=$(json_at 'd["records"][0]["fields"]["id"]' <<<"$out")
+    bash "$E/manager.sh" job run "$job" restore.rollback --restore "$first" >/dev/null 2>&1 </dev/null; rc_is 'which undoes it' 0 "$?"
+    has 'and is done' '"state":"done"' "$(mgr job get "$job" --json)"
+    ok_if 'the CA is as it was' test -e "$PKI/old-pki" -a ! -e "$journal"
+    # Another restore began since: a job that names the first one leaves it alone.
+    printf '2\n' | DARBAN_TEST_RESTORE_STOP=2 bash "$E/manager.sh" restore "$E/backup.tar" --ca-fingerprint "$fp" >/dev/null 2>&1; rc_is 'another restore stops half way' 99 "$?"
+    id=$(sed -n 's/^id=//p' "$journal")
+    [[ $id != "$first" ]]; rc_is 'with an ID of its own' 0 "$?"
+    cp "$journal" "$E/journal.saved"
+    job=$(job_id_of "$(mgr job start restore.resume --restore "$first")")
+    bash "$E/manager.sh" job run "$job" restore.resume --restore "$first" >/dev/null 2>&1 </dev/null; rc_is 'the job of the first one fails' 1 "$?"
+    has 'as a conflict' '"code":"conflict"' "$(mgr job get "$job" --json)"
+    cmp -s "$journal" "$E/journal.saved"; rc_is 'and nothing moved' 0 "$?"
+    # What cannot be done any more is refused before a job is made.
+    sed -i 's/^state=.*/state=undoing/' "$journal"
+    out=$(api_run job start --json -- restore.resume --restore "$id"); rc_is 'one being undone is not finished' 1 "$?"
+    [[ $(g18_why "$out") == 'conflict undoing' ]]; rc_is 'for that reason' 0 "$?"
+    [[ $(json_at 'd["restore"]["state"]' <<<"$(cli_stdout status --json)") == undoing ]]; rc_is 'as the status says' 0 "$?"
+    sed -i 's/^state=.*/state=cleanup/' "$journal"
+    out=$(api_run job start --json -- restore.rollback --restore "$id"); rc_is 'one that is done is not undone' 1 "$?"
+    [[ $(g18_why "$out") == 'conflict committed' ]]; rc_is 'for that reason' 0 "$?"
+    [[ $(json_at 'd["restore"]["state"]' <<<"$(cli_stdout status --json)") == committed ]]; rc_is 'as the status says' 0 "$?"
+    cp "$E/journal.saved" "$journal"
+    out=$(api_run job start --json -- restore.resume --restore "$id"); rc_is 'the job that finishes it starts' 0 "$?"
+    job=$(json_at 'd["records"][0]["fields"]["id"]' <<<"$out")
+    bash "$E/manager.sh" job run "$job" restore.resume --restore "$id" >/dev/null 2>&1 </dev/null; rc_is 'and ends well' 0 "$?"
+    ok_if 'the backup is in place' test ! -e "$PKI/old-pki" -a ! -e "$journal"
+}
+test_g18_the_sweep_deletes_what_a_restore_left() {
+    # An upload past its time goes; the folder of a restore that was killed, which holds a CA key, after a day, and only
+    # while no restore is unfinished and none runs as a job.
+    local dir=$E/run/darban-restore old=$E/varlib/.restore-stage.AAAAAAAA new=$E/varlib/.restore-stage.BBBBBBBB drill=$E/varlib/.drill.CCCCCCCC job f
+    mkdir -p "$dir" "$old/files" "$new/files" "$drill/files"
+    for f in a.part b.part c.tar d.tar; do printf 'x\n' >"$dir/$f"; done
+    touch -d '20 minutes ago' "$dir/a.part" "$dir/d.tar"
+    touch -d '70 minutes ago' "$dir/c.tar"
+    touch -d '2 days ago' "$old"
+    touch -d '2 hours ago' "$drill" "$new"
+    printf 'id=1\nstage=%s\nstate=swapping\n' "$old" >"$E/varlib/restore.journal"
+    mgr sweep >/dev/null
+    ok_if 'an upload that stopped is deleted' test ! -e "$dir/a.part"
+    ok_if 'one that still comes is not' test -e "$dir/b.part"
+    ok_if 'a whole one nobody restored is deleted' test ! -e "$dir/c.tar"
+    ok_if 'a whole one within its hour is not' test -e "$dir/d.tar"
+    ok_if 'the folder of a drill that was killed is deleted' test ! -e "$drill"
+    ok_if 'the folder of an unfinished restore stays' test -d "$old"
+    rm -f "$E/varlib/restore.journal"
+    job=$(job_core_t new --kind restore.run --actor root --gen '' --steps 4)
+    mgr sweep >/dev/null
+    ok_if 'and while a restore job is live' test -d "$old"
+    job_core_t fail --id "$job" --text 'stopped'
+    mgr sweep >/dev/null
+    ok_if 'then it is deleted' test ! -e "$old"
+    ok_if 'and one of today stays: it may wait for an answer' test -d "$new"
+}
 
 # RUN_TESTS_EXTRA=<file>: more tests, for Lint's checks of this runner itself.
 # shellcheck source=/dev/null  # The file is named only at run time.

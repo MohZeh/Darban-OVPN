@@ -20,6 +20,16 @@ type StatusDoc struct {
 	Checks    []StatusCheck `json:"checks"`
 	// Network is null when server.conf names no single /24 for the VPN.
 	Network *Network `json:"vpn_network"`
+	// Restore is a restore that stopped half way; null when there is none.
+	Restore *Restore `json:"restore"`
+}
+
+// Restore is an unfinished restore: its ID; its state, open (it can be finished or undone), committed (only finished)
+// or undoing (only undone); and when its backup was made, 0 when that is not known.
+type Restore struct {
+	ID      string `json:"id"`
+	State   string `json:"state"`
+	Created int64  `json:"created"`
 }
 
 // StatusCounts counts the checks by their level.
@@ -50,8 +60,8 @@ type Network struct {
 // PoolSize of a /24: 254 hosts, less the server's own address.
 const PoolSize = 253
 
-// Status reads the records of act_health ("check GROUP LEVEL TEXT", and "network CIDR CONNECTED|-") and writes the
-// document. A record it does not know, or that does not fit, fails it, and nothing is written.
+// Status reads the records of act_health ("check GROUP LEVEL TEXT", "network CIDR CONNECTED|-", and "restore ID STATE
+// CREATED" while one is unfinished) and writes the document. A record it does not know, or that does not fit, fails it, and nothing is written.
 func Status(r io.Reader, w io.Writer, now int64) error {
 	doc := StatusDoc{Version: Version, Kind: "status", Generated: now, Checks: []StatusCheck{}}
 	scanner := bufio.NewScanner(r)
@@ -90,6 +100,12 @@ func Status(r io.Reader, w io.Writer, now int64) error {
 				net.Connected, net.Free = &c, &free
 			}
 			doc.Network = net
+		case f[0] == "restore" && len(f) == 4:
+			created, err := strconv.ParseInt(f[3], 10, 64)
+			if err != nil || created < 0 || f[1] == "" || f[2] != "open" && f[2] != "committed" && f[2] != "undoing" {
+				return fmt.Errorf("record %d: not an unfinished restore", n)
+			}
+			doc.Restore = &Restore{ID: f[1], State: f[2], Created: created}
 		default:
 			return fmt.Errorf("record %d: not a record of the status", n)
 		}

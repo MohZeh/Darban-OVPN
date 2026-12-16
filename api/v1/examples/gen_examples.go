@@ -35,6 +35,11 @@ const (
 	jobID    = "2c4e6a8b0d1f43e5a7c9b1d3f5e7a9c2"
 	now      = int64(1796083200) // 2026-12-01 00:00 UTC
 	gib      = uint64(1 << 30)
+
+	uploadID  = "9c1e3a5b7d94f0a2c4e6b8d0f2a4c6e8"
+	restoreID = "5e7a9c1b3d54f6a8c0e2b4d6f8a0c2e1"
+	// An unfinished restore has an ID of its own, which status gives.
+	unfinished = "2026120100004221734"
 )
 
 func ptr[T any](v T) *T { return &v }
@@ -164,12 +169,14 @@ var examples = map[string]ex{
 		v1.DownloadPart{Download: "d8f0b2d4f6a84c0e2a4c6e8f0b2d4f61", Size: 22, Data: []byte("age-encryption.org/v1\n")}},
 	"backup.set_key": {v1.BackupSetKeyParams{PublicKey: "age1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs3290gq"},
 		v1.BackupKey{Fingerprint: "SHA256:3f9a0c1e5b7d", Changed: now}},
-	"restore.upload": {v1.RestoreUploadParams{Upload: "u9c1e3a5b7d94f0a2c4e6b8d0f2a4c6e"}, v1.RestoreRef{Restore: "r5e7a9c1b3d54f6a8c0e2b4d6f8a0c2e"}},
-	"restore.preview": {restoreConfirm, v1.RestorePreview{Restore: "r5e7a9c1b3d54f6a8c0e2b4d6f8a0c2e", Created: now - 86400,
-		Version: "1.1.0", CAFingerprint: caFingerprint, Clients: 41, Users: 38, Persons: 3, Clashes: []string{}}},
-	"restore.run":      {restoreConfirm, job},
-	"restore.resume":   {v1.RestoreRef{Restore: "r5e7a9c1b3d54f6a8c0e2b4d6f8a0c2e"}, job},
-	"restore.rollback": {v1.RestoreRef{Restore: "r5e7a9c1b3d54f6a8c0e2b4d6f8a0c2e"}, job},
+	"restore.upload_part": {v1.UploadPartParams{Upload: uploadID, Offset: 2097152, Size: 2097158, Data: []byte("\x00\x00\x00\x00\x00\x00")},
+		v1.UploadPart{Upload: uploadID, Received: 2097158, Expires: now + 900}},
+	"restore.upload": {v1.RestoreUploadParams{Upload: uploadID, Size: 2097158, SHA256: sha}, v1.RestoreRef{Restore: restoreID}},
+	"restore.preview": {restoreConfirm, v1.RestorePreview{Restore: restoreID, Created: now - 86400,
+		Version: "1.1.0", CAFingerprint: caFingerprint, Clients: 41, Users: 38, Persons: 3, Clashes: []string{}, Unverified: true}},
+	"restore.run":      {v1.RestoreRunParams{RestoreConfirmParams: restoreConfirm, AcceptUnverified: true}, job},
+	"restore.resume":   {v1.RestoreRef{Restore: unfinished}, job},
+	"restore.rollback": {v1.RestoreRef{Restore: unfinished}, job},
 	"update.list": {v1.NoParams{}, v1.Updates{Current: "1.1.0", Offered: []v1.Release{{Version: "1.1.1", Published: now - 7200}},
 		Previous: &v1.Previous{Version: "1.0.1", Possible: false, Code: "DRB-UPD-201"}}},
 	"update.run":      {v1.VersionParams{Version: "1.1.1"}, job},
@@ -271,10 +278,10 @@ var examples = map[string]ex{
 
 const (
 	sha           = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
-	caFingerprint = "SHA256:4A:9C:1E:77:0B:D2:5F:83:C6:21:9A:E0:3B:58:F4:12:6D:A7:B9:0E:45:C3:8F:72:1D:E6:94:2B:5A:C8:07:F1"
+	caFingerprint = "4A:9C:1E:77:0B:D2:5F:83:C6:21:9A:E0:3B:58:F4:12:6D:A7:B9:0E:45:C3:8F:72:1D:E6:94:2B:5A:C8:07:F1"
 )
 
-var restoreConfirm = v1.RestoreConfirmParams{RestoreRef: v1.RestoreRef{Restore: "r5e7a9c1b3d54f6a8c0e2b4d6f8a0c2e"},
+var restoreConfirm = v1.RestoreConfirmParams{RestoreRef: v1.RestoreRef{Restore: restoreID},
 	CAFingerprint: caFingerprint}
 
 var granted = v1.Granted{Session: "s1d3f5a7c9e14b2d", Token: "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu", Person: ownerID, Expires: now + 1800}

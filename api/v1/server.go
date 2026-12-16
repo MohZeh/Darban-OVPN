@@ -10,7 +10,24 @@ type ServerStatus struct {
 	Counts  StatusCounts  `json:"counts"`
 	Checks  []StatusCheck `json:"checks"`
 	Network *VPNNetwork   `json:"vpn_network"`
+	// Restore is a restore that stopped half way, whoever began it, and null when there is none.
+	Restore *UnfinishedRestore `json:"restore"`
 }
+
+// UnfinishedRestore is a restore that stopped half way. ID is what restore.resume and restore.rollback take, and Created
+// is when its backup was made, 0 when that is not known. State is one of the Restore... words.
+type UnfinishedRestore struct {
+	ID      string `json:"id"`
+	State   string `json:"state"`
+	Created int64  `json:"created"`
+}
+
+// The states of a restore that stopped half way: what may end it.
+const (
+	RestoreOpen      = "open"      // restore.resume finishes it, or restore.rollback undoes it
+	RestoreCommitted = "committed" // the server runs with what was restored: only restore.resume, which cleans up
+	RestoreUndoing   = "undoing"   // its undoing stopped half way: only restore.rollback
+)
 
 // StatusCounts counts the checks by level.
 type StatusCounts struct {
@@ -422,9 +439,37 @@ type BackupKey struct {
 	Changed     int64  `json:"changed"`
 }
 
-// RestoreUploadParams are restore.upload's: the ID of darban-pki.tar as the way in received it.
+// UploadPartSize is the most bytes one restore.upload_part carries, before base64, and MaxUpload the most of the whole
+// file.
+const (
+	UploadPartSize = 512 << 10
+	MaxUpload      = 32 << 20
+)
+
+// UploadPartParams are restore.upload_part's: the bytes of darban-pki.tar from Offset, at most UploadPartSize of them, in
+// base64. The first part has Offset 0 and no Upload: it begins an upload, in place of one the same person had. Every
+// other part names the Upload and starts at Received. Size is that of the whole file, the same in each part.
+type UploadPartParams struct {
+	Upload string `json:"upload,omitempty"`
+	Offset int64  `json:"offset"`
+	Size   int64  `json:"size"`
+	Data   []byte `json:"data"`
+}
+
+// UploadPart is restore.upload_part's result: the upload, how many bytes of it are here, where the next part starts, and
+// when it is dropped unless another part comes.
+type UploadPart struct {
+	Upload   string `json:"upload"`
+	Received int64  `json:"received"`
+	Expires  int64  `json:"expires"`
+}
+
+// RestoreUploadParams are restore.upload's: the upload, every byte of which restore.upload_part received, with the size
+// and the SHA-256 (64 hexadecimal digits) of the file it was made of.
 type RestoreUploadParams struct {
 	Upload string `json:"upload"`
+	Size   int64  `json:"size"`
+	SHA256 string `json:"sha256"`
 }
 
 // RestoreRef names one restore.
@@ -432,14 +477,25 @@ type RestoreRef struct {
 	Restore string `json:"restore"`
 }
 
-// RestoreConfirmParams are restore.preview's and restore.run's: the CA fingerprint, typed by the owner.
+// RestoreConfirmParams are restore.preview's, and the first of restore.run's: the SHA-256 fingerprint of the CA the
+// backup must hold, typed by the owner: 64 hexadecimal digits in either case, with or without colons, and with or without
+// "SHA256:" before them.
 type RestoreConfirmParams struct {
 	RestoreRef
 	CAFingerprint string `json:"ca_fingerprint"`
 }
 
+// RestoreRunParams are restore.run's. AcceptUnverified is the owner's yes to a restore whose preview says Unverified; one
+// without it is refused.
+type RestoreRunParams struct {
+	RestoreConfirmParams
+	AcceptUnverified bool `json:"accept_unverified,omitempty"`
+}
+
 // RestorePreview is what a restore would put back, before anything changes. Clashes are the profiles a user of the
-// backup and another of this server would both hold: a restore with any is refused (profile_clash).
+// backup and another of this server would both hold: a restore with any is refused (profile_clash). Unverified: this
+// server cannot know what was issued or revoked after the backup, so a certificate revoked since could connect again;
+// restore.run needs AcceptUnverified.
 type RestorePreview struct {
 	Restore       string   `json:"restore"`
 	Created       int64    `json:"created"`
@@ -449,6 +505,7 @@ type RestorePreview struct {
 	Users         int      `json:"users"`
 	Persons       int      `json:"persons"`
 	Clashes       []string `json:"clashes"`
+	Unverified    bool     `json:"unverified"`
 }
 
 // Release is a version of Darban or of the panel that the official release offers. RaisesDataFormat: going back

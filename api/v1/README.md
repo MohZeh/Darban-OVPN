@@ -12,7 +12,8 @@ until `v1.1.0`, then the tag.
 Decided by the owner on 2026-12-06:
 
 - **Until `v1.1.0`,** an existing field, type or verb may still change. Each change is written in
-  [CHANGES.md](CHANGES.md), with its date and the reason, and agreed with the panel before it merges.
+  [CHANGES.md](CHANGES.md), with its date and the reason. The core decides, and every program that connects (a web panel, a
+  bot) follows it; no change waits for one of them (the owner, 2026-12-16).
 - **An error code is never reused,** before or after `v1.1.0`. A code never changes its name, a row of the table is
   never removed, and a number is never used again. The table only grows.
 - **From `v1.1.0` on,** nothing that exists changes: no field, type, verb, name or meaning. The contract only grows,

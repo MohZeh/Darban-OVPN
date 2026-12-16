@@ -176,6 +176,7 @@ var table = []verb{
 	v("backup.download", "G18", ScopeAdmin, "owner"),
 	v("backup.download_part", "G18", ScopeAdmin, "owner"),
 	v("backup.set_key", "G18", ScopeAdmin, "owner", "no-bot", "recheck"),
+	v("restore.upload_part", "G18", ScopeAdmin, "owner", "no-bot"),
 	v("restore.upload", "G18", ScopeAdmin, "owner", "no-bot"),
 	v("restore.preview", "G18", ScopeAdmin, "owner", "no-bot"),
 	v("restore.run", "G18", ScopeAdmin, "owner", "no-bot"),
@@ -277,9 +278,10 @@ var built = map[string]bool{
 	// that refresh the lists.
 	"settings.plan": true, "settings.apply": true, "settings.confirm": true, "settings.pending": true, "cert.get": true,
 	"settings.get": true, "settings.set": true, "dns.lists": true, "dns.refresh": true, "geo.refresh": true,
-	// G18: the backups, their key, and the blocklist.
+	// G18: the backups, their key, the blocklist, and the restore.
 	"backup.now": true, "backup.list": true, "backup.download": true, "backup.download_part": true, "backup.set_key": true,
-	"crl.fix": true,
+	"crl.fix": true, "restore.upload_part": true, "restore.upload": true, "restore.preview": true, "restore.run": true,
+	"restore.resume": true, "restore.rollback": true,
 }
 
 var byName = func() map[string]*verb {

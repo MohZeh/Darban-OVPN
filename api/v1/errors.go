@@ -138,7 +138,7 @@ var Errors = []ErrorDef{
 
 	// BAK.
 	{"profile_clash", "DRB-BAK-201", "a profile would be held by a user of this server and by another of the backup; nothing was changed",
-		[]string{"darban-core users merge-check: a clash record (#199)"}},
+		[]string{"darban-core users merge-check: a clash record (#199)", "internal/api.ErrProfileClash"}},
 	{NotFound, "DRB-BAK-204", "no such backup, upload or restore", []string{"internal/identity.ErrNotFound"}},
 
 	// UPD.

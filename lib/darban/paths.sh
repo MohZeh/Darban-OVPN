@@ -43,6 +43,9 @@ CREDIT_FILE=${USERS_DIR%/*}/credit.json
 EVENTLOG_DIR=${USERS_DIR%/*}/events
 # The long-running jobs (G15): a file for each job, which only darban-core job reads and writes (internal/jobs).
 JOBS_DIR=/var/lib/darban/jobs
+# The opened backup the machine interface uploads for a restore, in memory: <ID>.part while it comes, <ID>.tar once it is
+# whole. darban-core api writes it (internal/api/uploads.go); the restore job, the sweep and a reboot delete it.
+RESTORE_UPLOADS=/run/darban-restore
 # A change of settings that waits for its confirmation (G16): the plans, the pending change with the files it replaced,
 # and the outcomes of the last changes (lib/darban/change.sh, docs/design/plan-apply-confirm.md).
 CHANGE_DIR=/var/lib/darban/settings

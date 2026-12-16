@@ -16,7 +16,8 @@ interface are wired to it in G8b and G8c.
 | `cert.get` | `act_cert_get`: gets this tool's Let's Encrypt certificate, or renews it when it is due, and keeps it ready; the links keep theirs | 3: the client is made ready, Let's Encrypt is asked, it is ready |
 | `update.run [version]` | `act_update_install`, for the latest release when no version is given | 1 |
 | `restore.run FILE --ca-fingerprint SHA256 [--accept-unverified]` | `scr_restore_from`, as `darban restore` runs it | 4: the backup is checked, the new folders are staged, the swaps and the commit, the cleanup |
-| `restore.resume`, `restore.rollback` | `act_restore_resume`, `act_restore_rollback` | 1 |
+| `restore.run --upload ID --ca-fingerprint SHA256 [--accept-unverified]` | the same, of a backup the machine interface uploaded; the upload is deleted however the job ends | 4 |
+| `restore.resume`, `restore.rollback` `[--restore ID]` | `act_restore_resume`, `act_restore_rollback`; with an ID, of that restore and no other | 1 |
 
 A job runs an existing `act_` function. It is not a copy of its logic: the menu, the commands and the jobs share one.
 The restore job is the restore of `darban restore`, with its checks, its journal (`restore.journal`) and its rollback;
@@ -124,6 +125,9 @@ same screens and texts as before; its refusal is now a failure there too, and re
      in the middle of a job and reads `done` afterwards, and the lock-order test says the runner never mentions `ca_lock`.
    - A restore job is the restore that exists, with its journal. A restore that stops half way leaves its journal, and
      `restore.resume` and `restore.rollback` are jobs of the same code as `darban restore --resume` and `--rollback`.
+     The text of an interrupted restore job says to look at the status, which names the unfinished restore.
+   - What a killed restore leaves is deleted by `darban sweep` (`restore_sweep`): its stage, which holds the CA key, after
+     a day, under the CA lock, and only while there is no journal and no restore job that is queued or running.
 6. **The order of the locks is one, written below, and is checked by `test_locks_nest_in_one_order_and_never_twice`.**
 
 ## The order of the locks
@@ -156,7 +160,9 @@ Taken in this order, never the other way round, and never twice in a process:
    takes it and nothing else, and nothing run under it takes any lock above.
 7. **The panel's sessions and the stores of the machine interface** (G8b, `docs/design/machine-api.md`):
    `sessions.json.lock` beside the identity directory, and `access.json.lock`, `rate.json.lock`, `requests.json.lock`,
-   `downloads.json.lock` and `audit.jsonl.lock` in `/var/lib/darban/api`. Each is held for one read and one write of its own file, with no
+   `downloads.json.lock` and `audit.jsonl.lock` in `/var/lib/darban/api`, and `upload.json.lock` in
+   `/run/darban-restore`. Each is held for one read and one write of its own file (that of the upload also while one part is
+   written, or the whole is read once), with no
    other lock taken under it, and never while a verb runs: a request running is the state `pending` of its request
    ID, not a held lock. A restore takes the sessions' lock inside the CA lock, to end every session (B4-04).
 
