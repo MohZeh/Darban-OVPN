@@ -1,7 +1,8 @@
 # Changes to the contract
 
 Until `v1.1.0`, every change to something that already exists in `api/v1` is written here: the date, what changed,
-why, and that the panel agreed. Additions are written here too. After `v1.1.0` the contract only grows (README.md).
+and why. The core decides, and every program that connects follows. Additions are written here too. After `v1.1.0`
+the contract only grows (README.md).
 
 ## 2026-12-06
 
@@ -14,7 +15,7 @@ why, and that the panel agreed. Additions are written here too. After `v1.1.0` t
   panel's to raise when the socket does not answer. `bad_request` (DRB-CORE-101) also covers a request whose parts do
   not fit the way it came in (a session sent by the bot, an actor sent by the panel, a password again with a verb
   that does not need it, a command of the SSH client). `Response.Until` is also set by `request_pending`. No code,
-  name or type changed. These are additions; the panel's agreement is asked in the pull request.
+  name or type changed. These are additions.
 - G8c (#148), the verbs: one code is added, `not_servable` (DRB-USER-206), for a profile no route hands out because
   its user is suspended or the profile is not active (H4); `user_expired` (DRB-USER-201) is raised now, by
   `internal/users.ErrEnded`, for a user whose days have ended. `engine_busy`, `engine_unreachable` and
@@ -23,8 +24,7 @@ why, and that the panel agreed. Additions are written here too. After `v1.1.0` t
   G8c has no transport of its own and shows the server's. `events.since` gives `next`, the last sequence number it
   examined, so the next call starts after it even when no event of that page was the caller's. Every session, event
   and usage record carries `node` (`local`) and `engine` (`openvpn`). A revoke whose CRL was not published is
-  `partial`, never `failed` (B4-05). No code, name or type changed. These are additions; the panel's agreement is
-  asked in the pull request.
+  `partial`, never `failed` (B4-05). No code, name or type changed. These are additions.
 
 ## 2026-12-07
 
@@ -32,7 +32,7 @@ why, and that the panel agreed. Additions are written here too. After `v1.1.0` t
   queued or running when the server restarted, or whose process ended without saying how, is read as `interrupted`,
   never as `done`. A reader that knew four states sees a value it did not know, so a panel treats any state but
   `queued` and `running` as the end of the job. No field of `Job` changed. The row `busy` (DRB-CORE-201) is raised
-  now, by `internal/jobs.ErrBusy`; its code and meaning are the same. This is an addition; the panel's agreement is asked in the pull request.
+  now, by `internal/jobs.ErrBusy`; its code and meaning are the same. This is an addition.
 - G16 (#123), plan, apply and confirm: `plan_stale` (DRB-NET-202) and `confirm_expired` (DRB-NET-203) are raised
   now, by `darban settings apply` and `darban settings confirm`, and `port_in_use` (DRB-NET-201) by a plan of a port
   another program holds; their codes and meanings are the same, only their "reserved" notes changed. `SettingsPlan`'s
@@ -49,7 +49,7 @@ why, and that the panel agreed. Additions are written here too. After `v1.1.0` t
   interface; their codes and meanings are the same. `dns.lists` gives each list's `kind`, `downloaded` or `own`.
   `dns.refresh` refreshes every list that is on and refuses a request that names lists (`invalid`). No code is added
   or reused. The keys of the examples changed to match the schema. These are additions, except `sessions_cut`, whose
-  type widens; the panel's agreement is asked in the pull request.
+  type widens.
 
 ## 2026-12-10
 
@@ -62,8 +62,7 @@ why, and that the panel agreed. Additions are written here too. After `v1.1.0` t
   was opened (`auth.setup`, with an empty `token`). These answers were `internal`, or, for an open connection, `ok`.
 - The `request_id` of a request that ended with `outcome` answers `request_pending` without `until`. `request_id_used`
   also covers a request whose response is not kept any more, and `unavailable` a server with too many requests whose end
-  is not known. No code, name or type changed, and no status is added. The panel's agreement is asked in the pull
-  request.
+  is not known. No code, name or type changed, and no status is added.
 - `port_share` (follow-up to #123 and #124) is a setting: `settings.get` shows it, `yes` or `no`, and `settings.plan`
   takes it, in group 3. `SettingsPlan` gains two optional fields, `links_open`, the links open now, and `links_move`, true
   when the change gives links another address, so that those open now may stop opening. `Pending` gains `links_move`: a
@@ -71,8 +70,7 @@ why, and that the panel agreed. Additions are written here too. After `v1.1.0` t
 - `Setting`'s `restart` is now false for `link_port`, `server_address` and `tcp_mss`, and the `sessions_cut` of a plan of
   these alone is 0: OpenVPN does not restart for them any more. `port_in_use` and `unavailable` can now also answer
   `settings.apply`, when a port was taken or the certificate ended after the plan was made, and `settings.confirm` is
-  `partial` when what starts the link page at boot is left in neither state. No code, name or type changed. The panel's
-  agreement is asked in the pull request.
+  `partial` when what starts the link page at boot is left in neither state. No code, name or type changed.
 - `link_cert` (follow-up to #123 and #124) is a setting: where the certificate of the link page comes from,
   `letsencrypt` (the one this tool got), `tool` (one another tool got on the server), `own` (the owner's own files, given
   once over SSH) or `self` (self-signed). `settings.plan` takes it, in group 3, with `restart` false. It takes no path, and
@@ -83,7 +81,7 @@ why, and that the panel agreed. Additions are written here too. After `v1.1.0` t
   `unavailable`, and by `settings.apply` when it stopped being so after the plan was made.
 - `SettingsPlan` gains the optional `cert_mismatch`: the plan changes `server_address`, and the certificate of the link
   page is not for the new address. A plan's `where` may now be `links` too, with the fields `link_cert`, `valid_until` and
-  `certificate`. No code, name or type changed. The panel's agreement is asked in the pull request.
+  `certificate`. No code, name or type changed.
 - `cert.get` (follow-up to #122, #123 and #124) is a verb: no parameter, a `JobRef`, as `dns.refresh`. Its job gets this
   tool's Let's Encrypt certificate for the server address, or renews it when it is due, and keeps it ready; the links keep
   theirs until `link_cert=letsencrypt` is planned, applied and confirmed. Its scope is `network` and its roles owner and
@@ -96,7 +94,7 @@ why, and that the panel agreed. Additions are written here too. After `v1.1.0` t
   server counts); when `failed`, `reason`: `port_80_taken` (code `conflict`), `unreachable`, `rate_limited` (with
   `retry_after`, an epoch, when Let's Encrypt gave it), `client_install`, `time_out`, `no_address` or `not_kept` (the
   others are `unavailable`). Show any other word as a failure without a reason. The refusal of `link_cert=letsencrypt`
-  now also names `cert.get`. No code, name or type changed. The panel's agreement is asked in the pull request.
+  now also names `cert.get`. No code, name or type changed.
 
 ## 2026-12-13
 
@@ -105,8 +103,7 @@ why, and that the panel agreed. Additions are written here too. After `v1.1.0` t
   `failed` now means that nothing was changed. `jobs.list` filters by it, and a panel already treats any state but
   `queued` and `running` as the end. `Job` gains the optional `actor`: who started it, `root`, `person:ID`,
   `service:NAME`, or for a job of the command line the user that ran sudo. A job asked for while the tool was being
-  updated is refused (`internal`), as the other writers refuse it. No code, name or type changed. These are additions;
-  the panel's agreement is asked in the pull request.
+  updated is refused (`internal`), as the other writers refuse it. No code, name or type changed. These are additions.
 
 ## 2026-12-14
 
@@ -119,8 +116,7 @@ why, and that the panel agreed. Additions are written here too. After `v1.1.0` t
   agent or other units is `conflict`. `insufficient_credit` (DRB-CRED-301) and `agent_cap_reached` (DRB-CRED-302) are
   now raised by the store (`internal/users`); the verbs that sell come next. A credit file that is full answers
   `unavailable`. `CreditEntry`'s `by` is `root`, `sales` or a person's ID. A person who is not an agent has no credit:
-  `not_found` (DRB-CRED-204). No code, name or type changed. These are additions; the panel's agreement is asked in the
-  pull request.
+  `not_found` (DRB-CRED-204). No code, name or type changed. These are additions.
 
   ```json
   {"verb": "agents.credit_add", "request_id": "order-20261214-1", "actor": {"service": "sales"},
@@ -147,7 +143,7 @@ why, and that the panel agreed. Additions are written here too. After `v1.1.0` t
   `profiles.add` adds one: one that could not be added is a `partial` with `what` `profile`. A certificate the CA
   signed whose issue then failed is `partial`, never `failed`: `what` `profile`, its ID, "the certificate is signed,
   and its user was not made"; the `result` is then a user with only the `name` given, and no units are taken. No code,
-  name or type changed. These are additions; the panel's agreement is asked in the pull request.
+  name or type changed. These are additions.
 
   ```json
   {"verb": "users.create", "request_id": "r-3c9e",
@@ -170,7 +166,7 @@ why, and that the panel agreed. Additions are written here too. After `v1.1.0` t
   before anything is run. Certificates issued for an add-on that could not then be put on the user are a `partial` with
   `what` `addon` and the user's ID, and nothing is taken; `result` is then the user as they are. A full cap does not
   refuse an add-on. `darban user addon --json` writes a record of a new kind, `charge` (`entry`, `units`), when an agent
-  paid. No code, name or type changed. These are additions; the panel's agreement is asked in the pull request.
+  paid. No code, name or type changed. These are additions.
 
   ```json
   {"verb": "users.addon", "request_id": "r-5a1d",
@@ -196,7 +192,7 @@ why, and that the panel agreed. Additions are written here too. After `v1.1.0` t
   whose status changed but whose session could not be ended (`what: "session"`), whose links could not all be
   removed (`links`), or whose refused-connection list could not be written, or is not read by a server whose
   connection events are off (`connect`), is `partial` with that `what`, never `ok` and never `failed`; the same
-  request again finishes it. This is an addition; the panel's agreement is asked in the pull request.
+  request again finishes it. This is an addition.
 
 - G10 part 2 (#114), the group actions `groups.suspend`, `groups.resume`, `groups.add_days` and `groups.add_volume` are
   verbs, for the owner and operators only (an agent, a viewer and a buyer get `role_forbidden`). No type changed. A group
@@ -206,7 +202,7 @@ why, and that the panel agreed. Additions are written here too. After `v1.1.0` t
   `error` and `code`. A user that fails does not stop the others. The whole response is `ok` when every user is `ok`,
   and `partial` when some are not, with `partial` naming what is left. A group counts against the person's rate limit as
   one request for each user, and is refused whole with `quota_exhausted` when the bucket is short. There is no group
-  revoke and no group renew. This is an addition; the panel's agreement is asked in the pull request.
+  revoke and no group renew. This is an addition.
 
 ## 2026-12-16
 
@@ -232,7 +228,7 @@ why, and that the panel agreed. Additions are written here too. After `v1.1.0` t
   backups' key or the blocklist while a restore is unfinished. Until now such a request finished the restore first, which
   may stop OpenVPN for minutes. The last word of `detail` says why: `restore_unfinished`, and for `backup.now` also
   `no_key` (no backup key is set) and `no_age` (the package age is not installed).
-- No code is added, and no type changed. These are additions; the panel's agreement is asked in the pull request.
+- No code is added, and no type changed. These are additions.
 - G18 part 2 (#125), the restore. One verb is added, `restore.upload_part`, with its types `UploadPartParams` (`upload`,
   `offset`, `size`, `data` in base64) and `UploadPart` (`upload`, `received`, `expires`), and the constants `UploadPartSize`
   (512 KiB) and `MaxUpload` (32 MiB): a request is one JSON document of at most 1 MiB, so an opened backup needs a way in.
@@ -253,4 +249,4 @@ why, and that the panel agreed. Additions are written here too. After `v1.1.0` t
 - The last word of `detail` says why a backup is refused: `other_ca`, `bad_backup`, `older_than_ca`, `users_unread`,
   `not_set_up`, `upload_gone` or `restore_unfinished`; and for `restore.resume` and `restore.rollback` `no_such_restore`,
   `undoing` or `committed`.
-- No code is added. These are additions; the panel's agreement is asked in the pull request.
+- No code is added. These are additions.

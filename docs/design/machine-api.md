@@ -363,8 +363,8 @@ is the code of `darban restore`; the interface adds only the way in.
   A backup that would be refused says why in one word, the last of `detail`: `other_ca` (not the CA that was named),
   `bad_backup` (its files do not pass), `older_than_ca` (certificates were issued or revoked after it), `users_unread`,
   `not_set_up` (the server is not one of this tool's setup), `upload_gone` or `restore_unfinished`.
-- **A restore signs everybody out**, the owner too: the job goes on, and `jobs.get` reads it after signing in again. When
-  the panel is reached over the VPN, it cannot be reached while OpenVPN is off, which a restore takes minutes for.
+- **A restore signs everybody out**, the owner too: the job goes on, and `jobs.get` reads it after signing in again. A
+  program that is reached over the VPN cannot be reached while OpenVPN is off, which a restore takes minutes for.
 - **`restore.resume` and `restore.rollback`** are the jobs that finish or undo a restore that stopped half way. They take the
   ID that **`status.restore`** gives, also of one begun over SSH, and end no other: `no_such_restore`, or `conflict`
   when another began meanwhile. Its `state` says what may end it: `open` (either), `committed` (only `restore.resume`,
