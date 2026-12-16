@@ -52,11 +52,15 @@ type VPNNetwork struct {
 	Free      *int   `json:"free"`
 }
 
-// The node and the engine of every session, event and usage record: one each today.
-const (
-	NodeLocal     = "local"
-	EngineOpenVPN = "openvpn"
-)
+// NodeLocal is the node of every session, event and usage record: one today.
+const NodeLocal = "local"
+
+// EngineOpenVPN is the engine of every profile, share, session and event: one today. A program skips what is of an
+// engine it does not know, and goes on with the rest.
+const EngineOpenVPN = "openvpn"
+
+// FileTypeOVPN is the type of the file a device gets for a profile of EngineOpenVPN: its name ends in ".ovpn".
+const FileTypeOVPN = "ovpn"
 
 // AuditListParams are audit.list's filters, each "" or 0 for any, and a page.
 type AuditListParams struct {
@@ -173,11 +177,13 @@ type SharesCreateParams struct {
 }
 
 // Share is one share link of a profile. URL and QR are shown once, by shares.create, and never written to a log;
-// shares.list has neither.
+// shares.list has neither. Engine is the profile's, and FileType the type of the file the link gives.
 type Share struct {
 	ID        string `json:"id"`
 	User      string `json:"user"`
 	Profile   string `json:"profile"`
+	Engine    string `json:"engine"`
+	FileType  string `json:"file_type"`
 	Transport string `json:"transport"`
 	Created   int64  `json:"created"`
 	Expires   int64  `json:"expires"`

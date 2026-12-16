@@ -33,10 +33,13 @@ import (
 )
 
 // FormatVersion is the version of the files of the store. A backup records it (backup.Stores.Users).
-const FormatVersion = 1
+//
+// Format 2 took the engine from the user and gave what only OpenVPN has a part of its own in the profile (#228). Format 1
+// was only ever written by builds between two releases, so a store of it is refused and left as it is, never converted.
+const FormatVersion = 2
 
-// Engine is the VPN engine of every user and profile today. The field is there so that a second engine could be
-// added later without changing the parts the engines share.
+// Engine is the VPN engine of every profile today, and the only one the store takes. A user has none, so that one user
+// could hold profiles of two engines. docs/design/core-boundary.md says what a second engine must bring.
 const Engine = "openvpn"
 
 // The limits of the store.
@@ -99,7 +102,6 @@ type User struct {
 	// reaches only the users with their ID here (reaches). Nothing sets it yet, and no verb shows it: it is the base of
 	// what a program may reach (#134).
 	Owner   string `json:"owner,omitempty"`
-	Engine  string `json:"engine"`
 	Status  string `json:"status"`
 	Version uint64 `json:"version"`
 	Created int64  `json:"created"`
@@ -119,15 +121,38 @@ type User struct {
 
 // Profile is one certificate of a user. Its ID is the common name of the certificate (G5): there is no other.
 type Profile struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Engine string `json:"engine"`
-	// CAID is the CA that issued the certificate (internal/cafile), "" for a client made before v1.1.
-	CAID    string `json:"ca_id,omitempty"`
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Engine  string `json:"engine"`
 	Status  string `json:"status"`
 	Created int64  `json:"created"`
 	// Revoked is when the profile was revoked or removed; 0 while it is active.
 	Revoked int64 `json:"revoked,omitempty"`
+	// OpenVPN is what only a profile of OpenVPN has, and nil when there is nothing to say. It is never changed once the
+	// profile is made, so copies of the profile may share it.
+	OpenVPN *OpenVPN `json:"openvpn,omitempty"`
+}
+
+// OpenVPN is the part of a profile that only OpenVPN has. CAID is the CA that issued the certificate (internal/cafile);
+// a client made before v1.1 has none, and so no such part.
+type OpenVPN struct {
+	CAID string `json:"ca_id"`
+}
+
+// openVPN is the part of a profile whose certificate the CA caID issued: nil for "".
+func openVPN(caID string) *OpenVPN {
+	if caID == "" {
+		return nil
+	}
+	return &OpenVPN{CAID: caID}
+}
+
+// CAID is the CA that issued the profile's certificate, or "" when that is not known.
+func (p *Profile) CAID() string {
+	if p.OpenVPN == nil {
+		return ""
+	}
+	return p.OpenVPN.CAID
 }
 
 var (
@@ -155,8 +180,6 @@ func (u *User) Validate() error {
 		return errors.New("the name is not valid")
 	case u.Owner != "" && !identity.ValidID(u.Owner):
 		return errors.New("the owner is not a person's ID")
-	case u.Engine != Engine:
-		return fmt.Errorf("%q is not an engine", u.Engine)
 	case u.Status != Active && u.Status != Suspended:
 		return fmt.Errorf("%q is not a state of a user", u.Status)
 	case u.Version < 1 || u.Created < 1:
@@ -202,9 +225,11 @@ func (p *Profile) valid() error {
 		return errors.New("the ID is not a common name")
 	case !ValidName(p.Name):
 		return errors.New("the name is not valid")
+	case p.OpenVPN != nil && p.Engine != Engine:
+		return fmt.Errorf("the part openvpn is in a profile of the engine %q", p.Engine)
 	case p.Engine != Engine:
 		return fmt.Errorf("%q is not an engine", p.Engine)
-	case p.CAID != "" && !caIDText.MatchString(p.CAID):
+	case p.OpenVPN != nil && !caIDText.MatchString(p.OpenVPN.CAID):
 		return errors.New("the CA is not a CA's ID")
 	case p.Status != ProfileActive && p.Status != ProfileRevoked && p.Status != ProfileRemoved:
 		return fmt.Errorf("%q is not a state of a profile", p.Status)
@@ -219,7 +244,32 @@ func (p *Profile) valid() error {
 // ParseUser reads a user's file, strictly (H2), and checks it. Backup checks a member with it.
 func ParseUser(data []byte) error {
 	var u User
-	return strictjson.Decode(data, &u)
+	return decodeUser(data, &u)
+}
+
+// decodeUser reads a user's file, strictly. Of a file of another format it says so, rather than name the first key that
+// this format does not have.
+func decodeUser(data []byte, u *User) error {
+	err := strictjson.Decode(data, u)
+	if err == nil {
+		return nil
+	}
+	if other := otherFormat(data); other != nil {
+		return other
+	}
+	return err
+}
+
+// otherFormat is the error of a file of the store whose format is another than this version's, and nil for any other
+// file. It only chooses the words: nothing it reads is ever used.
+func otherFormat(data []byte) error {
+	var f struct {
+		Format int `json:"format"`
+	}
+	if json.Unmarshal(data, &f) != nil || f.Format < 1 || f.Format == FormatVersion {
+		return nil
+	}
+	return fmt.Errorf("it is of format %d, and this version reads only format %d", f.Format, FormatVersion)
 }
 
 // UserFile reports whether name is the name of a user's file in the store, and the user's ID.
@@ -282,7 +332,7 @@ func (s *Store) readUser(id string) (*User, error) {
 		return nil, identity.ErrNotFound
 	}
 	var u User
-	if err := strictjson.Decode(data, &u); err != nil {
+	if err := decodeUser(data, &u); err != nil {
 		return nil, ledger.Damaged(path, "%v", err)
 	}
 	if u.ID != id {
@@ -333,9 +383,34 @@ func (s *Store) userIDs() ([]string, error) {
 	return ids, nil
 }
 
+// checkFormat refuses, as a whole, a store that another format was written in: its first user says which, or its plans
+// when it has no user. Without it every user of such a store would look damaged, and a new user would be written next to
+// them. Nothing is changed. A first file that cannot be read for another reason is for its own reader to refuse.
+func (s *Store) checkFormat() error {
+	ids, err := s.userIDs()
+	if err != nil {
+		return err
+	}
+	path, most := s.plansPath(), int64(MaxPlansFile)
+	if len(ids) > 0 {
+		path, most = s.userPath(ids[0]), MaxRecord
+	}
+	data, _, err := ledger.ReadFile(path, most)
+	if err != nil {
+		return nil
+	}
+	if other := otherFormat(data); other != nil {
+		return ledger.Damaged(path, "%v; the users are left as they are", other)
+	}
+	return nil
+}
+
 // all reads every user of the store, side by side. A user whose file cannot be read is not in users: its ID is in
-// damaged, in order.
+// damaged, in order. A store of another format is an error (checkFormat).
 func (s *Store) all() (users []*User, damaged []string, err error) {
+	if err := s.checkFormat(); err != nil {
+		return nil, nil, err
+	}
 	ids, err := s.userIDs()
 	if err != nil {
 		return nil, nil, err

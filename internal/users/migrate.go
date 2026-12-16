@@ -198,11 +198,11 @@ func adopt(cn string, record ledger.Client, active bool, now int64, taken map[st
 		return nil, err
 	}
 	taken[id] = true
-	p := Profile{ID: cn, Name: "P1", Engine: Engine, CAID: record.CAID, Status: ProfileActive, Created: now}
+	p := Profile{ID: cn, Name: "P1", Engine: Engine, Status: ProfileActive, Created: now, OpenVPN: openVPN(record.CAID)}
 	if !active {
 		p.Status, p.Revoked = ProfileRevoked, now
 	}
-	u := &User{Format: FormatVersion, ID: id, Name: name, Engine: Engine, Status: Active, Version: 1, Created: now,
+	u := &User{Format: FormatVersion, ID: id, Name: name, Status: Active, Version: 1, Created: now,
 		Reset: ResetNever, Start: StartFirst, Profiles: []Profile{p}}
 	// The duration of a client that has connected started then, once.
 	if micro, err := strconv.ParseInt(record.FirstSeen, 10, 64); err == nil && micro >= 1_000_000 {

@@ -17,11 +17,11 @@ const (
 	StartAt    = "at"
 )
 
-// User is one user. Volume is in bytes and Duration in days, 0 for no limit.
+// User is one user. Volume is in bytes and Duration in days, 0 for no limit. A user has no engine: each profile has its
+// own, and those of one user may differ.
 type User struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
-	Engine   string `json:"engine"`
 	Status   string `json:"status"`
 	Version  uint64 `json:"version"`
 	Created  int64  `json:"created"`
@@ -42,16 +42,24 @@ const (
 	ProfileRemoved = "removed"
 )
 
-// Profile is one device's certificate, under one user.
+// Profile is one device's way in, under one user. What only one engine has is in a part named for that engine, which is
+// absent when there is nothing to say. A program skips a profile whose Engine it does not know.
 type Profile struct {
 	ID     string `json:"id"`
 	Name   string `json:"name"`
 	Engine string `json:"engine"`
-	CAID   string `json:"ca_id,omitempty"`
 	Status string `json:"status"`
 	// Created and Revoked are in seconds since the epoch; Revoked is 0 while the profile is active.
 	Created int64 `json:"created"`
 	Revoked int64 `json:"revoked,omitempty"`
+	// OpenVPN is only in a profile of EngineOpenVPN.
+	OpenVPN *OpenVPNProfile `json:"openvpn,omitempty"`
+}
+
+// OpenVPNProfile is what only a profile of OpenVPN has. CAID is the CA that issued its certificate. A client made before
+// v1.1 has none, and so no such part.
+type OpenVPNProfile struct {
+	CAID string `json:"ca_id"`
 }
 
 // UserRef names one user. IfVersion, when not 0, is a precondition the core checks under its lock: the change is
@@ -212,11 +220,13 @@ type ProfilesDownloadParams struct {
 	Transport string `json:"transport,omitempty"`
 }
 
-// ProfileFile is profiles.download's result: the .ovpn file, whole. A suspended, expired or revoked user gets none
-// (H4).
+// ProfileFile is profiles.download's result: the profile's file, whole, and its type. A suspended, expired or revoked
+// user gets none (H4).
 type ProfileFile struct {
 	Profile   string `json:"profile"`
 	Name      string `json:"name"`
+	Engine    string `json:"engine"`
+	FileType  string `json:"file_type"`
 	Transport string `json:"transport"`
 	File      string `json:"file"`
 }

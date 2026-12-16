@@ -75,6 +75,9 @@ func (s *Store) Holder(profile string) (*User, error) {
 // View is u as the verbs show it: without its removed profiles.
 func (u *User) View() UserView { return u.view() }
 
+// Profile is the profile id of u, removed or not, or nil when u has none with that ID.
+func (u *User) Profile(id string) *Profile { return u.profile(id) }
+
 // Read is the user id as the store holds it now, or ErrNotFound (internal/identity). Like Holder, it checks nothing of
 // who asks.
 func (s *Store) Read(id string) (*User, error) { return s.readUser(id) }

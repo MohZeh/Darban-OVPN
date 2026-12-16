@@ -121,6 +121,9 @@ func (s *Store) loadPlans() (*plansFile, error) {
 	}
 	var f plansFile
 	if err := strictjson.Decode(data, &f); err != nil {
+		if other := otherFormat(data); other != nil {
+			err = other
+		}
 		return nil, ledger.Damaged(s.plansPath(), "%v", err)
 	}
 	return &f, nil

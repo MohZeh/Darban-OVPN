@@ -90,13 +90,13 @@ func TestMigration(t *testing.T) {
 	s := f.store
 	a := byProfile(t, s, alice)
 	if a.Name != persianName || a.Volume != 0 || a.Duration != 0 || a.Reset != ResetNever ||
-		a.Start != StartFirst || a.Started != 1700000000 || a.Engine != Engine || len(a.Profiles) != 1 {
+		a.Start != StartFirst || a.Started != 1700000000 || len(a.Profiles) != 1 {
 		t.Errorf("alice: %+v", a)
 	}
-	if p := a.Profiles[0]; p.ID != alice || p.Name != "P1" || p.CAID != caID || p.Status != ProfileActive || p.Engine != Engine {
+	if p := a.Profiles[0]; p.ID != alice || p.Name != "P1" || p.CAID() != caID || p.Status != ProfileActive || p.Engine != Engine {
 		t.Errorf("alice's profile: %+v", p)
 	}
-	if b := byProfile(t, s, "bob"); b.Name != "bob" || b.Started != 0 || b.Profiles[0].CAID != "" || b.Profiles[0].Status != ProfileActive {
+	if b := byProfile(t, s, "bob"); b.Name != "bob" || b.Started != 0 || b.Profiles[0].OpenVPN != nil || b.Profiles[0].Status != ProfileActive {
 		t.Errorf("bob, made before v1.1: %+v", b)
 	}
 	if c := byProfile(t, s, "carol"); c.Profiles[0].Status != ProfileRevoked || c.Profiles[0].Revoked == 0 {

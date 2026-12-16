@@ -43,12 +43,15 @@ const (
 
 func ptr[T any](v T) *T { return &v }
 
+// issuedBy is the CA's ID as the core gives one: 64 hexadecimal digits.
+var issuedBy = &v1.OpenVPNProfile{CAID: "4b1f6e0c9a7d35284b1f6e0c9a7d35284b1f6e0c9a7d35284b1f6e0c9a7d3528"}
+
 var profiles = []v1.Profile{
-	{ID: profile1, Name: "P1", Engine: v1.EngineOpenVPN, CAID: "ca1", Status: v1.ProfileActive, Created: now - 86400*20},
-	{ID: profile2, Name: "Phone", Engine: v1.EngineOpenVPN, CAID: "ca1", Status: v1.ProfileActive, Created: now - 86400*20},
+	{ID: profile1, Name: "P1", Engine: v1.EngineOpenVPN, Status: v1.ProfileActive, Created: now - 86400*20, OpenVPN: issuedBy},
+	{ID: profile2, Name: "Phone", Engine: v1.EngineOpenVPN, Status: v1.ProfileActive, Created: now - 86400*20, OpenVPN: issuedBy},
 }
 
-var user = v1.User{ID: userID, Name: "Sara", Engine: v1.EngineOpenVPN, Status: v1.UserActive,
+var user = v1.User{ID: userID, Name: "Sara", Status: v1.UserActive,
 	Version: 7, Created: now - 86400*20, Plan: planID, Volume: 50 * gib, Reset: v1.ResetNever, Duration: 30,
 	Start: v1.StartFirst, Started: now - 86400*19, Profiles: profiles}
 
@@ -105,10 +108,11 @@ var examples = map[string]ex{
 	"sessions.end": {v1.SessionsEndParams{Session: "17"}, v1.Removed{ID: "17"}},
 	"shares.create": {v1.SharesCreateParams{ProfileRef: v1.ProfileRef{User: userID, Profile: profile1},
 		Transport: v1.TransportTCP, Lifetime: 86400}, v1.Share{ID: shareID, User: userID, Profile: profile1,
-		Transport: v1.TransportTCP, Created: now, Expires: now + 86400,
+		Engine: v1.EngineOpenVPN, FileType: v1.FileTypeOVPN, Transport: v1.TransportTCP, Created: now, Expires: now + 86400,
 		URL: "https://vpn.example.com:8443/s/p4w9t2kx8m3qz6rb#Xq3kT9vLm2", QRSVG: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 29 29\"></svg>"}},
 	"shares.list": {v1.SharesListParams{Profile: profile1}, v1.Shares{Shares: []v1.Share{{ID: shareID, User: userID,
-		Profile: profile1, Transport: v1.TransportTCP, Created: now, Expires: now + 86400}}}},
+		Profile: profile1, Engine: v1.EngineOpenVPN, FileType: v1.FileTypeOVPN, Transport: v1.TransportTCP, Created: now,
+		Expires: now + 86400}}}},
 	"shares.end": {v1.SharesEndParams{Share: shareID}, v1.Removed{ID: shareID}},
 
 	"users.renew": {v1.UsersRenewParams{UserRef: v1.UserRef{User: userID, IfVersion: 7}, Plan: planID},
@@ -223,14 +227,15 @@ var examples = map[string]ex{
 		userWith(func(u *v1.User) {
 			u.Version = 8
 			u.Profiles = append(u.Profiles, v1.Profile{ID: "q2r4t6v8x3z5b7d9", Name: "Tablet", Engine: v1.EngineOpenVPN,
-				CAID: "ca1", Status: v1.ProfileActive, Created: now})
+				Status: v1.ProfileActive, Created: now, OpenVPN: issuedBy})
 		})},
 	"profiles.revoke": {v1.ProfileRef{User: userID, Profile: profile2},
 		userWith(func(u *v1.User) { u.Version, u.Profiles[1].Status, u.Profiles[1].Revoked = 8, v1.ProfileRevoked, now })},
 	"profiles.remove": {v1.ProfileRef{User: userID, Profile: profile2},
 		userWith(func(u *v1.User) { u.Version, u.Profiles = 8, u.Profiles[:1] })},
 	"profiles.download": {v1.ProfilesDownloadParams{ProfileRef: v1.ProfileRef{User: userID, Profile: profile1}, Transport: v1.TransportUDP},
-		v1.ProfileFile{Profile: profile1, Name: "P1", Transport: v1.TransportUDP, File: "client\ndev tun\nproto udp\nremote vpn.example.com 1194\n"}},
+		v1.ProfileFile{Profile: profile1, Name: "P1", Engine: v1.EngineOpenVPN, FileType: v1.FileTypeOVPN,
+			Transport: v1.TransportUDP, File: "client\ndev tun\nproto udp\nremote vpn.example.com 1194\n"}},
 	"plans.list":   {v1.PlansListParams{Kind: v1.PlanBase}, v1.Plans{Plans: []v1.Plan{plan}}},
 	"plans.get":    {v1.PlanRef{Plan: planID}, plan},
 	"plans.create": {v1.PlansCreateParams{Name: "Monthly 50 GB", Kind: v1.PlanBase, Volume: 50 * gib, Duration: 30, Reset: v1.ResetNever, Start: v1.StartFirst, Profiles: 2}, plan},

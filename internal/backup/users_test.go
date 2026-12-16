@@ -3,6 +3,7 @@ package backup
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -81,7 +82,7 @@ func TestTheUsersRoundTrip(t *testing.T) {
 	}
 	for i := range before.Users {
 		if before.Users[i].ID != after.Users[i].ID || before.Users[i].Name != after.Users[i].Name ||
-			len(after.Users[i].Profiles) != 1 || after.Users[i].Profiles[0] != before.Users[i].Profiles[0] {
+			len(after.Users[i].Profiles) != 1 || !reflect.DeepEqual(after.Users[i].Profiles[0], before.Users[i].Profiles[0]) {
 			t.Errorf("user %d: %+v, then %+v", i, before.Users[i], after.Users[i])
 		}
 	}

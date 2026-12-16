@@ -199,7 +199,8 @@ func TestSharesAreTheCallersOwn(t *testing.T) {
 	srv.link(omidLink, omidProfile, "")
 	var list v1.Shares
 	result(t, srv.panel(srv.mine, "shares.list", `{}`), &list)
-	if len(list.Shares) != 1 || list.Shares[0].ID != saraLink || list.Shares[0].Transport != "tcp" || list.Shares[0].URL != "" {
+	if len(list.Shares) != 1 || list.Shares[0].ID != saraLink || list.Shares[0].Transport != "tcp" || list.Shares[0].URL != "" ||
+		list.Shares[0].Engine != v1.EngineOpenVPN || list.Shares[0].FileType != v1.FileTypeOVPN {
 		t.Errorf("the caller's own shares: %+v", list)
 	}
 	result(t, srv.panel(srv.owner, "shares.list", fmt.Sprintf(`{"profile":%q}`, omidProfile)), &list)
@@ -229,7 +230,7 @@ func TestAShareIsMadeByDarban(t *testing.T) {
 	result(t, srv.panel(srv.mine, "shares.create", fmt.Sprintf(`{"user":%q,"profile":%q,"transport":"tcp","lifetime":3600}`,
 		srv.sara, saraProfile)), &share)
 	if share.URL != "https://vpn.example.com:8443/l/t" || !strings.HasPrefix(share.QRSVG, "<svg") || share.Transport != "tcp" ||
-		share.User != srv.sara || share.Expires != 1800086400 {
+		share.User != srv.sara || share.Expires != 1800086400 || share.Engine != v1.EngineOpenVPN || share.FileType != v1.FileTypeOVPN {
 		t.Errorf("the share: %+v", share)
 	}
 	want := []string{"profile", "link", "--json", "--user", srv.sara, "--protocol", "tcp", "--lifetime", "3600", "--", saraProfile}

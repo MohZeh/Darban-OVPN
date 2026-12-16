@@ -23,7 +23,8 @@ func (s *Store) read(req identity.Request, verb string, fn func(identity.Decisio
 }
 
 // write is read under the store's lock: the check runs on the directory as it is under the lock, so nothing decided
-// before can be stale. A store Migrate has not made is ErrNoStore, and nothing is written.
+// before can be stale. A store Migrate has not made is ErrNoStore, one of another format is refused, and nothing is
+// written.
 func (s *Store) write(req identity.Request, verb string, fn func(identity.Decision) error) error {
 	if err := os.MkdirAll(filepath.Dir(filepath.Clean(s.Dir)), 0o700); err != nil {
 		return err
@@ -43,6 +44,9 @@ func (s *Store) write(req identity.Request, verb string, fn func(identity.Decisi
 	}
 	if !made {
 		return ErrNoStore
+	}
+	if err := s.checkFormat(); err != nil {
+		return err
 	}
 	return fn(d)
 }
@@ -89,7 +93,6 @@ func (s *Store) Allowed(req identity.Request, verb, user string) error {
 type UserView struct {
 	ID       string    `json:"id"`
 	Name     string    `json:"name"`
-	Engine   string    `json:"engine"`
 	Status   string    `json:"status"`
 	Version  uint64    `json:"version"`
 	Created  int64     `json:"created"`
@@ -103,7 +106,7 @@ type UserView struct {
 }
 
 func (u *User) view() UserView {
-	v := UserView{ID: u.ID, Name: u.Name, Engine: u.Engine, Status: u.Status, Version: u.Version,
+	v := UserView{ID: u.ID, Name: u.Name, Status: u.Status, Version: u.Version,
 		Created: u.Created, Plan: u.Plan, Volume: u.Volume, Reset: u.Reset, Duration: u.Duration, Start: u.Start,
 		Started: u.Started, Profiles: []Profile{}}
 	for _, p := range u.Profiles {
@@ -310,7 +313,7 @@ func (s *Store) Create(req identity.Request, in NewUser) (UserView, error) {
 // newUser is the user Create writes, without its ID and profiles, after every check: the plan, and the limits given by
 // value. It writes nothing.
 func (s *Store) newUser(name string, in NewUser, now int64) (*User, error) {
-	u := &User{Format: FormatVersion, Name: name, Engine: Engine, Status: Active, Version: 1, Created: now, Reset: ResetNever, Start: StartFirst, Profiles: []Profile{}}
+	u := &User{Format: FormatVersion, Name: name, Status: Active, Version: 1, Created: now, Reset: ResetNever, Start: StartFirst, Profiles: []Profile{}}
 	if in.Plan != "" {
 		plan, err := s.plan(in.Plan)
 		if err != nil {
@@ -400,8 +403,8 @@ func (s *Store) addProfile(ix index, u *User, in NewProfile, now int64) error {
 	if err != nil {
 		return err
 	}
-	u.Profiles = append(u.Profiles, Profile{ID: in.ID, Name: name, Engine: Engine, CAID: in.CAID, Status: ProfileActive,
-		Created: now})
+	u.Profiles = append(u.Profiles, Profile{ID: in.ID, Name: name, Engine: Engine, Status: ProfileActive, Created: now,
+		OpenVPN: openVPN(in.CAID)})
 	ix[in.ID] = u.ID
 	return nil
 }

@@ -139,11 +139,12 @@ func TestAUserWithSeveralProfiles(t *testing.T) {
 	s := migrated(t).store
 	a, b, c := cn(t), cn(t), cn(t)
 	u := create(t, s, root, NewUser{Name: "  " + persianName + " ", Profiles: []NewProfile{{ID: a, CAID: caID}, {ID: b}}})
-	if u.Name != persianName || u.Engine != Engine || u.Status != Active || u.Version != 1 || u.Volume != 0 ||
+	if u.Name != persianName || u.Status != Active || u.Version != 1 || u.Volume != 0 ||
 		u.Reset != ResetNever || u.Start != StartFirst || u.Started != 0 || names(u) != "P1=active P2=active" {
 		t.Fatalf("the new user: %+v", u)
 	}
-	if u.Profiles[0].ID != a || u.Profiles[0].CAID != caID || u.Profiles[0].Engine != Engine || u.Profiles[1].CAID != "" {
+	if u.Profiles[0].ID != a || u.Profiles[0].CAID() != caID || u.Profiles[0].Engine != Engine ||
+		u.Profiles[1].Engine != Engine || u.Profiles[1].OpenVPN != nil {
 		t.Errorf("its profiles: %+v", u.Profiles)
 	}
 	if !ValidID(u.ID) {
@@ -585,7 +586,7 @@ func TestADamagedUserIsLeftAsItIs(t *testing.T) {
 	good := create(t, s, root, NewUser{Name: "good", Profiles: []NewProfile{{ID: cn(t)}}})
 	bad := create(t, s, root, NewUser{Name: "bad", Profiles: []NewProfile{{ID: cn(t)}}})
 	path := s.userPath(bad.ID)
-	damaged := `{"format": 1, "id": "` + bad.ID + `", "Name": "bad"}` + "\n"
+	damaged := fmt.Sprintf(`{"format": %d, "id": "`, FormatVersion) + bad.ID + `", "Name": "bad"}` + "\n"
 	writeFile(t, path, damaged)
 	for what, err := range map[string]error{
 		"get":    func() error { _, err := s.Get(root, bad.ID); return err }(),

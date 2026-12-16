@@ -19,6 +19,8 @@
     "result": {
       "profile": "k7m2p9xq4tw8n3ra",
       "name": "P1",
+      "engine": "openvpn",
+      "file_type": "ovpn",
       "transport": "udp",
       "file": "client\ndev tun\nproto udp\nremote vpn.example.com 1194\n"
     }

@@ -44,6 +44,39 @@ belongs to the program that needs it.
 Sometimes a program needs something the core does not give. Then the core may get a small, neutral part that any program
 can use, such as a limit on the number of active users, and never the rule of one program, such as what an agent pays.
 
+## What a second engine must provide
+
+OpenVPN is the only engine today, and no other is planned. The core is not tied to it for ever, so the contract and the
+users' store assume no engine (#228). This is what another one would have to bring.
+
+| Part | What it must give | Where OpenVPN has it |
+| --- | --- | --- |
+| A name | One word, the same in every profile, share, session and event. | `EngineOpenVPN` in `api/v1` |
+| Connections | Who is connected now, with the transport, both addresses, the start and the bytes of each, and the end of one connection. It must tell apart "not there", "did not answer" and "nothing was ended". | `Engine` in `internal/node`: `Name`, `Conns`, `End`; `Transport` if its own is not UDP |
+| Access | Issue what a device needs to connect, for an ID the core gives, and take it back for good. | `engine_issue`, `engine_revoke` |
+| A profile's file | Check every value, then write the file from the list of the server's endpoints. | `engine_profile_name`, `engine_profile_check`, `engine_profile_write` |
+| The type of that file | A constant, as `ovpn` is. | `FileTypeOVPN` in `api/v1`, `fileTypes` in `internal/api` |
+| Its part of a profile | Only what no other engine has, in an optional part with the engine's name. It is absent when there is nothing to say. | `openvpn`, with `ca_id`, in `api/v1` and `internal/users` |
+| Suspension | Refuse the profiles of a suspended user at connect, and say whether it can. | `engine_deny_write`, `engine_deny_ready` |
+| Events | Report each connection and its end, with the bytes. Usage, the volume limit and the first connection need them. | `enable_events` and the `events_*` functions |
+| Routes and DNS | Tell its clients the routes and the DNS server. | `engine_push`, `engine_pushed_routes` |
+| Words for the screens | Its version, and what it lacks when it cannot say who is connected. | `engine_version_line`, `engine_sessions_need` |
+| A place in a backup | Its keys and settings as members of the closed list, with a check for each, and a new data format. | `pki/` and `server/` in `internal/backup` |
+
+The functions are in `lib/darban/engine.sh`, which lists them at its top.
+
+### What is not ready for one today
+
+- `engine.sh` is one set of functions, and nothing chooses between engines. The callers do not say which engine they mean.
+- A `Node` has one `Engine`, and the log of events writes `openvpn` for every event.
+- The users' store refuses every other engine, and no request can ask for one. How a program asks is decided with the
+  second engine, as an optional field.
+- A profile's ID is the common name of a certificate. A client's record, the CA's database and the migration of the first
+  start all begin from there.
+- The files on disk, the link page and its links to the apps are for `.ovpn` files.
+- Setup, the settings of the ports and the protocol, the firewall rules, the VPN network, the diagnostics and the restore
+  know one `server.conf` and one network.
+
 ## What keeps it so
 
 - `scripts/check-modules.py` refuses the words of selling, and the names of other programs, in `api`, `internal`, `lib`,
