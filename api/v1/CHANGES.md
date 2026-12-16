@@ -250,3 +250,12 @@ the contract only grows (README.md).
   `not_set_up`, `upload_gone` or `restore_unfinished`; and for `restore.resume` and `restore.rollback` `no_such_restore`,
   `undoing` or `committed`.
 - No code is added. These are additions.
+- G18 part 3 (#125), the updates: `update.list`, `update.run` and `update.rollback` are built. `update.list` has two more
+  fields: `state`, what the last check of the official releases found (`new`, `current`, `limited`, `offline`, `bad`, `off` or
+  `unknown`), and `checked`, when a check last worked, 0 for never. Without them an empty `offered` would read as "up to date"
+  on a server that cannot reach GitHub, or that does not look. The core asks GitHub at most once an hour, whoever asks here.
+  `published` is 0 when it is not known.
+- `update.run` takes only the version `update.list` offers: any other is `not_found`, with the word `not_offered`.
+  `update.rollback` is `data_format_newer` (DRB-UPD-201), raised now, when the version kept cannot read the data, `not_found`
+  with `no_previous`, `conflict` with `change_waiting`, or `unavailable` with `restore_unfinished`.
+- No code is added. These are additions.

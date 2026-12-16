@@ -177,7 +177,7 @@ var examples = map[string]ex{
 	"restore.run":      {v1.RestoreRunParams{RestoreConfirmParams: restoreConfirm, AcceptUnverified: true}, job},
 	"restore.resume":   {v1.RestoreRef{Restore: unfinished}, job},
 	"restore.rollback": {v1.RestoreRef{Restore: unfinished}, job},
-	"update.list": {v1.NoParams{}, v1.Updates{Current: "1.1.0", Offered: []v1.Release{{Version: "1.1.1", Published: now - 7200}},
+	"update.list": {v1.NoParams{}, v1.Updates{Current: "1.1.0", State: v1.UpdatesNew, Checked: now - 600, Offered: []v1.Release{{Version: "1.1.1", Published: now - 7200}},
 		Previous: &v1.Previous{Version: "1.0.1", Possible: false, Code: "DRB-UPD-201"}}},
 	"update.run":      {v1.VersionParams{Version: "1.1.1"}, job},
 	"update.rollback": {v1.NoParams{}, job},

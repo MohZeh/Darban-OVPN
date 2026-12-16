@@ -15,6 +15,8 @@ interface are wired to it in G8b and G8c.
 | `backup.now` | `act_backup_now` | 1 |
 | `cert.get` | `act_cert_get`: gets this tool's Let's Encrypt certificate, or renews it when it is due, and keeps it ready; the links keep theirs | 3: the client is made ready, Let's Encrypt is asked, it is ready |
 | `update.run [version]` | `act_update_install`, for the latest release when no version is given | 1 |
+| `update.run --offered VERSION` | the same, of the version the machine interface offered, and only while the official release still offers it | 1 |
+| `update.rollback` | `act_update_rollback`: the version the latest update replaced, put back by `act_restore_previous` | 1 |
 | `restore.run FILE --ca-fingerprint SHA256 [--accept-unverified]` | `scr_restore_from`, as `darban restore` runs it | 4: the backup is checked, the new folders are staged, the swaps and the commit, the cleanup |
 | `restore.run --upload ID --ca-fingerprint SHA256 [--accept-unverified]` | the same, of a backup the machine interface uploaded; the upload is deleted however the job ends | 4 |
 | `restore.resume`, `restore.rollback` `[--restore ID]` | `act_restore_resume`, `act_restore_rollback`; with an ID, of that restore and no other | 1 |
@@ -103,6 +105,7 @@ same screens and texts as before; its refusal is now a failure there too, and re
    | `backup.now` | never: the archive is made or it is not | no backup was made |
    | `cert.get` | acme.sh got the certificate and could not keep it | every other failure |
    | `update.run` | the update stopped after it had replaced `darban-core`, the library or the command | it replaced none of them |
+   | `update.rollback` | it stopped after it had begun to replace files, or the version is back and the link service did not start again | nothing was changed |
    | `restore.run`, `restore.resume`, `restore.rollback` | it stopped and left its journal, or it is done and its cleanup or NAT rules are not | nothing was changed, or what changed was undone |
 
 4. **A job that was running when the server restarted is `interrupted`, never `done`.** This is decided at the first
@@ -123,6 +126,10 @@ same screens and texts as before; its refusal is now a failure there too, and re
      (`install.sh` takes the lock itself, in its own process, at the new generation), and `job_run` ends with
      `darban-core job finish` or `fail`, which take only the job's own lock. A test replaces the generation and the binary
      in the middle of a job and reads `done` afterwards, and the lock-order test says the runner never mentions `ca_lock`.
+   - `update.rollback` replaces the same files with older ones. It takes the CA lock before it does, in
+     `act_restore_previous`, and nothing after it does. It goes back only to a version that reads this server's data format,
+     and is refused while a restore is unfinished, since an older version may not know the journal.
+   - The text of an interrupted update or way back says to start it again, or to run the installer over SSH.
    - A restore job is the restore that exists, with its journal. A restore that stops half way leaves its journal, and
      `restore.resume` and `restore.rollback` are jobs of the same code as `darban restore --resume` and `--rollback`.
      The text of an interrupted restore job says to look at the status, which names the unfinished restore.

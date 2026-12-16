@@ -323,6 +323,7 @@ func TestEveryVerbThatActsKnowsADeadCommand(t *testing.T) {
 		{"settings.set", `{"changes":[{"key":"link_hours","value":"6"}]}`},
 		{"settings.apply", plan}, {"settings.confirm", plan}, {"dns.refresh", `{}`}, {"geo.refresh", `{}`},
 		{"cert.get", `{}`}, {"backup.now", `{}`}, {"crl.fix", `{}`},
+		{"update.run", `{"version":"1.1.1"}`}, {"update.rollback", `{}`},
 	}
 	for i, c := range verbs {
 		resp := srv.withID(srv.owner, c.verb, c.verb, c.params)

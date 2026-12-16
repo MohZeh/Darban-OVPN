@@ -8184,7 +8184,7 @@ SH
     # A mistake in the command is exit 2, before anything is read.
     for args in user 'user create' 'user rename Kian' 'user add-days Kian abc' 'user add-days Kian 0' 'user create A --bogus' 'user create A B' \
         'profile add' 'profile revoke x' 'profile share x --protocol ftp' 'profile rename a' 'expiring --days x' 'expiring now' 'backup' 'backup set-key' 'backup set-key age1x' 'backup set-key AGE-SECRET-KEY-1X' "backup set-key $AGE_KEY --caller sales" \
-        "backup set-key $AGE_KEY --user x" 'crl' 'crl fix now' 'crl fix --yes --days 1' '--json user create A'; do
+        "backup set-key $AGE_KEY --user x" 'crl' 'crl fix now' 'crl fix --yes --days 1' 'update list now' 'update list --days 1' 'update lists' '--json user create A'; do
         out=$(mgr $args); rc_is "usage: $args" 2 "$?"
     done
     has 'it shows how the commands are used' 'Usage: darban user create' "$(mgr user)"
@@ -12620,6 +12620,155 @@ test_g18_the_sweep_deletes_what_a_restore_left() {
     mgr sweep >/dev/null
     ok_if 'then it is deleted' test ! -e "$old"
     ok_if 'and one of today stays: it may wait for an answer' test -d "$new"
+}
+g18_versions() {
+    # g18_versions: the state of the releases that darban update list gives the interface, and how many records it has.
+    json_at 'd["records"][0]["fields"]["state"] + " " + str(len(d["records"]))' <<<"$1"
+}
+test_g18_update_list_says_what_the_last_check_found() {
+    # The machine interface asks GitHub no more often than the menu does, and a check that failed never reads as "up to
+    # date". A release is offered once its version and its data format are known.
+    local out calls cache=$E/cfg/.latest-version failed=$E/cfg/.update-check-failed details=$E/cfg/.latest-release
+    fake_release
+    set_installed_version 1.0.0
+    mkdir -p "$E/varlib"
+    : > "$STUB_LOG"
+    out=$(api_run update list --json); rc_is 'it answers' 0 "$?"
+    [[ $(g18_versions "$out") == 'off 1' ]]; rc_is 'a server that looks for no release says so' 0 "$?"
+    [[ $(json_at 'd["records"][0]["fields"]["checked"] + " " + d["records"][0]["fields"]["installed"]' <<<"$out") == '0 1.0.0' ]]; rc_is 'with its version, and that it never looked' 0 "$?"
+    ! grep -q '^curl ' "$STUB_LOG"; rc_is 'and asks nobody' 0 "$?"
+    sed -i 's/^UPDATE_CHECK=no/UPDATE_CHECK=yes/' "$E/cfg/config"
+    out=$(CURL_FAIL=1 CURL_RC=6 api_run update list --json); rc_is 'without internet it answers too' 0 "$?"
+    [[ $(g18_versions "$out") == 'offline 1' ]]; rc_is 'that the check failed' 0 "$?"
+    calls=$(grep -c '^curl ' "$STUB_LOG")
+    out=$(api_run update list --json)
+    [[ $(g18_versions "$out") == 'offline 1' && $(grep -c '^curl ' "$STUB_LOG") == "$calls" ]]; rc_is 'a failed check is not repeated at once' 0 "$?"
+    printf '%s offline\n' "$(( $(date -u +%s) - 1 ))" > "$failed"
+    echo 3 > "$RELEASE/DATA-FORMAT"
+    out=$(FAKE_HEADERS='HTTP/2 302\r\nlast-modified: Tue, 01 Dec 2026 00:00:00 GMT\r\n\r\nHTTP/2 200\r\nLast-Modified: Wed, 16 Dec 2026 08:00:00 GMT\r\n\r\n' api_run update list --json)
+    [[ $(g18_versions "$out") == 'new 2' ]]; rc_is 'once it is due, the release is there' 0 "$?"
+    [[ $(json_at '" ".join(d["records"][1]["fields"][k] for k in ("version", "published", "raises_data_format"))' <<<"$out") == "9.9.9 $(date -u -d '2026-12-16 08:00:00' +%s) no" ]]; rc_is 'with when it was published and its way back' 0 "$?"
+    [[ $(json_at 'int(d["records"][0]["fields"]["checked"]) > 1700000000' <<<"$out") == True ]]; rc_is 'and when it looked' 0 "$?"
+    calls=$(grep -c '^curl ' "$STUB_LOG")
+    api_run update list --json >/dev/null
+    [[ $(grep -c '^curl ' "$STUB_LOG") == "$calls" ]]; rc_is 'a second request asks nobody' 0 "$?"
+    has 'a person reads it too' 'v9.9.9 is available' "$(mgr update list)"
+    ok_if 'nothing was installed' test ! -e "$MARKER"
+    rm -f "$details"
+    echo 4 > "$RELEASE/DATA-FORMAT"
+    out=$(api_run update list --json)
+    [[ $(json_at 'd["records"][1]["fields"]["raises_data_format"]' <<<"$out") == yes ]]; rc_is 'a newer data format has no way back' 0 "$?"
+    rm -f "$details" "$RELEASE/DATA-FORMAT"
+    out=$(api_run update list --json)
+    [[ $(json_at '" ".join(d["records"][1]["fields"][k] for k in ("version", "published", "raises_data_format"))' <<<"$out") == '9.9.9 0 no' ]]; rc_is 'a release that names no format is offered' 0 "$?"
+    rm -f "$details"
+    out=$(CURL_FAIL=1 CURL_RC=6 api_run update list --json)
+    [[ $(g18_versions "$out") == 'offline 1' ]]; rc_is 'one whose format could not be asked for is not, yet' 0 "$?"
+    rm -f "$failed"
+    echo 'bad; version' > "$cache"
+    [[ $(g18_versions "$(api_run update list --json)") == 'unknown 1' ]]; rc_is 'a damaged answer is not "up to date"' 0 "$?"
+    echo 1.0.0 > "$cache"
+    [[ $(g18_versions "$(api_run update list --json)") == 'current 1' ]]; rc_is 'the same version is' 0 "$?"
+    rm -f "$cache"
+    out=$(CURL_FAIL=1 FAKE_HEADERS='HTTP/2 429\r\nretry-after: 1200\r\n' api_run update list --json)
+    [[ $(g18_versions "$out") == 'limited 1' ]]; rc_is 'a wait GitHub asked for is named' 0 "$?"
+    # The version kept for going back, judged by the format of the data.
+    stored_copy 20260101T000000 0.9.0 2
+    echo 2 > "$E/varlib/data-format"
+    [[ $(json_at '" ".join(d["records"][-1]["fields"][k] for k in ("version", "possible"))' <<<"$(api_run update list --json)") == '0.9.0 yes' ]]; rc_is 'the version before can be put back' 0 "$?"
+    echo 3 > "$E/varlib/data-format"
+    [[ $(json_at '" ".join(d["records"][-1]["fields"][k] for k in ("version", "possible"))' <<<"$(api_run update list --json)") == '0.9.0 no' ]]; rc_is 'and not once it cannot read the data' 0 "$?"
+    # It answers while a restore is unfinished, and leaves that alone.
+    printf 'id=1\nstate=swapping\n' > "$E/varlib/restore.journal"
+    api_run update list --json >/dev/null; rc_is 'an unfinished restore does not stop it' 0 "$?"
+    ok_if 'and is left as it is' grep -q '^state=swapping$' "$E/varlib/restore.journal"
+}
+test_g18_an_update_is_a_job_of_the_version_that_was_offered() {
+    local out job args=$E/get-args
+    fake_release
+    set_installed_version 1.0.0
+    sed -i 's/^UPDATE_CHECK=no/UPDATE_CHECK=yes/' "$E/cfg/config"
+    echo 3 > "$RELEASE/DATA-FORMAT"
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >%q\n' "$args" > "$E/lib/get.sh"
+    out=$(api_run job start --json -- update.run --offered 9.9.9); rc_is 'a version nobody was offered starts no job' 1 "$?"
+    [[ $(g18_why "$out") == 'not_found not_offered' ]]; rc_is 'for that reason' 0 "$?"
+    api_run update list --json >/dev/null
+    out=$(api_run job start --json -- update.run --offered 9.9.8); rc_is 'nor does another one' 1 "$?"
+    [[ $(g18_why "$out") == 'not_found not_offered' ]]; rc_is 'for the same reason' 0 "$?"
+    : > "$STUB_LOG"
+    out=$(api_run job start --json -- update.run --offered 9.9.9); rc_is 'the one that is offered does' 0 "$?"
+    job=$(json_at 'd["records"][0]["fields"]["id"]' <<<"$out")
+    has 'in its own unit' "job run $job update.run --offered 9.9.9" "$(cat "$STUB_LOG")"
+    bash "$E/manager.sh" job run "$job" update.run --offered 9.9.9 >/dev/null 2>&1 </dev/null; rc_is 'it ends well' 0 "$?"
+    has 'the job is done' '"state":"done"' "$(mgr job get "$job" --json)"
+    [[ $(cat "$args") == '--version v9.9.9' ]]; rc_is 'by the installer of that release' 0 "$?"
+    rm -f "$args"
+    # Another release came out before the job ran: it is not what the person saw.
+    job=$(job_id_of "$(mgr job start update.run --offered 9.9.9)")
+    echo 9.9.10 > "$RELEASE/VERSION"
+    bash "$E/manager.sh" job run "$job" update.run --offered 9.9.9 >/dev/null 2>&1 </dev/null; rc_is 'a newer release stops the job' 1 "$?"
+    out=$(mgr job get "$job" --json)
+    has 'as failed' '"state":"failed"' "$out"
+    has 'and a conflict' '"code":"conflict"' "$out"
+    # Nothing is installed when the release cannot be asked for, or is withdrawn.
+    job=$(job_id_of "$(mgr job start update.run --offered 9.9.10)")
+    CURL_FAIL=1 CURL_RC=6 bash "$E/manager.sh" job run "$job" update.run --offered 9.9.10 >/dev/null 2>&1 </dev/null; rc_is 'without internet it fails' 1 "$?"
+    has 'as unavailable' '"code":"unavailable"' "$(mgr job get "$job" --json)"
+    job=$(job_id_of "$(mgr job start update.run --offered 9.9.10)")
+    echo 1.0.0 > "$RELEASE/VERSION"
+    bash "$E/manager.sh" job run "$job" update.run --offered 9.9.10 >/dev/null 2>&1 </dev/null; rc_is 'a release that was withdrawn is not installed' 1 "$?"
+    has 'as not found' '"code":"not_found"' "$(mgr job get "$job" --json)"
+    ok_if 'the installer never ran for those' test ! -e "$args"
+    # An unfinished restore is no reason to refuse: the install finishes it, as one of the menu does.
+    echo 9.9.9 > "$RELEASE/VERSION"
+    touch -d '2 hours ago' "$E/cfg/.latest-version"
+    api_run update list --json >/dev/null
+    printf 'id=1\nstate=swapping\n' > "$E/varlib/restore.journal"
+    api_run job start --json -- update.run --offered 9.9.9 >/dev/null; rc_is 'an unfinished restore does not stop an update' 0 "$?"
+    mgr job start update.run --offered >/dev/null; rc_is '--offered needs a version' 2 "$?"
+    mgr job start update.run --offered https://example.com/x >/dev/null; rc_is 'and an address is none' 2 "$?"
+}
+test_g18_going_back_to_the_previous_version_is_a_job() {
+    local out job stored=$E/backups-tool/20260101T000000
+    mkdir -p "$E/sbin" "$E/units" "$E/varlib"
+    out=$(api_run job start --json -- update.rollback); rc_is 'with no version kept, no job starts' 1 "$?"
+    [[ $(g18_why "$out") == 'not_found no_previous' ]]; rc_is 'for that reason' 0 "$?"
+    stored_copy 20260101T000000 1.1.0 2
+    echo 3 > "$E/varlib/data-format"
+    out=$(api_run job start --json -- update.rollback); rc_is 'nor one to a version that cannot read the data' 1 "$?"
+    [[ $(g18_why "$out") == 'data_format_newer previous_version' ]]; rc_is 'which has a reason of its own' 0 "$?"
+    echo 2 > "$E/varlib/data-format"
+    mkdir -p "$E/varlib/settings/pending"
+    out=$(api_run job start --json -- update.rollback); rc_is 'nor while a change of settings waits' 1 "$?"
+    [[ $(g18_why "$out") == 'conflict change_waiting' ]]; rc_is 'for that reason' 0 "$?"
+    rmdir "$E/varlib/settings/pending"
+    printf 'id=1\nstate=swapping\n' > "$E/varlib/restore.journal"
+    out=$(api_run job start --json -- update.rollback); rc_is 'nor while a restore is unfinished' 1 "$?"
+    [[ $(g18_why "$out") == 'unavailable restore_unfinished' ]]; rc_is 'for that reason' 0 "$?"
+    # The job itself judges again.
+    job=$(job_id_of "$(mgr job start update.rollback)")
+    bash "$E/manager.sh" job run "$job" update.rollback >/dev/null 2>&1 </dev/null; rc_is 'a job that finds it unfinished fails' 1 "$?"
+    has 'as unavailable' '"code":"unavailable"' "$(mgr job get "$job" --json)"
+    rm -f "$E/varlib/restore.journal"
+    ok_if 'nothing was put back by those' test ! -e "$E/lib/old-marker" -a -d "$stored"
+    # One that stops while it replaces files did something: never "failed".
+    job=$(job_id_of "$(mgr job start update.rollback)")
+    job_with 'darban_place_tree() { return 1; }' "$job" update.rollback >/dev/null
+    out=$(mgr job get "$job" --json)
+    has 'one that stops half way is partial' '"state":"partial"' "$out"
+    has 'and says so' 'going back stopped after it had begun' "$out"
+    ok_if 'the stored version is kept' test -d "$stored"
+    out=$(api_run job start --json -- update.rollback); rc_is 'it can be asked for again' 0 "$?"
+    job=$(json_at 'd["records"][0]["fields"]["id"]' <<<"$out")
+    # The stored library is a stand-in of one line: this version's goes back afterwards, so the test can read the job.
+    cp "$E/lib/common.sh" "$E/common.saved"
+    bash "$E/manager.sh" job run "$job" update.rollback >/dev/null 2>&1 </dev/null; rc_is 'and ends well' 0 "$?"
+    cp "$E/common.saved" "$E/lib/common.sh"
+    out=$(mgr job get "$job" --json)
+    has 'the job is done' '"state":"done"' "$out"
+    has 'with the version that is back' 'restored_version 1.1.0' "$out"
+    ok_if 'its files are back, and its copy is used up' test -s "$E/lib/old-marker" -a ! -e "$stored"
+    mgr job start update.rollback 1.0.0 >/dev/null; rc_is 'it takes no version' 2 "$?"
 }
 
 # RUN_TESTS_EXTRA=<file>: more tests, for Lint's checks of this runner itself.

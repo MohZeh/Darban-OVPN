@@ -110,6 +110,23 @@ func TestAnInterruptedRestoreSaysWhatIsNext(t *testing.T) {
 	}
 }
 
+// An update that was interrupted may have left files of two versions.
+func TestAnInterruptedUpdateSaysWhatIsNext(t *testing.T) {
+	for _, kind := range []string{"update.run", "update.rollback"} {
+		s := store(t)
+		j, err := s.New(kind, "root", "", 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		release := holdRun(t, s, j.ID)
+		s.Begin(j.ID)
+		release()
+		if got, err := s.Get(j.ID); err != nil || got.State != Interrupted || !strings.Contains(got.Error, "start it again") {
+			t.Errorf("%s: %+v, %v", kind, got, err)
+		}
+	}
+}
+
 func TestAQueuedJobWhoseProcessNeverStartedIsInterruptedAfterTheGrace(t *testing.T) {
 	s := store(t)
 	j, _ := s.New("dns.refresh", "root", "", 1)

@@ -50,6 +50,12 @@ var Kinds = map[string][]string{
 	"restored":         {"created"},
 	"updated":          {"version"},
 	"restored_version": {"version"},
+	// darban update list (G18): what the last check of the releases found (docs/design/machine-api.md), when one last
+	// worked and the version installed; the release it offers, when it was published (0: not known) and whether there is
+	// no way back from it (yes or no); and the version kept for going back, and whether it can be put back.
+	"versions": {"state", "checked", "installed"},
+	"release":  {"version", "published", "raises_data_format"},
+	"previous": {"version", "possible"},
 	// The commands of users and profiles without the menu (darban user, darban profile): a user made, renamed or
 	// given a limit; a profile added to a user, renamed or removed; and what a command that stopped half way did
 	// and did not do.

@@ -103,6 +103,16 @@ update_check_due() {
     checked=$(stat -c %Y -- "$UPDATE_CACHE" 2>/dev/null) || return 0
     (( now - checked >= UPDATE_EVERY || checked > now ))
 }
+update_check_alone() {
+    # update_check_alone <function>: runs it in this shell, which must end with it, unless another check runs now.
+    if ! mkdir -- "$UPDATE_LOCK" 2>/dev/null; then
+        # A lock left by a check that was killed is old: a running check takes about 20 seconds at most.
+        [[ -n $(find "$UPDATE_LOCK" -maxdepth 0 -mmin +2 2>/dev/null) ]] || return 0
+        touch -- "$UPDATE_LOCK" || return 0
+    fi
+    trap 'rmdir -- "$UPDATE_LOCK" 2>/dev/null' EXIT
+    "$1"
+}
 start_update_check() {
     # In the background, when the menu starts and the last check is older than an hour, or a failed one is
     # due again. One check at a time, even with two menus open.
@@ -110,15 +120,7 @@ start_update_check() {
     [[ $UPDATE_CHECK == yes ]] || return 0
     command -v curl >/dev/null || return 0
     update_check_due || return 0
-    (
-        if ! mkdir -- "$UPDATE_LOCK" 2>/dev/null; then
-            # A lock left by a check that was killed is old: a running check takes about 20 seconds at most.
-            [[ -n $(find "$UPDATE_LOCK" -maxdepth 0 -mmin +2 2>/dev/null) ]] || exit 0
-            touch -- "$UPDATE_LOCK" || exit 0
-        fi
-        trap 'rmdir -- "$UPDATE_LOCK" 2>/dev/null' EXIT
-        check_release
-    ) >/dev/null 2>&1 </dev/null &
+    ( update_check_alone check_release ) >/dev/null 2>&1 </dev/null &
     UPDATE_PID=$!
     disown
 }
@@ -163,15 +165,99 @@ update_summary() {
     fi
     printf 'not checked yet\n'
 }
+data_format_raised() {
+    # data_format_raised <data format of a release>: it is newer than this server's, so an update to it has no way back.
+    local have
+    have=$(darban_data_format)
+    if (( have < DARBAN_DATA_FORMAT )); then have=$DARBAN_DATA_FORMAT; fi
+    (( 10#$1 > have ))
+}
 update_raises_data_format() {
     # update_raises_data_format <version>: the release says it keeps the data in a newer format than this server's. A
     # release without that file, or one that cannot be read, says nothing, and so does this.
-    local format have
+    local format
     format=$(curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --max-time 20 "$DARBAN_URL/releases/download/v$1/DATA-FORMAT" 2>/dev/null | head -c 8 | tr -d '[:space:]') || return 1
     [[ $format =~ ^[0-9]{1,3}$ ]] || return 1
-    have=$(darban_data_format)
-    if (( have < DARBAN_DATA_FORMAT )); then have=$DARBAN_DATA_FORMAT; fi
-    (( 10#$format > have ))
+    data_format_raised "$format"
+}
+update_detail() {
+    # update_detail <version>: what is kept of that release, in UPDATE_FORMAT and UPDATE_PUBLISHED; 1 when nothing is.
+    local version=''
+    UPDATE_FORMAT='' UPDATE_PUBLISHED=''
+    if [[ -s $UPDATE_DETAILS ]]; then read -r version UPDATE_FORMAT UPDATE_PUBLISHED <"$UPDATE_DETAILS" || true; fi
+    [[ $version == "$1" && $UPDATE_FORMAT =~ ^[0-9]{1,3}$ && $UPDATE_PUBLISHED =~ ^[0-9]{1,12}$ ]]
+}
+update_fetch_detail() {
+    # update_fetch_detail <version>: asks the release for its data format, and keeps it with the time that file was
+    # published. A release without the file names no format. 1: GitHub did not answer, which is recorded as a failed check.
+    local headers format rc=0 wait stamp published=0 temp
+    headers=$(mktemp) || return 1
+    format=$(release_fetch "$DARBAN_URL/releases/download/v$1/DATA-FORMAT" "$headers" 2>/dev/null | head -c 8 | tr -d '[:space:]') || rc=$?
+    wait=$(github_wait "$headers")
+    stamp=$(tr -d '\r' <"$headers" | awk '/^HTTP\// {at = ""} tolower($1) == "last-modified:" {sub(/^[^ ]* */, ""); at = $0} END {print at}')
+    rm -f -- "$headers"
+    if [[ -n $wait ]]; then update_record_failure "$(( wait > UPDATE_RETRY ? wait : UPDATE_RETRY ))" limited; return 1; fi
+    if (( rc != 0 && rc != 22 )); then update_record_failure "$UPDATE_RETRY" offline; return 1; fi
+    if (( rc != 0 )) || [[ ! $format =~ ^[0-9]{1,3}$ ]]; then format=0; fi
+    if (( rc == 0 )) && [[ $stamp =~ ^[A-Z][a-z]{2},\ [0-9]{2}\ [A-Z][a-z]{2}\ [0-9]{4}\ [0-9:]{8}\ GMT$ ]]; then
+        published=$(date -u -d "$stamp" +%s 2>/dev/null) || published=0
+    fi
+    temp=$(mktemp "$UPDATE_DETAILS.XXXXXX") || return 1
+    if printf '%s %s %s\n' "$1" "$((10#$format))" "$published" >"$temp" && mv -f -- "$temp" "$UPDATE_DETAILS"; then return 0; fi
+    rm -f -- "$temp"
+    return 1
+}
+update_renew() {
+    # The check of the menu when it is due, and what is kept of the release it found. A check that failed is not
+    # repeated before its time, and neither is the second part.
+    local latest
+    if update_check_due; then check_release || true; fi
+    latest=$(available_update)
+    if [[ -n $latest && ! -s $UPDATE_FAILED ]] && ! update_detail "$latest"; then update_fetch_detail "$latest" || true; fi
+}
+update_known() {
+    # update_known: what the last check found, without asking anybody: UPDATE_STATE is new, with the version in
+    # UPDATE_OFFERED and the rest in UPDATE_FORMAT and UPDATE_PUBLISHED, current, off (this server does not look for
+    # releases), unknown (it never looked), or why the last check failed: limited, offline or bad. UPDATE_CHECKED is when
+    # a check last worked, 0 for never. A release of which only the version is known is not offered yet.
+    local reason='' kept=''
+    UPDATE_STATE=off UPDATE_OFFERED='' UPDATE_CHECKED=0
+    [[ $UPDATE_CHECK == yes ]] || return 0
+    if [[ -s $UPDATE_CACHE ]]; then IFS= read -r kept <"$UPDATE_CACHE" || true; fi
+    # A damaged answer is none, and never "up to date".
+    if valid_version "$kept"; then UPDATE_CHECKED=$(stat -c %Y -- "$UPDATE_CACHE" 2>/dev/null) || UPDATE_CHECKED=0; fi
+    UPDATE_OFFERED=$(available_update)
+    if [[ -n $UPDATE_OFFERED ]] && update_detail "$UPDATE_OFFERED"; then UPDATE_STATE=new; return 0; fi
+    if [[ -s $UPDATE_FAILED ]]; then
+        read -r _ reason <"$UPDATE_FAILED" || true
+        case $reason in limited|bad) UPDATE_STATE=$reason ;; *) UPDATE_STATE=offline ;; esac
+    elif [[ -n $UPDATE_OFFERED || $UPDATE_CHECKED == 0 ]]; then
+        UPDATE_STATE=unknown
+    else
+        UPDATE_STATE=current
+    fi
+    UPDATE_OFFERED=''
+}
+act_update_versions() {
+    # act_update_versions: the versions this server can go to, for the machine interface and darban update list. GitHub is
+    # asked only when a check is due, as when the menu starts, and never while one runs. Nothing is installed or taken:
+    # no lock. Records: versions <state> <when the last check worked> <version installed>; release <version> <when> <yes|no:
+    # no way back from it>; previous <version> <yes|no: it can be put back>.
+    local newest raises=no possible=yes
+    if [[ $UPDATE_CHECK == yes ]] && command -v curl >/dev/null; then
+        ( update_check_alone update_renew ) >/dev/null 2>&1 </dev/null || true
+    fi
+    update_known
+    record versions "$UPDATE_STATE" "$UPDATE_CHECKED" "$DARBAN_VERSION"
+    if [[ $UPDATE_STATE == new ]]; then
+        if data_format_raised "$UPDATE_FORMAT"; then raises=yes; fi
+        record release "$UPDATE_OFFERED" "$UPDATE_PUBLISHED" "$raises"
+    fi
+    newest=$(previous_stored_version)
+    if [[ -n $newest ]]; then
+        stored_reads_data "$newest" || possible=no
+        record previous "$(stored_version "$newest")" "$possible"
+    fi
 }
 show_release_notes() {
     # Escape sequences are removed: this text comes from the network and goes straight to a root terminal.
@@ -262,13 +348,21 @@ previous_stored_version() {
     fi
     if [[ -n $newest ]]; then printf '%s\n' "$newest"; fi
 }
+stored_version() {
+    # stored_version <folder of a stored version>: its number, or unknown.
+    local version
+    version=$(awk -F= '$1=="DARBAN_VERSION" {print $2; exit}' "$1/sbin/darban" 2>/dev/null) || version=''
+    if ! valid_version "$version"; then version=unknown; fi
+    printf '%s\n' "$version"
+}
+stored_reads_data() {
+    # stored_reads_data <folder of a stored version>: that version can read the data this server keeps now.
+    (( $(darban_stored_data_format "$1/lib/common.sh") >= $(darban_data_format) ))
+}
 restore_format_refused() {
     # restore_format_refused <folder of the stored version> <its version>: when that version reads an older data format
     # than this server's, says why and returns 0. Otherwise 1 and no word (B4-01).
-    local server stored
-    server=$(darban_data_format)
-    stored=$(darban_stored_data_format "$1/lib/common.sh")
-    (( stored < server )) || return 1
+    if stored_reads_data "$1"; then return 1; fi
     fail "Going back to v${2:-unknown} is not possible. It cannot read the data this server keeps now, so going back would lose the names of clients, and the users and their profiles."
     info 'Nothing was changed. To use that version anyway, restore a backup of this server made while it was installed, then install that version.'
     return 0
@@ -312,8 +406,10 @@ act_restore_previous() {
     # ACT_UNAVAILABLE: that version cannot read this server's data format (B4-01); nothing was changed.
     # ACT_CONFLICT: a change of settings waits for its confirmation (lib/darban/change.sh); nothing was changed.
     # ACT_PARTIAL: it is back, but the link service that ran did not come back, and the folder is kept for it.
+    # PREVIOUS_STOPPED is 1 when it returns 1 and did not finish: files may have been replaced.
     # Records: restored_version <version>, or partial links <version> <what failed>.
     local newest=$1 version=$2 without_events=$3 core_new='' links_back=1
+    PREVIOUS_STOPPED=0
     [[ -f $newest/sbin/darban ]] || { warn "$newest holds no version of this tool."; return "$ACT_NOT_FOUND"; }
     ca_lock || return 1
     # Judged by the format of the data, and not by the version number, again under the lock: an update may have raised
@@ -349,6 +445,7 @@ act_restore_previous() {
     darban_place_tree "$newest/lib" "$DARBAN_LIB" darban-core && darban_core_place "$core_new" "$DARBAN_CORE" && darban_place_tree "$newest/sbin" "$SBIN_DIR" && cp -a -- "$newest/units/." "$UNIT_DIR/" || {
         critical_end
         urgent "The restore did not finish. The files are in $newest."
+        PREVIOUS_STOPPED=1
         return 1
     }
     systemctl daemon-reload
@@ -375,6 +472,27 @@ act_restore_previous() {
     record restored_version "${version:-unknown}"
     audit "restored previous version: v$DARBAN_VERSION -> v${version:-unknown}"
 }
+act_update_rollback() {
+    # act_update_rollback: Restore previous version without its screen, for a job (lib/darban/jobs.sh): the version the
+    # latest update replaced, with the checks and the results of act_restore_previous. ACT_NOT_FOUND: none is stored.
+    # ACT_UNAVAILABLE also while a restore is unfinished, whose journal an older version may not know. ACT_PARTIAL also
+    # when it stopped after it began to replace files.
+    local newest version without_events=0 rc=0
+    if [[ -f $DARBAN_RESTORE_JOURNAL ]]; then
+        fail 'A restore is unfinished, and an older version may not know how to finish it. Finish it or undo it first. Nothing was changed.'
+        return "$ACT_UNAVAILABLE"
+    fi
+    newest=$(previous_stored_version)
+    if [[ -z $newest ]]; then fail 'No previous version is stored on this server. Nothing was changed.'; return "$ACT_NOT_FOUND"; fi
+    version=$(stored_version "$newest")
+    if events_units_installed && [[ ! -e $newest/units/darban-events.path ]]; then without_events=1; fi
+    act_restore_previous "$newest" "$version" "$without_events" || rc=$?
+    if (( rc == 1 && PREVIOUS_STOPPED )); then
+        record partial version "$version" 'going back stopped after it had begun to replace the files of this tool'
+        return "$ACT_PARTIAL"
+    fi
+    return "$rc"
+}
 act_toggle_update_notice() {
     # act_toggle_update_notice: whether the menu looks for a new release when it starts, turned the other way.
     # Record: setting update_check <yes|no>.
@@ -384,7 +502,7 @@ act_toggle_update_notice() {
     if [[ $UPDATE_CHECK == yes ]]; then
         ok 'The menu now looks for a new release when it starts, at most once an hour. Nothing is installed without your confirmation.'
     else
-        rm -f -- "$UPDATE_CACHE" "$UPDATE_FAILED"
+        rm -f -- "$UPDATE_CACHE" "$UPDATE_FAILED" "$UPDATE_DETAILS"
         ok 'The menu no longer looks for new releases. "Check for updates" still works.'
     fi
 }

@@ -39,6 +39,7 @@ Usage: darban user create NAME [--plan ID] [--volume BYTES] [--days N] [--reset 
        darban backup set-key KEY [--caller CALLER]
        darban backup preview UPLOAD --ca-fingerprint SHA256
        darban crl fix
+       darban update list
 Add --json to any of them for one JSON document instead of text (also: darban list --json, darban status --json).
 USER is a user's ID, or its name when exactly one user has it; PROFILE is a profile's ID, or, with --user, its name in that
 user's profiles. Revoking and removing a profile are permanent, so they need --yes.
@@ -51,6 +52,8 @@ key stays on your own computer. "crl fix" publishes the blocklist again and fini
 darban repair-crl does, and asks nothing.
 "backup preview" is for the machine interface: it checks the opened backup it uploaded, by its ID, as a restore would, says
 what would be put back, and changes nothing. For a file on this server: darban restore --check.
+"update list" says which version is installed, which newer one the official release offers, and which one an update kept for
+going back. It asks GitHub at most once an hour, and installs nothing: for that, darban update.
 PERSON is an agent's or a buyer's ID. CALLER is for the machine interface: who asked, checked again as it checked them:
 root (the default), sales, panel:PERSON or telegram:PERSON. An agent sells their own user from a plan opened for them,
 and puts an add-on opened for them on one of their own users; both cost them the plan's units.
@@ -72,7 +75,7 @@ cli_allow() {
     done
 }
 cli_parse() {
-    # cli_parse <user|profile|batch|backup|crl|expiring> [argument]...: reads the command line into CLI_COMMAND (words, as
+    # cli_parse <user|profile|batch|backup|crl|update|expiring> [argument]...: reads the command line into CLI_COMMAND (words, as
     # the JSON says it),
     # CLI_REF, CLI_NAME, CLI_NUMBER, CLI_USER_REF, CLI_PLAN, CLI_VOLUME, CLI_DAYS, CLI_RESET, CLI_START, CLI_PROTOCOL,
     # CLI_OWNER, CLI_PROFILE_NAME, CLI_CALLER, CLI_ADDON, CLI_FINGERPRINT, CLI_JSON and CLI_YES. Before anything is read or changed: says what is wrong, with the usage, and returns 2.
@@ -213,6 +216,9 @@ cli_parse() {
         'crl fix')
             cli_allow || return 2
             (( ${#words[@]} == 0 )) || { cli_bad 'crl fix takes no argument.'; return 2; } ;;
+        'update list')
+            cli_allow || return 2
+            (( ${#words[@]} == 0 )) || { cli_bad 'update list takes no argument.'; return 2; } ;;
         expiring)
             cli_allow days || return 2
             (( ${#words[@]} == 0 )) || { cli_bad 'expiring takes no argument.'; return 2; }
@@ -440,6 +446,7 @@ cli_do_backup_set_key() {
     act_backup_set_key "$CLI_REF" "$who"
 }
 cli_do_backup_preview() { act_restore_preview "$CLI_REF" "$CLI_FINGERPRINT"; }
+cli_do_update_list() { act_update_versions; }
 cli_do_crl_fix() {
     # What darban repair-crl does, with no question: a session of a revoked client that only a restart of OpenVPN would
     # end is an open_session record, as in profile revoke. Records: those of act_repair_crl, open_session <name>, partial
@@ -508,6 +515,9 @@ cli_report() {
             backup_key) ok "Backups are locked with the key $a. Make one now: sudo darban, then 8 and 4." ;;
             crl) ok "The blocklist lists $a certificates, and must be renewed by $(date -u -d "@$b" '+%Y-%m-%d %H:%M UTC' 2>/dev/null || printf '%s' "$b")." ;;
             restore_preview) ok "This backup would restore: $d valid clients, of the CA $c." ;;
+            versions) ok "v$c is installed. Releases: $(update_summary)." ;;
+            release) if [[ $c == yes ]]; then warn "v$a changes how the server keeps its data: after it, going back is not possible."; fi ;;
+            previous) if [[ $b == yes ]]; then ok "v$a is kept for going back."; else info "v$a is kept, but cannot read the data this server keeps now: going back is not possible."; fi ;;
             clash) warn "The profile $a is held by one user here and by another in the backup: such a backup is not restored." ;;
             open_session) info "Its connection stays open until OpenVPN restarts: sudo systemctl restart $DARBAN_UNIT" ;;
             partial) warn "NOT FINISHED ($a $b): $c" ;;
@@ -526,7 +536,7 @@ cli_exec() {
     return "$rc"
 }
 cli_command() {
-    # cli_command: darban user, profile, batch, backup and crl, after cli_parse. Its exit status is the
+    # cli_command: darban user, profile, batch, backup, crl and update list, after cli_parse. Its exit status is the
     # one the top of this file describes.
     run_action cli_exec
     case $ACTION_RAW_RC in

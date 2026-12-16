@@ -36,6 +36,8 @@ var (
 	ErrPortInUse      = errors.New("port_in_use")
 	// ErrProfileClash: a profile would be held by a user of this server and by another of the backup.
 	ErrProfileClash = errors.New("profile_clash")
+	// ErrDataFormatNewer: the version kept for going back cannot read the data this server keeps now.
+	ErrDataFormatNewer = errors.New("data_format_newer")
 	// ErrInternal: a fault of the core.
 	ErrInternal = errors.New("internal")
 )
@@ -74,6 +76,7 @@ var names = []struct {
 	{ErrConfirmExpired, "confirm_expired"},
 	{ErrPortInUse, "port_in_use"},
 	{ErrProfileClash, "profile_clash"},
+	{ErrDataFormatNewer, "data_format_newer"},
 	{users.ErrInUse, "profile_in_use"},
 	{users.ErrNoStore, "no_store"},
 	{users.ErrNotServable, "not_servable"},

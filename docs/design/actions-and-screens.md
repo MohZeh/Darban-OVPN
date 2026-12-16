@@ -123,7 +123,8 @@ Every screen but the setup of a server, uninstalling this tool, and Remove every
   (`act_restart_openvpn`), a backup (`act_install_age`, `act_backup_now`) and its key (`act_backup_set_key`). A backup locked with a passphrase is
   made by its screen: age asks for the passphrase on the terminal.
 - Restore (`act_restore_preview`, for the machine interface, `act_restore_apply`, `act_restore_resume`, `act_restore_rollback`, `act_restore_acknowledge`) and update
-  (`act_update_install`, `act_restore_previous`, `act_toggle_update_notice`).
+  (`act_update_versions` and `act_update_rollback`, for the machine interface, `act_update_install`, `act_restore_previous`,
+  `act_toggle_update_notice`).
 
 Each screen keeps its place in the module of what it changes, beside its actions; the menus are in
 `lib/darban/screens`. An action takes what its screen asked, so it checks it again and says the same words when a
