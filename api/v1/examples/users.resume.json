@@ -17,7 +17,6 @@
     "result": {
       "id": "6f1c2a9e4b7d40e8a3c5f0b2d9e81a47",
       "name": "Sara",
-      "engine": "openvpn",
       "status": "active",
       "version": 9,
       "created": 1794355200,
@@ -32,17 +31,21 @@
           "id": "k7m2p9xq4tw8n3ra",
           "name": "P1",
           "engine": "openvpn",
-          "ca_id": "ca1",
           "status": "active",
-          "created": 1794355200
+          "created": 1794355200,
+          "openvpn": {
+            "ca_id": "4b1f6e0c9a7d35284b1f6e0c9a7d35284b1f6e0c9a7d35284b1f6e0c9a7d3528"
+          }
         },
         {
           "id": "h3ve8zb5c2mq7xks",
           "name": "Phone",
           "engine": "openvpn",
-          "ca_id": "ca1",
           "status": "active",
-          "created": 1794355200
+          "created": 1794355200,
+          "openvpn": {
+            "ca_id": "4b1f6e0c9a7d35284b1f6e0c9a7d35284b1f6e0c9a7d35284b1f6e0c9a7d3528"
+          }
         }
       ]
     }

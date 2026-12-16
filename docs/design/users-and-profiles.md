@@ -22,7 +22,10 @@ connection with the same profile ends the first. The code is `internal/users`; r
 - A file that is there but cannot be read stops what wanted it, and is left as it was. It is never replaced by an
   empty or a new one. A list leaves out a user whose file cannot be read, and names its ID to the owner and
   operators.
-- `format` is the version of the files (1). A backup records it in its manifest, under `stores.users`.
+- `format` is the version of the files (2). A backup records it in its manifest, under `stores.users`.
+- Format 1 was only ever written by builds between two releases, so nothing converts it (#228). A store of it is refused as
+  a whole, with its format in the message, and left byte for byte as it is: no user is added next to the old ones. A backup
+  of it is refused before anything changes. A server of v1.0.x has no store: its first start makes one of format 2.
 
 ## A user
 
@@ -31,7 +34,6 @@ connection with the same profile ends the first. The code is `internal/users`; r
 | `id` | 128 random bits, as 32 hexadecimal digits. Global: no two servers make the same one. |
 | `name` | 1 to 64 characters of any script, renamable. Never used to find or merge a user. |
 | `owner` | None. Kept for the programs of #134: whose user it is. Nothing outside the core sets it or sees it today. |
-| `engine` | `openvpn`. A second VPN engine could be added later without changing the shared parts. |
 | `status` | `active`, or `suspended` (G10). |
 | `version` | Grows by one at each change of the user. |
 | `created` | Seconds since the epoch. |
@@ -40,6 +42,8 @@ connection with the same profile ends the first. The code is `internal/users`; r
 | `reset` | `never`, or `30d`: every 30 days from the user's start. |
 | `duration` | Days from the start; 0 is no limit. |
 | `start` | `first`: the first accepted connection, recorded once in `started` (G21). `at`: `started` holds it already. |
+
+A user has no engine: each profile has its own, so one user could later hold profiles of two.
 
 The owner and operators set the volume, the duration, the start and the reset, always; nobody else does. G21
 enforces them, and a renewal (G10) resets the counted volume.
@@ -50,9 +54,12 @@ enforces them, and a renewal (G10) resets the counted volume.
 | --- | --- |
 | `id` | The common name of its certificate (G5). There is no other ID. |
 | `name` | 1 to 64 characters of any script, renamable; `P1`, `P2`... by default. |
-| `engine` | `openvpn`. |
-| `ca_id` | The CA that issued the certificate, as the client's record says; none before v1.1. |
+| `engine` | `openvpn`. The store refuses any other: [what a second engine must provide](core-boundary.md#what-a-second-engine-must-provide). |
 | `status` | `active`, `revoked` or `removed`. |
+| `created`, `revoked` | Seconds since the epoch; `revoked` is when it was revoked or removed. |
+| `openvpn` | What only OpenVPN has: `ca_id`, the CA that issued the certificate, as the client's record says. Absent for a client made before v1.1, which has none. |
+
+A part such as `openvpn` goes only with its own engine: a file where the two do not match is refused when it is read.
 
 - `profiles.add` gives a user one more profile: a new certificate, which the engine issues first.
 - `profiles.revoke` follows the revocation of the certificate. The profile stays listed, as revoked.

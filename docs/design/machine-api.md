@@ -235,6 +235,9 @@ verbs the table already has. Until then a verb without a handler here is `not_av
 - **The node layer** (`internal/node`). Every action that touches OpenVPN goes through a `Node`: today only the local
   one, `local`, whose engine is `openvpn`. Each session it gives carries `node` and `engine`. Its shared parts (who
   may see a session, the order, ending one, the free addresses) are tested against a fake engine.
+- **The engine is the profile's** (#228). A user has none. A profile names its `engine`, and what only OpenVPN has is in its
+  part `openvpn`. A share and a profile's file give `engine` and `file_type` (`ovpn`), both from the profile. No request names
+  an engine: there is one. [What a second engine must provide](core-boundary.md#what-a-second-engine-must-provide).
 - **One path to the management interface.** The engine asks OpenVPN through `internal/mgmt`, one connection at a time
   under its lock. When `server.conf` puts the interface on a TCP port of localhost instead of a unix socket,
   Diagnostics warn: any local user can send it commands.

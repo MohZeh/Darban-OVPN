@@ -310,17 +310,26 @@ func sessionsEnd(s *Service, c *Call) (Outcome, error) {
 
 var linkID = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-// share is a link as the contract shows it, when the call reaches its profile.
+// fileTypes are the types of the file a device gets for a profile, by the profile's engine.
+var fileTypes = map[string]string{v1.EngineOpenVPN: v1.FileTypeOVPN}
+
+// share is a link as the contract shows it, when the call reaches its profile. The engine, and with it the type of the
+// file, is the one the profile names.
 func (h *Host) share(c *Call, l linkd.Link) (v1.Share, bool) {
-	user, person, held := h.owner(l.Name)
-	if !held || !c.reach(person, held) {
+	u, err := h.Users.Holder(l.Name)
+	if err != nil || !c.Reaches(u.Owner) {
+		return v1.Share{}, false
+	}
+	prof := u.Profile(l.Name)
+	if prof == nil {
 		return v1.Share{}, false
 	}
 	transport := l.Transport
 	if transport == "" {
 		transport = h.Node.Transport()
 	}
-	return v1.Share{ID: l.Key, User: user, Profile: l.Name, Transport: transport, Created: l.Created, Expires: l.Expires}, true
+	return v1.Share{ID: l.Key, User: u.ID, Profile: prof.ID, Engine: prof.Engine, FileType: fileTypes[prof.Engine],
+		Transport: transport, Created: l.Created, Expires: l.Expires}, true
 }
 
 // sharesList is the verb shares.list: the links that still work, of one user or one profile, that the caller reaches.
@@ -413,6 +422,7 @@ func sharesCreate(s *Service, c *Call) (Outcome, error) {
 	}
 	share, ok := madeShare(records)
 	share.User, share.Profile, share.Transport = u.ID, prof.ID, p.Transport
+	share.Engine, share.FileType = prof.Engine, fileTypes[prof.Engine]
 	if !ok {
 		return Outcome{Result: &share, Target: p.Profile, Partial: unread(partial, prof.ID,
 			"the link was made, but its address is not known: find it with shares.list, and end it")}, nil

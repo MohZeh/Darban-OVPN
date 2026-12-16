@@ -280,3 +280,13 @@ the contract only grows (README.md).
 - The repository is `MohZeh/Darban-VPN` since 2026-12-16, and the Go package is `github.com/MohZeh/Darban-VPN/api/v1`. A program
   changes its import path when it moves to a commit that has this line; a commit before it keeps the old path. No request
   and no answer changes.
+- #228, no engine is assumed. The owner decided on 2026-12-16 that the core is not tied to OpenVPN for ever. No second engine is
+  built, but nothing of `api/v1` changes after `v1.1.0`, so what assumed OpenVPN changes now:
+  - `User` has no `engine` any more. Each profile has its own, as before, so one user can later hold profiles of two engines.
+  - `ca_id` of a `Profile` moves into a part of its own, `"openvpn": {"ca_id": "..."}`, since only OpenVPN has one. The part is
+    absent when there is nothing to say, as `ca_id` was: a client made before v1.1 has none.
+  - `Share` and `ProfileFile` have two more fields, `engine` and `file_type`, so a program knows what it hands out. The type is
+    `ovpn` (`FileTypeOVPN`) for every profile of `openvpn`.
+  - A program ignores a key it does not know in an answer, and skips a profile whose `engine` it does not know (README.md).
+  - No request changes, and no code is added. `engine` of a session and of an event stays as it was. How a program asks for a
+    profile of another engine is decided with that engine, as an optional field.

@@ -42,6 +42,10 @@ One request is one JSON document (`Request`), and it gets one answer (`Response`
 Every document is read with `Decode`. A key the type does not have, a key twice, or two keys that differ only in
 letter case are refused before anything is decoded (H2).
 
+That is how the core reads a request. A program reads an answer the other way: it ignores a key it does not know, since the
+contract grows by new keys, and it skips a profile, a share or a session whose `engine` it does not know. So it decodes an
+answer with `encoding/json`, not with `Decode`.
+
 An answer has one of three statuses. Only `ok` is success:
 
 | Status | Exit | What it holds |

@@ -246,7 +246,7 @@ func run(args []string, stdout io.Writer) error {
 		w.Write("user", u.ID, u.Status, dash(u.Plan), strconv.FormatUint(u.Volume, 10), u.Reset,
 			strconv.Itoa(u.Duration), u.Start, strconv.FormatInt(u.Started, 10), strconv.FormatUint(u.Version, 10), u.Name)
 		for _, p := range u.Profiles {
-			w.Write("profile", p.ID, p.Status, dash(p.CAID), p.Name)
+			w.Write("profile", p.ID, p.Status, dash(p.CAID()), p.Name)
 		}
 	case "create", "create-check":
 		in := NewUser{Name: o("name"), Plan: o("plan"), Reset: o("reset"), Start: o("start")}
