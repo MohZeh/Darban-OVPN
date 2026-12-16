@@ -5,8 +5,8 @@ import (
 	"regexp"
 	"slices"
 
-	v1 "github.com/MohZeh/Darban-OVPN/api/v1"
-	"github.com/MohZeh/Darban-OVPN/internal/identity"
+	v1 "github.com/MohZeh/Darban-VPN/api/v1"
+	"github.com/MohZeh/Darban-VPN/internal/identity"
 )
 
 // The updates (G18, part 3). A version is named by its number and comes from the official release, with the checksums and

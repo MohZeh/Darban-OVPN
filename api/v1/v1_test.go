@@ -12,12 +12,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/MohZeh/Darban-OVPN/internal/auth"
-	"github.com/MohZeh/Darban-OVPN/internal/clijson"
-	"github.com/MohZeh/Darban-OVPN/internal/identity"
-	"github.com/MohZeh/Darban-OVPN/internal/mgmt"
-	"github.com/MohZeh/Darban-OVPN/internal/strictjson"
-	"github.com/MohZeh/Darban-OVPN/internal/users"
+	"github.com/MohZeh/Darban-VPN/internal/auth"
+	"github.com/MohZeh/Darban-VPN/internal/clijson"
+	"github.com/MohZeh/Darban-VPN/internal/identity"
+	"github.com/MohZeh/Darban-VPN/internal/mgmt"
+	"github.com/MohZeh/Darban-VPN/internal/strictjson"
+	"github.com/MohZeh/Darban-VPN/internal/users"
 )
 
 // The verbs of the contract are exactly those of the one policy table: a verb without a policy entry, or a policy

@@ -16,7 +16,7 @@ names it, and a body whose parts do not fit its way in is `bad_request`.
 | socket | one connection of `darban-api.socket`, from a process of the group `darban-api` or root | `panel` | the person of the session the panel sends |
 
 No request names who asks in a field of its own: `actor` is an unknown key, and is refused. A way in for other programs,
-each with its own access, is [#134](https://github.com/MohZeh/Darban-OVPN/issues/134); what such a program is, and what
+each with its own access, is [#134](https://github.com/MohZeh/Darban-VPN/issues/134); what such a program is, and what
 stays outside the core, is in `docs/design/core-boundary.md`.
 
 ### The panel's socket

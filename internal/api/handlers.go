@@ -5,10 +5,10 @@ import (
 	"slices"
 	"sort"
 
-	v1 "github.com/MohZeh/Darban-OVPN/api/v1"
-	"github.com/MohZeh/Darban-OVPN/internal/auth"
-	"github.com/MohZeh/Darban-OVPN/internal/buildinfo"
-	"github.com/MohZeh/Darban-OVPN/internal/identity"
+	v1 "github.com/MohZeh/Darban-VPN/api/v1"
+	"github.com/MohZeh/Darban-VPN/internal/auth"
+	"github.com/MohZeh/Darban-VPN/internal/buildinfo"
+	"github.com/MohZeh/Darban-VPN/internal/identity"
 )
 
 // handlers are the verbs the frame answers (G8b): its own, the jobs of G15 it reads, and the panel's sign-in. Every

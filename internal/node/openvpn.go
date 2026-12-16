@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	v1 "github.com/MohZeh/Darban-OVPN/api/v1"
-	"github.com/MohZeh/Darban-OVPN/internal/mgmt"
+	v1 "github.com/MohZeh/Darban-VPN/api/v1"
+	"github.com/MohZeh/Darban-VPN/internal/mgmt"
 )
 
 // OpenVPN is the engine of this server. It speaks to OpenVPN only through internal/mgmt: one connection at a time,

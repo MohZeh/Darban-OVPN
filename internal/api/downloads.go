@@ -12,9 +12,9 @@ import (
 	"slices"
 	"time"
 
-	"github.com/MohZeh/Darban-OVPN/internal/identity"
-	"github.com/MohZeh/Darban-OVPN/internal/ledger"
-	"github.com/MohZeh/Darban-OVPN/internal/strictjson"
+	"github.com/MohZeh/Darban-VPN/internal/identity"
+	"github.com/MohZeh/Darban-VPN/internal/ledger"
+	"github.com/MohZeh/Darban-VPN/internal/strictjson"
 )
 
 // DownloadsFile is the name, in Dir, of the downloads open now: which backup each is of, as it was when the download

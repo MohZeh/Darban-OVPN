@@ -14,11 +14,11 @@ import (
 	"testing"
 	"time"
 
-	v1 "github.com/MohZeh/Darban-OVPN/api/v1"
-	"github.com/MohZeh/Darban-OVPN/internal/clijson"
-	"github.com/MohZeh/Darban-OVPN/internal/identity"
-	"github.com/MohZeh/Darban-OVPN/internal/jobs"
-	"github.com/MohZeh/Darban-OVPN/internal/records"
+	v1 "github.com/MohZeh/Darban-VPN/api/v1"
+	"github.com/MohZeh/Darban-VPN/internal/clijson"
+	"github.com/MohZeh/Darban-VPN/internal/identity"
+	"github.com/MohZeh/Darban-VPN/internal/jobs"
+	"github.com/MohZeh/Darban-VPN/internal/records"
 )
 
 // A retried request with the same request_id acts once and gets the first answer; the same ID with another request

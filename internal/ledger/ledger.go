@@ -22,8 +22,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/MohZeh/Darban-OVPN/internal/cafile"
-	"github.com/MohZeh/Darban-OVPN/internal/records"
+	"github.com/MohZeh/Darban-VPN/internal/cafile"
+	"github.com/MohZeh/Darban-VPN/internal/records"
 )
 
 // Usage is the part of darban-core's usage about the ledger.

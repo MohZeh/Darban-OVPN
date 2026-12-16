@@ -5,7 +5,7 @@ import (
 	"os"
 	"sort"
 
-	"github.com/MohZeh/Darban-OVPN/internal/ledger"
+	"github.com/MohZeh/Darban-VPN/internal/ledger"
 )
 
 // Clash is a profile that a restore would leave held by two users: Live holds it on this server, Backup is the user

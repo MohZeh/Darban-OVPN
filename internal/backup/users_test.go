@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/MohZeh/Darban-OVPN/internal/identity"
-	"github.com/MohZeh/Darban-OVPN/internal/users"
+	"github.com/MohZeh/Darban-VPN/internal/identity"
+	"github.com/MohZeh/Darban-VPN/internal/users"
 )
 
 // usersOf is the users' folder of the fake server, made as darban-core users migrate makes it: alice a user with an

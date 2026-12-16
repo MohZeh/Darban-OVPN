@@ -6,8 +6,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/MohZeh/Darban-OVPN/internal/identity"
-	"github.com/MohZeh/Darban-OVPN/internal/ledger"
+	"github.com/MohZeh/Darban-VPN/internal/identity"
+	"github.com/MohZeh/Darban-VPN/internal/ledger"
 )
 
 // index is which user holds each profile, by the profile's ID: profiles.index in the store, a line "PROFILE\tUSER"

@@ -3,7 +3,7 @@ package users
 import (
 	"sort"
 
-	"github.com/MohZeh/Darban-OVPN/internal/identity"
+	"github.com/MohZeh/Darban-VPN/internal/identity"
 )
 
 // Ending is an active user whose time limit has started and ends within some days, or has ended.

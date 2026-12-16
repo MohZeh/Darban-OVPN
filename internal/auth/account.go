@@ -3,7 +3,7 @@ package auth
 import (
 	"fmt"
 
-	"github.com/MohZeh/Darban-OVPN/internal/identity"
+	"github.com/MohZeh/Darban-VPN/internal/identity"
 )
 
 // ChangePassword is what account.password is given: the password again, the current code when TOTP is on, and the

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/MohZeh/Darban-OVPN/internal/records"
+	"github.com/MohZeh/Darban-VPN/internal/records"
 )
 
 func TestTable(t *testing.T) {

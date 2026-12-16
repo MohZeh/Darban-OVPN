@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Installs or updates Darban OVPN from a published release, after verifying it.
 #
-#   sudo bash -c 'curl -fsSL https://github.com/MohZeh/Darban-OVPN/releases/latest/download/get.sh | bash'
+#   sudo bash -c 'curl -fsSL https://github.com/MohZeh/Darban-VPN/releases/latest/download/get.sh | bash'
 #   sudo bash -c 'curl ... | bash -s -- --version vX.Y.Z'
 #   sudo bash -c 'curl ... | bash -s -- --yes --host vpn.example.com --port 1194'
 #
@@ -15,7 +15,7 @@
 # before v1.1 has only that one.
 set -Eeuo pipefail
 umask 077
-REPO=MohZeh/Darban-OVPN
+REPO=MohZeh/Darban-VPN
 ARCHIVE=darban-ovpn.tar.gz
 SERVER_CONF=/etc/openvpn/server/server.conf
 TOOL=/usr/local/sbin/darban

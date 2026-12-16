@@ -23,8 +23,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/MohZeh/Darban-OVPN/internal/ledger"
-	"github.com/MohZeh/Darban-OVPN/internal/strictjson"
+	"github.com/MohZeh/Darban-VPN/internal/ledger"
+	"github.com/MohZeh/Darban-VPN/internal/strictjson"
 )
 
 // FormatVersion is the version of the directory's file. A backup records it (backup.Stores.Identity).

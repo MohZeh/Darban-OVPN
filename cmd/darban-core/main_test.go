@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/MohZeh/Darban-OVPN/internal/buildinfo"
+	"github.com/MohZeh/Darban-VPN/internal/buildinfo"
 )
 
 func call(args ...string) (int, string, string) {

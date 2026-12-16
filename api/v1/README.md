@@ -4,7 +4,7 @@ This folder is the contract of Darban's machine interface: the types of every re
 error codes, and one example of each verb. It holds no handler. The interface that answers with these types is
 `darban-core api` (G8b, #112; the verbs in G8c, #148).
 
-The web panel imports the Go package `github.com/MohZeh/Darban-OVPN/api/v1` and pins a commit of this repository
+The web panel imports the Go package `github.com/MohZeh/Darban-VPN/api/v1` and pins a commit of this repository
 until `v1.1.0`, then the tag.
 
 ## Stability rule

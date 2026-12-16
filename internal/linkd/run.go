@@ -19,7 +19,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/MohZeh/Darban-OVPN/internal/mgmt"
+	"github.com/MohZeh/Darban-VPN/internal/mgmt"
 )
 
 var errUsage = errors.New("usage")

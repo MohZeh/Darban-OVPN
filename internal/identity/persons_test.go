@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/MohZeh/Darban-OVPN/internal/ledger"
+	"github.com/MohZeh/Darban-VPN/internal/ledger"
 )
 
 const origin = "0123456789abcdef0123456789abcdef"

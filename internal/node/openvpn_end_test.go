@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/MohZeh/Darban-OVPN/internal/mgmt"
+	"github.com/MohZeh/Darban-VPN/internal/mgmt"
 )
 
 // An OpenVPN that took client-kill and closed the connection may have ended the session: that is ErrNoAnswer, never

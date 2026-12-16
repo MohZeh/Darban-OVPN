@@ -12,12 +12,12 @@ import (
 	"testing"
 	"time"
 
-	v1 "github.com/MohZeh/Darban-OVPN/api/v1"
-	"github.com/MohZeh/Darban-OVPN/internal/eventlog"
-	"github.com/MohZeh/Darban-OVPN/internal/identity"
-	"github.com/MohZeh/Darban-OVPN/internal/node"
-	"github.com/MohZeh/Darban-OVPN/internal/strictjson"
-	"github.com/MohZeh/Darban-OVPN/internal/users"
+	v1 "github.com/MohZeh/Darban-VPN/api/v1"
+	"github.com/MohZeh/Darban-VPN/internal/eventlog"
+	"github.com/MohZeh/Darban-VPN/internal/identity"
+	"github.com/MohZeh/Darban-VPN/internal/node"
+	"github.com/MohZeh/Darban-VPN/internal/strictjson"
+	"github.com/MohZeh/Darban-VPN/internal/users"
 )
 
 // engine is OpenVPN in memory.

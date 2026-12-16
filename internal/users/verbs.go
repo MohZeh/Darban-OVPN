@@ -9,8 +9,8 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/MohZeh/Darban-OVPN/internal/identity"
-	"github.com/MohZeh/Darban-OVPN/internal/ledger"
+	"github.com/MohZeh/Darban-VPN/internal/identity"
+	"github.com/MohZeh/Darban-VPN/internal/ledger"
 )
 
 // read runs fn after the check of verb for req (H3). It writes nothing.

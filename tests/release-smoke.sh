@@ -9,7 +9,7 @@ tag=$2
 earlier=${3:-}
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 LOG=$(mktemp -d)
-url() { printf 'https://github.com/MohZeh/Darban-OVPN/releases/download/%s/get.sh' "$1"; }
+url() { printf 'https://github.com/MohZeh/Darban-VPN/releases/download/%s/get.sh' "$1"; }
 one_line() { printf "sudo bash -c 'curl -fsSL %s | bash'" "$(url "$1")"; }
 # Releases before v1.0.0-rc.2 documented "curl ... | sudo bash", which cannot take the answers on Ubuntu.
 # They are installed with the form that works, so an update from them can still be tested.

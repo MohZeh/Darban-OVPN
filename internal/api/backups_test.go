@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	v1 "github.com/MohZeh/Darban-OVPN/api/v1"
-	"github.com/MohZeh/Darban-OVPN/internal/backup"
-	"github.com/MohZeh/Darban-OVPN/internal/identity"
+	v1 "github.com/MohZeh/Darban-VPN/api/v1"
+	"github.com/MohZeh/Darban-VPN/internal/backup"
+	"github.com/MohZeh/Darban-VPN/internal/identity"
 )
 
 const (

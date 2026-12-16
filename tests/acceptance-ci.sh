@@ -1703,7 +1703,7 @@ echo 'PASS: an update installs, Restore previous version goes back, and an older
 assets=$(mktemp -d)
 # As root, git would not read the runner's checkout; any time does for these files.
 SOURCE_DATE_EPOCH=$(date +%s) bash scripts/build-release.sh "$assets/release" >/dev/null
-curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --max-time 120 -o "$assets/get-v1.0.1.sh" https://github.com/MohZeh/Darban-OVPN/releases/download/v1.0.1/get.sh
+curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --max-time 120 -o "$assets/get-v1.0.1.sh" https://github.com/MohZeh/Darban-VPN/releases/download/v1.0.1/get.sh
 grep -qx 'ARCHIVE=darban-ovpn.tar.gz' "$assets/get-v1.0.1.sh"
 mkdir "$assets/bin"
 cat >"$assets/bin/curl" <<'STUB'
@@ -1718,6 +1718,7 @@ chmod 755 "$assets/bin/curl"
 mkdir "$assets/universal"
 tar -xzf "$assets/release/darban-ovpn.tar.gz" -C "$assets/universal" "bin/darban-core-$ARCH"
 PATH="$assets/bin:$PATH" ASSETS=$assets bash "$assets/get-v1.0.1.sh" --version "v$current" </dev/null | tee "$LOG/v1.0-update.log"
+# It is as it was released, so it asks under the old name of the repository, which GitHub redirects.
 grep -x "https://github.com/MohZeh/Darban-OVPN/releases/download/v$current/darban-ovpn.tar.gz" "$assets/curl.log" >/dev/null
 cmp -s "$assets/universal/bin/darban-core-$ARCH" "$CORE" || { echo "FAIL: the update by v1.0's get.sh did not install the $ARCH darban-core."; exit 1; }
 [[ $(darban version) == "$current" && $("$CORE" version) == "$current" && $(core_machine "$CORE") == "$want_machine" ]]

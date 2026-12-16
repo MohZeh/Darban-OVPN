@@ -3,12 +3,12 @@ package api
 import (
 	"errors"
 
-	v1 "github.com/MohZeh/Darban-OVPN/api/v1"
-	"github.com/MohZeh/Darban-OVPN/internal/auth"
-	"github.com/MohZeh/Darban-OVPN/internal/identity"
-	"github.com/MohZeh/Darban-OVPN/internal/jobs"
-	"github.com/MohZeh/Darban-OVPN/internal/mgmt"
-	"github.com/MohZeh/Darban-OVPN/internal/users"
+	v1 "github.com/MohZeh/Darban-VPN/api/v1"
+	"github.com/MohZeh/Darban-VPN/internal/auth"
+	"github.com/MohZeh/Darban-VPN/internal/identity"
+	"github.com/MohZeh/Darban-VPN/internal/jobs"
+	"github.com/MohZeh/Darban-VPN/internal/mgmt"
+	"github.com/MohZeh/Darban-VPN/internal/users"
 )
 
 // The refusals of the frame itself. Each stands for one row of api/v1's table of codes.

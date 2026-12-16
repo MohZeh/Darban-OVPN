@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/MohZeh/Darban-OVPN/internal/mgmt"
+	"github.com/MohZeh/Darban-VPN/internal/mgmt"
 )
 
 const (
