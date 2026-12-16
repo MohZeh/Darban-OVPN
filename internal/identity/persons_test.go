@@ -260,7 +260,7 @@ func TestWhoami(t *testing.T) {
 	if !slices.Equal(me.Verbs, []string{"account.password", "account.sessions", "account.sessions_end",
 		"account.totp_confirm", "account.totp_disable", "account.totp_enroll", "auth.login", "auth.logout", "auth.setup",
 		"dns.lists", "events.since", "hello", "jobs.get", "jobs.list", "plans.get", "plans.list", "sessions.list",
-		"settings.get", "settings.pending", "shares.list", "status", "users.get", "users.list", "whoami"}) {
+		"settings.get", "settings.pending", "shares.list", "status", "users.expiring", "users.get", "users.list", "whoami"}) {
 		t.Errorf("a viewer: %v", me.Verbs)
 	}
 }
