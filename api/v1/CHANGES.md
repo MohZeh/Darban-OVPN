@@ -290,3 +290,6 @@ the contract only grows (README.md).
   - A program ignores a key it does not know in an answer, and skips a profile whose `engine` it does not know (README.md).
   - No request changes, and no code is added. `engine` of a session and of an event stays as it was. How a program asks for a
     profile of another engine is decided with that engine, as an optional field.
+- `users.add_days`, `users.add_volume`, `users.expiring` and `profiles.download` have handlers now (#134); they were in
+  the contract without one. `CertificateEnd` has one more field, `user`: the ID of the user who holds the certificate,
+  empty when none does. No code is added, and no request changes.

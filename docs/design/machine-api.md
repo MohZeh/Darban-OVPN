@@ -385,3 +385,17 @@ command (H1). The installer, its checksums and the way back are those of the men
 - The job ends by the darban-core that is installed then, and `jobs.get` reads it afterwards: every request is a new
   process. One that was interrupted says to start it again, or to run the installer over SSH.
 - These verbs need nothing of the CA or of OpenVPN, so they answer on a server whose CA is broken.
+
+## The last verbs of users and profiles
+
+- **`users.add_days` and `users.add_volume`** run `darban user add-days` and `add-volume`, with the bounds and refusals
+  of the group actions: a user with no limit has nothing to add to. The result is the user after the change.
+- **`users.expiring`** is what `darban expiring --json` says, limited to what the caller reaches. `days` 0 is the
+  server's own warning. A certificate names the user who holds it (`user`), since a profile is named together with its
+  user; one that no user holds is shown only to a caller that reaches every user.
+- **`profiles.download`** returns the whole profile for one transport (`udp`, `tcp`, or empty for all the server's
+  own, and then `transport` names the server's own protocol), with its `engine` and `file_type`. It runs
+  `darban profile download --json`, which exists for the interface only and refuses without `--json`, so a private key
+  is never printed. It is **not** a share: it makes no link and writes no share record, leaves the file kept on the
+  server as it is, and keeps no file with the key; the profile it gives has no share ID. It passes the same check as
+  `shares.create` (H4). The content is in the result only: not in a log, the audit, an error or `requests.json`.

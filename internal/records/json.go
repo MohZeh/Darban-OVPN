@@ -67,6 +67,8 @@ var Kinds = map[string][]string{
 	"partial": {"what", "id", "detail"},
 	// darban profile link: the link made, by its ID (the name of its files), when it expires, and its address.
 	"share": {"id", "expires", "url"},
+	// darban profile download: the whole profile, in base64. It holds a private key, and only the machine interface asks.
+	"profile_file": {"name", "content"},
 	// darban job start: the job that was started, by its ID, and its kind (G15).
 	"job": {"id", "what"},
 	// darban backup set-key and darban crl fix (G18): the key backups are locked with, by a short fingerprint, and when it

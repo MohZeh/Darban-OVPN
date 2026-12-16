@@ -129,6 +129,7 @@ sudo darban profile rename PROFILE NAME [--user USER]
 sudo darban profile revoke PROFILE --yes [--user USER]
 sudo darban profile remove PROFILE --yes [--user USER]
 sudo darban profile share PROFILE [--protocol auto|udp|tcp] [--user USER]
+sudo darban profile download PROFILE [--protocol auto|udp|tcp] [--user USER] --json
 sudo darban expiring [--days N]
 ```
 
@@ -142,6 +143,7 @@ sudo darban expiring [--days N]
 - **Nothing is asked.** `revoke` and `remove` are permanent, so they need `--yes`. Without it nothing is changed and the exit status is 2. A profile that is still valid is revoked first by `remove`.
 - **Names.** A name with a line break or any other control character is refused, and no file is made. A name never goes into the profile as a directive of OpenVPN.
 - **`profile share`** keeps the profile on the server, with the copy for the SSH user, and prints the commands that fetch it, as menu 5 does. Temporary links stay in the menu.
+- **`profile download`** is for the machine interface: the whole profile, private key included, in the JSON document only, so it needs `--json`. It keeps nothing on the server and makes no share; to get a file, use `profile share`.
 - **`expiring`** lists the valid certificates that end within `--days` days (30 by default, as the warning of `list`), and the users whose time limit, counted from its start, ends within that time or has ended.
 
 Add `--json` to any of these, and to `list` and `status`, for one JSON document on standard output instead of text; what the command says as it works goes to standard error. Every document has a `version` (1 now) and a `kind`, and a field is only ever added to it.

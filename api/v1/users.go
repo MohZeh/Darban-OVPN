@@ -172,10 +172,12 @@ type Expiring struct {
 	Users        []UserEnd        `json:"users"`
 }
 
-// CertificateEnd is a certificate that ends soon or has ended.
+// CertificateEnd is a certificate that ends soon or has ended. User is the ID of the user who holds it, empty when
+// none does; a profile is named together with its user.
 type CertificateEnd struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
+	User     string `json:"user"`
 	Expires  int64  `json:"expires"`
 	DaysLeft int64  `json:"days_left"`
 }

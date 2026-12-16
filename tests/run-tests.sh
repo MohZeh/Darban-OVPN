@@ -8197,6 +8197,83 @@ SH
     out=$(mgr user --help); rc_is 'help is not an error' 0 "$?"
 }
 
+downloaded() {
+    # downloaded <document>: the profile in the JSON of profile download.
+    python3 -c 'import base64, json, sys
+r = [r for r in json.load(sys.stdin)["records"] if r["kind"] == "profile_file"][0]
+sys.stdout.write(base64.b64decode(r["fields"]["content"]).decode())' <<<"$1"
+}
+kept_files() {
+    # Every file kept for the profiles and the links, hidden ones too, with its content's sum.
+    find "$E/clients" "$E/links" -type f -exec sha256sum {} + 2>/dev/null | sort -k2
+}
+test_a_profile_downloaded_for_the_interface() {
+    # profile download returns the whole profile in its JSON, for UDP, TCP or both, and leaves nothing behind: no
+    # share, no file, not in the audit; not after a failure or a signal either. A suspended user gets none (H4).
+    local out rc id user profile key before how
+    template_server
+    mkdir -p "$E/tmp"
+    export TMPDIR=$E/tmp
+    mgr user create Kian >/dev/null; rc_is 'a user is made' 0 "$?"
+    id=$(cn_of Kian)
+    user=$(user_id Kian)
+    before=$(kept_files)
+
+    out=$(mgr profile download "$id"); rc_is 'without --json it is a usage error' 2 "$?"
+    has 'it says why' 'needs --json' "$out"
+    lacks 'and prints no key' 'PRIVATE KEY' "$out"
+
+    out=$(cli_stdout profile download "$id" --json); rc=$?
+    rc_is 'on a UDP server it is downloaded' 0 "$rc"
+    [[ $(json_at 'd["status"]' <<<"$out") == ok ]]; rc_is 'the JSON says ok' 0 "$?"
+    profile=$(downloaded "$out")
+    has 'the whole profile, with its key' '</key>' "$profile"
+    has 'and its end' '</tls-crypt' "$profile"
+    has 'over UDP' 'proto udp4' "$profile"
+    lacks 'with no share ID' 'UV_DARBAN_SHARE' "$profile"
+    key=$(sed -n '/^<key>$/{n;n;p;q;}' <<<"$profile")
+    [[ -n $key ]] || result 0 'the test has a line of the key to look for'
+    [[ $before == "$(kept_files)" ]]; rc_is 'the kept file, its record and the links are as before' 0 "$?"
+    ok_if 'no file with the key stays' test -z "$(grep -rlF -- "$key" "$E/tmp" "$E/clients" "$STUB_LOG" 2>/dev/null | grep -v "/$id.ovpn\$")"
+    grep -q "profile downloaded through the machine interface: $id" "$STUB_LOG"; rc_is 'the audit names the profile' 0 "$?"
+    out=$(cli_stdout profile download "$id" --protocol udp --user "$user" --json); rc_is 'udp is served' 0 "$?"
+    out=$(cli_stdout profile download "$id" --protocol tcp --json); rc_is 'tcp is not, and is refused' 1 "$?"
+    lacks 'with no file' 'profile_file' "$out"
+
+    with_listeners 'port 443' 'proto tcp4-server'
+    out=$(cli_stdout profile download "$id" --json); rc_is 'on a TCP server too' 0 "$?"
+    has 'over TCP' 'proto tcp4' "$(downloaded "$out")"
+    out=$(cli_stdout profile download "$id" --protocol udp --json); rc_is 'and udp is refused there' 1 "$?"
+
+    with_listeners 'local * 1194 udp' 'local * 443 tcp'
+    profile=$(downloaded "$(cli_stdout profile download "$id" --json)")
+    has 'with both, auto has UDP' ' udp4' "$profile"
+    has 'and TCP' ' tcp4' "$profile"
+    profile=$(downloaded "$(cli_stdout profile download "$id" --protocol tcp --json)")
+    has 'tcp only has TCP' 'proto tcp4' "$profile"
+    lacks 'and no UDP' 'udp4' "$profile"
+    profile=$(downloaded "$(cli_stdout profile download "$id" --protocol udp --json)")
+    has 'udp only has UDP' 'proto udp4' "$profile"
+    lacks 'and no TCP' 'tcp4' "$profile"
+    [[ $before == "$(kept_files)" ]]; rc_is 'still nothing is kept' 0 "$?"
+
+    # A failure and a signal after the temporary file holds the key.
+    for how in 'exit 1' 'kill -TERM $PPID; sleep 1; exit 1'; do
+        printf '#!/bin/sh\n%s\n' "$how" >"$E/bin/base64"
+        chmod 755 "$E/bin/base64"
+        out=$(cli_stdout profile download "$id" --json); rc_not0 "it does not succeed ($how)" "$?"
+        lacks 'and gives no file' 'profile_file' "$out"
+        rm -f "$E/bin/base64"
+        [[ $before == "$(kept_files)" ]]; rc_is 'and leaves no file behind' 0 "$?"
+        ok_if 'nor a temporary one with the key' test -z "$(grep -rlF -- "$key" "$E/tmp" 2>/dev/null)"
+    done
+
+    users_of suspend --id "$user" >/dev/null
+    out=$(cli_stdout profile download "$id" --json); rc_is 'a suspended user gets no profile' 1 "$?"
+    [[ $(json_at 'd["reason"]' <<<"$out") == invalid ]]; rc_is 'the JSON says why' 0 "$?"
+    lacks 'and no file' 'profile_file' "$out"
+    unset TMPDIR
+}
 test_persons_from_ssh_and_in_the_backup() {
     # G19a: root's own commands on the identity directory. An owner gets a password typed twice, or a one-time code
     # for the first sign-in instead; there is never a default one (H7). The core refuses a weak password. A damaged
