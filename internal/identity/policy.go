@@ -242,13 +242,15 @@ var built = map[string]bool{
 	// G19b.
 	"auth.setup": true, "auth.login": true, "auth.logout": true, "account.sessions": true, "account.sessions_end": true,
 	"account.password": true, "account.totp_enroll": true, "account.totp_confirm": true, "account.totp_disable": true,
-	// G20. profiles.download comes with the files it hands out (G7, G8).
+	// G20.
 	"users.list": true, "users.get": true, "users.create": true, "users.rename": true, "users.set_volume": true,
 	"users.set_duration": true, "users.set_start": true, "users.set_reset": true, "profiles.rename": true,
 	"profiles.add": true, "profiles.revoke": true, "profiles.remove": true, "plans.list": true, "plans.get": true,
 	"plans.create": true, "plans.update": true, "plans.remove": true,
 	// G23: the add-ons.
 	"users.addon": true,
+	// G7 and G20: more days or volume for one user, what ends soon, and the file of a profile.
+	"users.add_days": true, "users.add_volume": true, "users.expiring": true, "profiles.download": true,
 	// G10: suspend and resume, and the group actions.
 	"users.suspend": true, "users.resume": true, "groups.suspend": true, "groups.resume": true,
 	"groups.add_days": true, "groups.add_volume": true,

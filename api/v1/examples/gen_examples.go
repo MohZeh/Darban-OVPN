@@ -86,7 +86,7 @@ var examples = map[string]ex{
 		Checks:  []v1.StatusCheck{{Group: "openvpn", Level: "ok", Text: "OpenVPN is running"}},
 		Network: &v1.VPNNetwork{CIDR: "10.8.0.0/24", PoolSize: 253, Connected: ptr(9), Free: ptr(231)}}},
 	"users.expiring": {v1.UsersExpiringParams{Days: 7}, v1.Expiring{Days: 7,
-		Certificates: []v1.CertificateEnd{{ID: profile1, Name: "P1", Expires: now + 86400*3, DaysLeft: 3}},
+		Certificates: []v1.CertificateEnd{{ID: profile1, Name: "P1", User: userID, Expires: now + 86400*3, DaysLeft: 3}},
 		Users:        []v1.UserEnd{{ID: userID, Name: "Sara", Duration: 30, Ends: now + 86400*11, DaysLeft: 11}}}},
 	"users.add_days":   {v1.UsersAddDaysParams{UserRef: v1.UserRef{User: userID, IfVersion: 7}, Days: 10}, userWith(func(u *v1.User) { u.Version, u.Duration = 8, 40 })},
 	"users.add_volume": {v1.UsersAddVolumeParams{UserRef: v1.UserRef{User: userID}, Volume: 10 * gib}, userWith(func(u *v1.User) { u.Version, u.Volume = 8, 60*gib })},

@@ -33,6 +33,7 @@ Usage: darban user create NAME [--plan ID] [--volume BYTES] [--days N] [--reset 
        darban profile revoke PROFILE --yes [--user USER]
        darban profile remove PROFILE --yes [--user USER]
        darban profile share PROFILE [--protocol auto|udp|tcp] [--user USER]
+       darban profile download PROFILE [--protocol auto|udp|tcp] [--user USER] --json
        darban profile link PROFILE [--protocol auto|udp|tcp] [--lifetime SECONDS] [--user USER]
        darban profile end-link LINK
        darban expiring [--days N]
@@ -52,6 +53,8 @@ key stays on your own computer. "crl fix" publishes the blocklist again and fini
 darban repair-crl does, and asks nothing.
 "backup preview" is for the machine interface: it checks the opened backup it uploaded, by its ID, as a restore would, says
 what would be put back, and changes nothing. For a file on this server: darban restore --check.
+"profile download" is for the machine interface: the whole profile, with its private key, in the JSON document only, so
+it needs --json. It keeps nothing on the server and makes no share: to keep a file, use "profile share".
 "update list" says which version is installed, which newer one the official release offers, and which one an update kept for
 going back. It asks GitHub at most once an hour, and installs nothing: for that, darban update.
 CALLER is for the machine interface: who asked, checked again as it checked them: root (the default) or panel:PERSON, a
@@ -190,6 +193,11 @@ cli_parse() {
             cli_allow user protocol || return 2
             (( ${#words[@]} == 1 )) || { cli_bad 'profile share takes the profile.'; return 2; }
             CLI_REF=${words[0]} ;;
+        'profile download')
+            cli_allow user protocol || return 2
+            (( ${#words[@]} == 1 )) || { cli_bad 'profile download takes the profile.'; return 2; }
+            CLI_REF=${words[0]}
+            if (( ! CLI_JSON )); then cli_bad 'profile download would print a private key on the screen: it needs --json, for the machine interface.'; return 2; fi ;;
         'profile link')
             cli_allow user protocol lifetime || return 2
             (( ${#words[@]} == 1 )) || { cli_bad 'profile link takes the profile.'; return 2; }
@@ -402,6 +410,12 @@ cli_do_profile_share() {
     if [[ -n $DOWNLOAD_SSH_HOST ]]; then
         for kind in windows unix sftp; do say "  $(download_command "$kind" "$file")"; done
     fi
+}
+cli_do_profile_download() {
+    # The whole profile, for the machine interface: nothing is kept, and it is no share.
+    users_ready || true
+    cli_find_profile "$CLI_REF" "$CLI_USER_REF" need || return
+    act_profile_file "$CLI_PROFILE_ID" "$CLI_PROTOCOL"
 }
 cli_do_profile_link() {
     # A temporary link for the profile, as menu 5 makes it, without a question: the address, the link port and a

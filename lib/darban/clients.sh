@@ -296,20 +296,40 @@ endpoints_label() {
     # endpoints_label <endpoints>: "host:1543/UDP", or "host:1543/UDP + 443/TCP".
     awk '{printf "%s%s%s/%s", (NR > 1 ? " + " : ""), ($1 != h ? $1 ":" : ""), $2, toupper($3); h = $1} END {print ""}' <<<"$1"
 }
+profile_inputs() {
+    # profile_inputs <name> <auto|udp|tcp> <variable> <variable>: what a profile of <name> is made of, after every
+    # check of whether one may be made: the server's endpoints for it into the first variable, its ciphers into the
+    # second. Says why not.
+    local client=$1 want=${2:-auto} host found list
+    # A name with a line break or a control character never reaches the file, nor its name.
+    engine_profile_name "$client" || return 1
+    client_valid "$client" || { warn 'The client certificate/key is missing, expired, server-capable or does not match.'; return 1; }
+    profile_preconditions || return 1
+    host=$(domain)
+    case $want in auto) want='' ;; udp|tcp) ;; *) warn "Unknown protocol for a profile: $want"; return 1 ;; esac
+    found=$(server_endpoints "$host" "$want") || return 1
+    if [[ -n $want && -z $found ]]; then warn "The server has no ${want^^} endpoint, so there is no profile for it."; return 1; fi
+    list=$(server_data_ciphers) || return 1
+    printf -v "$3" '%s' "$found"
+    printf -v "$4" '%s' "$list"
+}
+profile_text() {
+    # profile_text <file> <name> <endpoints> <ciphers> <share or "">: the profile in <file>, as engine_profile_write,
+    # under the name the OpenVPN app shows for it, which is the one the file is offered under (client_offered_name).
+    local rc=0
+    PROFILE_FRIENDLY=$(client_offered_name "$2")
+    PROFILE_FRIENDLY=${PROFILE_FRIENDLY%.ovpn}
+    engine_profile_write "$@" || rc=1
+    PROFILE_FRIENDLY=''
+    return "$rc"
+}
 write_profile() {
     # write_profile <name> [replace] [auto|udp|tcp]: under the CA lock. The file is a new share, kept on the server
     # until its time is up or the client connects, and its record says so. udp or tcp: only the endpoints of that
     # protocol; auto, or nothing: all of them, as always.
-    local name=$1 replace=${2:-no} only=${3:-auto} host endpoints ciphers outfile tmp share serial uv='' old=''
-    # A name with a line break or a control character never reaches the file, nor its name.
-    engine_profile_name "$name" || return 1
-    client_valid "$name" || { warn 'The client certificate/key is missing, expired, server-capable or does not match.'; return 1; }
-    profile_preconditions || return 1
-    host=$(domain)
-    case $only in auto) only='' ;; udp|tcp) ;; *) warn "Unknown protocol for a profile: $only"; return 1 ;; esac
-    endpoints=$(server_endpoints "$host" "$only") || return 1
-    if [[ -n $only && -z $endpoints ]]; then warn "The server has no ${only^^} endpoint, so there is no profile for it."; return 1; fi
-    ciphers=$(server_data_ciphers) || return 1
+    local name=$1 replace=${2:-no} only=${3:-auto} endpoints='' ciphers='' outfile tmp share serial uv='' old=''
+    profile_inputs "$name" "$only" endpoints ciphers || return 1
+    if [[ $only == auto ]]; then only=''; fi
     outfile="$OUT_DIR/$name.ovpn"
     if [[ -e $outfile && $replace != yes ]]; then warn "Profile exists and will not be replaced: $outfile"; return 1; fi
     share=$(openssl rand -hex 8) || return 1
@@ -319,14 +339,9 @@ write_profile() {
     engine_profile_check "$name" "$endpoints" "$ciphers" "$uv" || return 1
     tmp=$(mktemp "$OUT_DIR/.profile.XXXXXXXX") || return 1
     darban_tmp_register "$tmp"
-    # The name the OpenVPN app shows for it is the one the file is offered under (client_offered_name).
-    PROFILE_FRIENDLY=$(client_offered_name "$name")
-    PROFILE_FRIENDLY=${PROFILE_FRIENDLY%.ovpn}
-    if ! engine_profile_write "$tmp" "$name" "$endpoints" "$ciphers" "$uv"; then
-        PROFILE_FRIENDLY=''
+    if ! profile_text "$tmp" "$name" "$endpoints" "$ciphers" "$uv"; then
         rm -f -- "$tmp"; warn 'Could not assemble profile.'; return 1
     fi
-    PROFILE_FRIENDLY=''
     chmod 600 "$tmp" || return 1
     if share_record_read "$outfile"; then old=$SR_ID; fi
     if (( SR_DAMAGED )); then
@@ -988,6 +1003,26 @@ act_profile_write() {
     ca_unlock
     record profile "$1" "$file"
     if [[ -n ${2:-} ]]; then audit "$2: $1"; fi
+}
+act_profile_file() {
+    # act_profile_file <name> [auto|udp|tcp]: the whole profile of a client for the machine interface, under the CA lock.
+    # It is no share: no link, no record, $OUT_DIR/<name>.ovpn is left as it is, and no file with the key stays (the
+    # temporary ones are registered for removal). Record: profile_file <name> <the profile in base64>. ACT_INVALID: its
+    # user may not have it now (H4). The content goes nowhere else: no message, log or argument holds it.
+    local name=$1 endpoints='' ciphers='' tmp content
+    ca_lock || return 1
+    profile_servable "$name" || return "$ACT_INVALID"
+    profile_inputs "$name" "${2:-auto}" endpoints ciphers || return 1
+    engine_profile_check "$name" "$endpoints" "$ciphers" '' || return 1
+    tmp=$(mktemp "$OUT_DIR/.profile.XXXXXXXX") || return 1
+    darban_tmp_register "$tmp"
+    if ! profile_text "$tmp" "$name" "$endpoints" "$ciphers" '' || ! content=$(base64 -w0 <"$tmp"); then
+        rm -f -- "$tmp"; warn 'Could not assemble profile.'; return 1
+    fi
+    rm -f -- "$tmp"
+    ca_unlock
+    record profile_file "$name" "$content" || return 1
+    audit "profile downloaded through the machine interface: $name"
 }
 profile_client_name() {
     # profile_client_name <user's name> <profile name>: the name of the client a profile is, as menus 4, 5 and 6 show it:

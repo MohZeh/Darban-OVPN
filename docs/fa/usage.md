@@ -145,6 +145,7 @@ sudo darban profile rename PROFILE NAME [--user USER]
 sudo darban profile revoke PROFILE --yes [--user USER]
 sudo darban profile remove PROFILE --yes [--user USER]
 sudo darban profile share PROFILE [--protocol auto|udp|tcp] [--user USER]
+sudo darban profile download PROFILE [--protocol auto|udp|tcp] [--user USER] --json
 sudo darban expiring [--days N]
 ```
 
@@ -160,6 +161,7 @@ sudo darban expiring [--days N]
 - **هیچ چیز پرسیده نمی‌شود.** `revoke` و `remove` همیشگی‌اند، پس `--yes` می‌خواهند. بدون آن چیزی تغییر نمی‌کند و کد خروج `2` است. `remove` پروفایلی را که هنوز معتبر است اول باطل می‌کند.
 - **نام‌ها.** نامی که خط جدید یا نویسهٔ کنترلی دیگری داشته باشد رد می‌شود و هیچ فایلی ساخته نمی‌شود. نام هیچ‌وقت به شکل دستور OpenVPN در پروفایل نمی‌آید.
 - **`profile share`** پروفایل را روی سرور نگه می‌دارد، با نسخهٔ کاربر SSH، و دستورهای گرفتن آن را چاپ می‌کند، مثل منوی `5`. لینک موقت در منو می‌ماند.
+- **`profile download`** برای رابط ماشینی است: کل پروفایل، همراه کلید خصوصی، فقط درون سند JSON می‌آید و برای همین `--json` می‌خواهد. چیزی روی سرور نگه نمی‌دارد و اشتراکی نمی‌سازد؛ برای گرفتن فایل `profile share` را بزنید.
 - **`expiring`** گواهی‌های معتبری را که در `--days` روز آینده تمام می‌شوند فهرست می‌کند (پیش‌فرض ۳۰، همان هشدار `list`)، و کاربرانی را که محدودیت زمانی‌شان، از شروعش شمرده، در این مدت تمام می‌شود یا تمام شده است.
 
 به هر یک از این‌ها، و به `list` و `status`، `--json` بدهید تا به‌جای متن یک سند JSON روی خروجی استاندارد بیاید؛ آنچه دستور هنگام کار می‌گوید به خروجی خطا می‌رود. هر سند یک `version` (فعلاً ۱) و یک `kind` دارد، و به آن فقط فیلد اضافه می‌شود.

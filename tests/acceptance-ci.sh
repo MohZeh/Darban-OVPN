@@ -1621,6 +1621,21 @@ out=$(api_send "{\"verb\":\"jobs.get\",\"session\":$api_session,\"params\":{\"id
 api_login
 out=$(api_send "{\"verb\":\"jobs.get\",\"session\":$api_session,\"params\":{\"id\":\"$job\"}}")
 [[ $(api_field result <<<"$out") == "$before" ]] || { echo "FAIL: the job reads otherwise in a new session: $out"; exit 1; }
+# profiles.download: the file the panel gets through the socket really connects. The server's own name is put back for
+# the time of the download, so the profile points where the tunnel tests connect.
+cp /etc/darban/domain "$LOG/domain.links"
+cp "$LOG/domain.before" /etc/darban/domain
+dl_user=$(darban user create apidl --json | python3 -c 'import json, sys; print(next(r["fields"]["id"] for r in json.load(sys.stdin)["records"] if r["kind"] == "user"))')
+dl_cn=$(darban profile add "$dl_user" --json | python3 -c 'import json, sys; print(next(r["fields"]["name"] for r in json.load(sys.stdin)["records"] if r["kind"] == "client"))')
+out=$(api_send "{\"verb\":\"profiles.download\",\"session\":$api_session,\"params\":{\"user\":\"$dl_user\",\"profile\":\"$dl_cn\"}}")
+[[ $(api_field status <<<"$out") == ok ]] || { echo "FAIL: profiles.download through the socket was not ok: $(api_field error <<<"$out")"; exit 1; }
+api_field result.file <<<"$out" >"$LOG/api-download.ovpn"
+cp "$LOG/domain.links" /etc/darban/domain
+disconnect
+connect "$LOG/api-download.ovpn" "$LOG/api-download-client.log" \
+    || { echo 'FAIL: the file of profiles.download does not connect.'; tail -n 30 "$LOG/api-download-client.log"; exit 1; }
+disconnect
+echo 'PASS: the file from profiles.download connects.'
 darban settings set 'blocked_addresses=' >>"$LOG/api-block.log"
 systemctl stop darban-api.socket
 # A response that is "failed" leaves its connection's service failed.
