@@ -99,6 +99,8 @@ func (a *attempts) load() (*attemptsFile, error) {
 	}
 	f := &attemptsFile{Version: formatVersion, Addresses: []address{}, Accounts: []account{}}
 	if exists {
+		// Decoded from nothing: a key the file lacks must not read as the start of a new file (H6).
+		f = &attemptsFile{}
 		if err := strictjson.Decode(data, f); err != nil {
 			return nil, ledger.Damaged(a.path, "%v", err)
 		}

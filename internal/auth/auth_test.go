@@ -460,8 +460,11 @@ func TestRecheck(t *testing.T) {
 	if _, _, err := f.Identity.Add(cur.Request, identity.NewPerson{Name: "x", Role: identity.Viewer}); err != nil {
 		t.Errorf("add after the password again: %v", err)
 	}
-	if _, err := f.Identity.Check(cur.Request, "backup.set_key"); !errors.Is(err, identity.ErrNotBuilt) {
-		t.Errorf("backup.set_key passes the recheck and waits for G18: %v", err)
+	if _, err := f.Identity.Check(plain.Request, "backup.set_key"); !errors.Is(err, identity.ErrRecheck) {
+		t.Errorf("backup.set_key with the session only: %v", err)
+	}
+	if _, err := f.Identity.Check(cur.Request, "backup.set_key"); err != nil {
+		t.Errorf("backup.set_key after the password again: %v", err)
 	}
 }
 
@@ -627,6 +630,10 @@ func TestDamagedStores(t *testing.T) {
 		"cut short":   good[:len(good)/2],
 		"unknown key": bytes.Replace(good, []byte(`"version"`), []byte(`"extra": 1, "version"`), 1),
 		"key in case": bytes.Replace(good, []byte(`"sessions"`), []byte(`"Sessions"`), 1),
+		// A key that is missing is not an empty list.
+		"no key":     []byte("{}"),
+		"no version": []byte(`{"sessions": []}`),
+		"no list":    []byte(`{"version": 1}`),
 	}
 	for name, data := range damages {
 		os.WriteFile(sessions, data, 0o600)
@@ -641,9 +648,15 @@ func TestDamagedStores(t *testing.T) {
 		}
 	}
 	os.WriteFile(sessions, good, 0o600)
-	os.WriteFile(attempts, []byte(`{"version": 1, "addresses": [], "accounts": [], "Accounts": []}`), 0o600)
-	if _, err := f.Login(Login{Person: g.Person, Password: password, Channel: Local, Address: home}); !errors.Is(err, ledger.ErrDamaged) {
-		t.Errorf("login with damaged attempts: %v", err)
+	for _, text := range []string{`{"version": 1, "addresses": [], "accounts": [], "Accounts": []}`, "{}",
+		`{"addresses": [], "accounts": []}`, `{"version": 1, "addresses": []}`, `{"version": 1, "accounts": []}`} {
+		os.WriteFile(attempts, []byte(text), 0o600)
+		if _, err := f.Login(Login{Person: g.Person, Password: password, Channel: Local, Address: home}); !errors.Is(err, ledger.ErrDamaged) {
+			t.Errorf("login with the attempts %s: %v", text, err)
+		}
+		if now, _ := os.ReadFile(attempts); string(now) != text {
+			t.Errorf("the attempts %s were written over: %s", text, now)
+		}
 	}
 	if _, err := f.Login(Login{Person: g.Person, Password: password, Channel: Internet, Address: far}); err != nil {
 		t.Errorf("another channel's attempts are their own: %v", err)

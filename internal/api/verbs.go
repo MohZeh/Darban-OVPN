@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"regexp"
 	"slices"
@@ -69,6 +70,8 @@ type Host struct {
 	// Settings are the files settings.get reads (G17); Geo is the folder of the name lists.
 	Settings settings.Files
 	Geo      string
+	// Backups is the folder of the encrypted backups.
+	Backups string
 	// Script is darban's command as installed, whose generation a job is checked against; "" checks none.
 	Script string
 }
@@ -82,8 +85,9 @@ func LocalHost(usersDir, eventsDir, links, serverConf, darban string, id *identi
 		Events: &eventlog.Log{Dir: eventsDir},
 		Settings: settings.Files{Config: DefaultConfig, Address: DefaultAddress, ServerConf: serverConf,
 			Endpoints: DefaultEndpoints},
-		Geo:    DefaultGeo,
-		Script: darban,
+		Geo:     DefaultGeo,
+		Backups: DefaultBackups,
+		Script:  darban,
 		Darban: func(args ...string) ([]byte, error) {
 			return runCommand(darban, args...)
 		},
@@ -101,9 +105,14 @@ func LocalHost(usersDir, eventsDir, links, serverConf, darban string, id *identi
 // anything (exit status 2, lib/darban/cli.sh).
 var errNotRun = errors.New("the command was not run")
 
+// callerEnv tells darban that a request of the machine interface runs it: it then never finishes an unfinished restore
+// by itself, as it does for root in the menu and on the command line, but refuses, and says so in one word (bin/darban).
+const callerEnv = "DARBAN_CALLER=api"
+
 // runCommand is Host.Darban for a command at path.
 func runCommand(path string, args ...string) ([]byte, error) {
 	cmd := exec.Command(path, args...)
+	cmd.Env = append(os.Environ(), callerEnv)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	err := cmd.Run()

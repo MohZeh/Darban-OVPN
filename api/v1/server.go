@@ -380,8 +380,8 @@ type BackupRef struct {
 	Backup string `json:"backup"`
 }
 
-// Download is backup.download's result: the encrypted backup, never a decrypted one, by a download ID that the
-// way in serves once until Expires. No path is ever given or taken.
+// Download is backup.download's result: the encrypted backup, never a decrypted one, by a download ID that
+// backup.download_part serves to the same person, as often as they ask, until Expires. No path is ever given or taken.
 type Download struct {
 	Backup   string `json:"backup"`
 	Download string `json:"download"`
@@ -390,13 +390,33 @@ type Download struct {
 	Expires  int64  `json:"expires"`
 }
 
+// DownloadPartSize is the most bytes of a file one answer holds, before base64: with it, an answer stays within the
+// 1 MiB of a request.
+const DownloadPartSize = 512 << 10
+
+// DownloadPartParams are backup.download_part's: the download ID, and from which byte of the file.
+type DownloadPartParams struct {
+	Download string `json:"download"`
+	Offset   int64  `json:"offset"`
+}
+
+// DownloadPart is the bytes of the file from Offset, at most DownloadPartSize of them, in base64. The next part starts
+// at Offset plus the length of Data, and the last one ends at Size.
+type DownloadPart struct {
+	Download string `json:"download"`
+	Offset   int64  `json:"offset"`
+	Size     int64  `json:"size"`
+	Data     []byte `json:"data"`
+}
+
 // BackupSetKeyParams are backup.set_key's: the public key backups are encrypted to. The private key never reaches
 // the server. The request's Recheck carries the password again.
 type BackupSetKeyParams struct {
 	PublicKey string `json:"public_key"`
 }
 
-// BackupKey is backup.set_key's result.
+// BackupKey is backup.set_key's result: a short fingerprint of the key, and when it became the key. Changed is 0 for a key
+// that was set before that was written down, and is asked for again.
 type BackupKey struct {
 	Fingerprint string `json:"fingerprint"`
 	Changed     int64  `json:"changed"`

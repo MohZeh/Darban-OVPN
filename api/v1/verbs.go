@@ -63,6 +63,7 @@ var verbs = []Verb{
 	verb[NoParams, JobRef]("backup.now", AreaBak),
 	verb[NoParams, Backups]("backup.list", AreaBak),
 	verb[BackupRef, Download]("backup.download", AreaBak),
+	verb[DownloadPartParams, DownloadPart]("backup.download_part", AreaBak),
 	verb[BackupSetKeyParams, BackupKey]("backup.set_key", AreaBak),
 	verb[RestoreUploadParams, RestoreRef]("restore.upload", AreaBak),
 	verb[RestoreConfirmParams, RestorePreview]("restore.preview", AreaBak),

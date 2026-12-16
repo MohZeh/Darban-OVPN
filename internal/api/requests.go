@@ -57,10 +57,11 @@ const (
 	stateWithheld = "withheld"
 )
 
-// shownOnce are the verbs whose result holds a secret shown only once: a session token, a TOTP secret, a link or a
-// file. Their response is not kept, so a retry of one with the same ID is refused instead of answered again.
+// shownOnce are the verbs whose result holds a secret shown only once: a session token, a TOTP secret, a link, a
+// file or a part of one. Their response is not kept, so a retry of one with the same ID is refused instead of answered again.
 var shownOnce = map[string]bool{"auth.login": true, "auth.setup": true, "account.totp_enroll": true,
-	"shares.create": true, "profiles.download": true, "backup.download": true}
+	"shares.create": true, "profiles.download": true, "backup.download": true,
+	"backup.download_part": true}
 
 // secretKeys are the keys of params whose values are secrets, in any letter case: never part of a digest.
 var secretKeys = map[string]bool{"password": true, "new_password": true, "code": true, "token": true, "secret": true}
@@ -224,6 +225,8 @@ func (s *Service) changeRequests(fn func(f *requestsFile, key []byte, now int64)
 		return err
 	}
 	if exists {
+		// Decoded from nothing: a key the file lacks must not read as the start of a new file (H6).
+		f = &requestsFile{}
 		if err := strictjson.Decode(data, f); err != nil {
 			return ledger.Damaged(s.requestsPath(), "%v", err)
 		}

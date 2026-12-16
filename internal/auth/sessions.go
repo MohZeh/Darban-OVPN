@@ -123,6 +123,8 @@ func (s *Sessions) change(fn func(f *sessionFile, now time.Time) error) error {
 		return err
 	}
 	if exists {
+		// Decoded from nothing: a key the file lacks must not read as the start of a new file (H6).
+		f = &sessionFile{}
 		if err := strictjson.Decode(data, f); err != nil {
 			return ledger.Damaged(s.Path, "%v", err)
 		}

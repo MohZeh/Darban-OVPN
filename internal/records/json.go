@@ -65,6 +65,13 @@ var Kinds = map[string][]string{
 	"share": {"id", "expires", "url"},
 	// darban job start: the job that was started, by its ID, and its kind (G15).
 	"job": {"id", "what"},
+	// darban backup set-key and darban crl fix (G18): the key backups are locked with, by a short fingerprint, and when it
+	// became the key (0 when that was not written down); and the CRL that is published, with how many certificates it
+	// lists and when it must be renewed.
+	"backup_key": {"fingerprint", "changed"},
+	"crl":        {"revoked", "next_update"},
+	// Why a command changed nothing, in one word, beside the reason of its document: restore_unfinished, no_key, no_age.
+	"why": {"word"},
 	// darban settings (G16): a plan, with its expiry and its effects, and each line of its difference; a change applied,
 	// with the deadline of its confirmation; its end, confirmed or rolled back; and the change that waits, with the
 	// seconds left. sessions_cut is null when OpenVPN cannot say how many are connected; links_move says that links made

@@ -30,6 +30,9 @@ import (
 // (TestThePartialRecordIsTheFrames).
 const partialKind = "partial"
 
+// whyKind is the record that says in one word why a command that failed changed nothing. The word ends the detail.
+const whyKind = "why"
+
 // What a partial of the frame itself says in "what"; the others are darban's own (crl, links, user, setting and so on).
 const (
 	// partOutcome: whether the request acted, or how far, is not known. Its ID stays taken (finish).
@@ -50,6 +53,16 @@ func unknownEffect(why string) []v1.Partial {
 // effectUnknown reports whether list says so.
 func effectUnknown(list []v1.Partial) bool {
 	return slices.ContainsFunc(list, func(p v1.Partial) bool { return p.What == partOutcome })
+}
+
+// one is the first record of a kind, or nil.
+func one(records []clijson.Record, kind string) *clijson.Record {
+	for i := range records {
+		if records[i].Kind == kind {
+			return &records[i]
+		}
+	}
+	return nil
 }
 
 // unread is the partial of a request that was done and whose result, of the object id, is not the whole one. A
@@ -107,6 +120,9 @@ func FromResult(doc clijson.ResultDoc) ([]v1.Partial, error) {
 			reason = *doc.Reason
 		}
 		if err, ok := reasons[reason]; ok {
+			if r := one(doc.Records, whyKind); r != nil && field(*r, "word") != "" {
+				return nil, fmt.Errorf("%w: %s: %s", err, doc.Command, field(*r, "word"))
+			}
 			return nil, fmt.Errorf("%w: %s", err, doc.Command)
 		}
 		return nil, fmt.Errorf("%w: %s failed (%s)", ErrInternal, doc.Command, reason)

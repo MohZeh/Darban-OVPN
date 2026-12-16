@@ -132,8 +132,8 @@ same ID acts once.
 - **No secret.** Neither the session token nor the password sent again is part of the digest; every value of a key
   named `password`, `new_password`, `code`, `token` or `secret` in the params, in any letter case, is taken out before
   the digest. The response of a verb whose result is shown only once (`auth.login`, `auth.setup`,
-  `account.totp_enroll`, `shares.create`, `profiles.download`, `backup.download`) is not kept: a retry of one is
-  `request_id_used`.
+  `account.totp_enroll`, `shares.create`, `profiles.download`, `backup.download`, `backup.download_part`) is not
+  kept: a retry of one is `request_id_used`. A part of a backup is asked for again without an ID, or with a new one.
 - **States.** A first request is kept as `pending`, then runs. What is kept when it ends follows from its response:
 
   | How it ended | What is kept | A retry |
@@ -245,8 +245,9 @@ with (`job start --actor`, `--gen`, `docs/design/jobs.md`): no field of a reques
 ## The order of the locks
 
 The frame's locks are in the one order of `docs/design/jobs.md`, at its end: `access.json.lock`, `rate.json.lock`,
-`requests.json.lock` and `audit.jsonl.lock`, and the panel's `sessions.json.lock`. Each is held for one read and one
-write of its own file, with no other lock taken under it, and never while a verb runs. The admission takes them one
+`requests.json.lock`, `downloads.json.lock` and `audit.jsonl.lock`, and the panel's `sessions.json.lock`. Each is held
+for one read and one write of its own file, with no other lock taken under it, and never while a verb runs; that of the
+downloads is taken by their two verbs, and let go before a byte of a backup is read for a part. The admission takes them one
 after another, never together; the attempts lock of the sign-in and the identity lock it takes inside it are
 `internal/auth`'s, also taken alone.
 
@@ -295,3 +296,39 @@ once, which runs the menu's checks and no network request, and gives each source
 when not, the reason in a word. When that command does not answer, the other settings are given all the same. The
 interface neither takes nor gives the path of a certificate or a key. Each group has a test
 that gives the same files through the menu and through the interface.
+
+## What G18 adds, part 1
+
+The backups and the blocklist. Both ways, the menu and the interface, run the same `act_` functions.
+
+- **`backup.list`** reads the manifests in the folder of the backups, never an archive, so it answers on a server whose CA
+  is broken too. A backup's ID is made of the name of its archive; the name, which holds the server's, is not given.
+- **`backup.download`** takes that ID and nothing else: no path or address comes in, and none goes out (H1). The file must
+  be a regular one in that folder that begins as an age file, and its SHA-256 that of its manifest; the private key of age
+  is never on the server, so what leaves is always locked. The answer is a download ID, its size and its checksum.
+- **`backup.download_part`** gives up to 512 KiB of it from `offset`, in base64, so an answer stays within the 1 MiB of a
+  request. Until the 10 minutes of the ID are over, any part may be read again, the last one too: a lost answer costs one
+  part. The ID is of the person who got it; for anybody else it is `not_found`. The file is pinned when the ID is
+  given, by its name, size and time: one the pruning removed is `not_found`, and one that was replaced is `conflict`,
+  never parts of two files. The panel checks the whole file against `sha256` at the end. The rate limits are the usual ones:
+  on `quota_exhausted` the panel waits until `until` and goes on from the same offset.
+- **`/var/lib/darban/api/downloads.json`** holds the open downloads, at most four of one person (a new one ends their
+  oldest) and 64 in all: a hash of each ID, never the ID, with whose it is and until when. It is read strictly, and one that
+  is damaged is refused and left as it is (H6). A part is kept in no store: not here, not in `requests.json`, not in the
+  audit.
+- **`backup.set_key`** is the one verb here that needs the password again. The core checks the whole key, its checksum
+  included, before anything runs, so a wrong letter is found now and not by the next backup. A private key is refused, and
+  is in no answer, audit entry or command line. `darban backup set-key` then writes `backup.conf`: the key, when it was
+  set, and who set it, as `root` or `person:ID`, never a name. Diagnostics say so, with a warning for a week when the key
+  replaced another. No backup is made by it: the next automatic one is, though nothing else changed, since the newest opens
+  only with the old key (its manifest keeps the fingerprint of the key it is locked with). The panel offers `backup.now`
+  after it.
+- **`backup.now`** starts the job `backup.now`. It starts none, and answers `unavailable`, when it could only fail.
+- **`crl.fix`** runs `darban crl fix`, the repair of the menu without its question about restarting OpenVPN: a connection
+  that could not be ended is a part left undone (`session`), and links that are still there are `links`.
+- **A restore that stopped half way.** The menu and the command line finish it before they do anything else. The
+  interface does not: finishing may stop OpenVPN for minutes, and whether to finish or to undo it is the owner's to say.
+  The core runs `darban` with `DARBAN_CALLER=api` in its environment, and every command that would have finished it is then
+  `unavailable` and changes nothing.
+- **Why a command changed nothing.** A command may add a record `why` with one word, which ends the `detail` of the answer:
+  `restore_unfinished`, `no_key` (no backup key is set) or `no_age` (the package age is not installed).

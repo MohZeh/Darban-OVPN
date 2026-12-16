@@ -155,8 +155,8 @@ Taken in this order, never the other way round, and never twice in a process:
 6. **The lock of the link files**, `links_locked` (`$LINK_DIR/.lock`): the innermost of the manager's. The link service
    takes it and nothing else, and nothing run under it takes any lock above.
 7. **The panel's sessions and the stores of the machine interface** (G8b, `docs/design/machine-api.md`):
-   `sessions.json.lock` beside the identity directory, and `access.json.lock`, `rate.json.lock`, `requests.json.lock`
-   and `audit.jsonl.lock` in `/var/lib/darban/api`. Each is held for one read and one write of its own file, with no
+   `sessions.json.lock` beside the identity directory, and `access.json.lock`, `rate.json.lock`, `requests.json.lock`,
+   `downloads.json.lock` and `audit.jsonl.lock` in `/var/lib/darban/api`. Each is held for one read and one write of its own file, with no
    other lock taken under it, and never while a verb runs: a request running is the state `pending` of its request
    ID, not a held lock. A restore takes the sessions' lock inside the CA lock, to end every session (B4-04).
 

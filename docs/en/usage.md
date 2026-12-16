@@ -202,6 +202,8 @@ sudo darban settings ...   # a change that stays only when confirmed (see above)
 sudo darban connected      # clients connected right now
 sudo darban status         # diagnostics checklist
 sudo darban repair-crl     # publish a fresh blocklist and finish a revocation
+sudo darban crl fix        # the same, with no question asked (--json too)
+sudo darban backup set-key age1...   # the public key backups are locked with
 sudo darban update         # check for a release and install it
 sudo darban enable-events  # turn on connection events (one OpenVPN restart)
 sudo darban about          # version, project address and contact

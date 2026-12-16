@@ -74,12 +74,15 @@ type OuterManifest struct {
 	Encryption    string   `json:"encryption"`
 	Host          string   `json:"host"`
 	Paths         []string `json:"paths"`
-	Schema        int      `json:"schema"`
-	Sequence      uint64   `json:"sequence,omitempty"`
-	ServerID      string   `json:"server_id,omitempty"`
-	Stores        *Stores  `json:"stores,omitempty"`
-	Tool          string   `json:"tool"`
-	Version       string   `json:"version"`
+	// Recipient is the fingerprint (KeyFingerprint) of the public key the archive is locked with; "" for a passphrase, and
+	// for a backup made before this was written.
+	Recipient string  `json:"recipient,omitempty"`
+	Schema    int     `json:"schema"`
+	Sequence  uint64  `json:"sequence,omitempty"`
+	ServerID  string  `json:"server_id,omitempty"`
+	Stores    *Stores `json:"stores,omitempty"`
+	Tool      string  `json:"tool"`
+	Version   string  `json:"version"`
 }
 
 var (

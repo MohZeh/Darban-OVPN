@@ -15,7 +15,8 @@ var classes = map[string][]string{
 	// Owners and operators read the persons; root too.
 	"staff-read-root": {"persons.list", "persons.get"},
 	// Owners only.
-	"owner": {"persons.add", "persons.set_role", "persons.disable", "persons.remove", "backup.download", "backup.set_key",
+	"owner": {"persons.add", "persons.set_role", "persons.disable", "persons.remove", "backup.download",
+		"backup.download_part", "backup.set_key",
 		"restore.upload", "restore.preview", "restore.run", "restore.resume", "restore.rollback", "update.run",
 		"update.rollback", "panel.update", "agents.set_cap", "agents.set_plans"},
 	"owner+sales": {"agents.credit_add"},

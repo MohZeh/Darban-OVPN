@@ -128,6 +128,8 @@ Commands:
   user       users without the menu: user create | rename | add-days | add-volume | addon | suspend | resume (darban user --help)
   batch      one action on up to 50 users at once: batch suspend | resume | add-days | add-volume (darban batch --help)
   profile    their profiles without the menu: profile add | rename | revoke | remove | share (darban profile --help)
+  backup     the key backups are locked with: backup set-key KEY
+  crl        crl fix: what repair-crl does, with no question asked
   expiring   what expires soon: certificates, and the time limits of users; --days N
   (the commands above that change something, and expiring, print JSON with --json; exit status 0 done, 1 failed,
              2 usage, 3 done in part)
@@ -199,7 +201,7 @@ main() {
                 exit "$ACTION_RC" ;;
             # The commands without the menu (lib/darban/cli.sh). They take the rest of the line as their own, and read it
             # before anything else is: a mistake in it is exit status 2, whatever the server is.
-            user|profile|batch|expiring)
+            user|profile|batch|backup|crl|expiring)
                 cmd=$1
                 shift
                 cli_parse "$cmd" "$@" || exit $?
@@ -224,15 +226,22 @@ main() {
     if [[ $cmd == list ]] && (( ! LIST_JSON )); then setup later; else setup; fi
     # A restore that stopped half way is finished first; Diagnostics only report it.
     if [[ -f $DARBAN_RESTORE_JOURNAL && $cmd != restore && $cmd != status ]]; then
+        # A request of the machine interface never finishes it: it may stop OpenVPN for minutes, and the owner decides
+        # between finishing and undoing it. It is refused, and changes nothing.
+        if [[ ${DARBAN_CALLER:-} == api ]]; then
+            fail "$SERVER_PROBLEM"
+            cli_report "$ACT_UNAVAILABLE" $'why\trestore_unfinished' 5>&1
+            exit 1
+        fi
         run_action act_restore_resume || true
         SERVER_PROBLEM=$(server_problem)
         SERVER_CHECK_LATER=0
     fi
     # Diagnostics, updates and removal must work on a broken server; these two cannot.
-    if [[ -n $SERVER_PROBLEM ]] && [[ $cmd == list || $cmd == repair-crl || $cmd == connected || $cmd == welcome || $cmd == enable-events || $cmd == user || $cmd == profile || $cmd == batch || $cmd == expiring ]]; then
+    if [[ -n $SERVER_PROBLEM ]] && [[ $cmd == list || $cmd == repair-crl || $cmd == connected || $cmd == welcome || $cmd == enable-events || $cmd == user || $cmd == profile || $cmd == batch || $cmd == crl || $cmd == expiring ]]; then
         # With --json, the standard output is the one document, which says that nothing was done: a program that got none
         # would have to take the command for one that stopped half way.
-        if [[ $cmd == user || $cmd == profile || $cmd == batch ]] && (( CLI_JSON )); then
+        if [[ $cmd == user || $cmd == profile || $cmd == batch || $cmd == crl ]] && (( CLI_JSON )); then
             fail "$SERVER_PROBLEM"
             cli_report "$ACT_UNAVAILABLE" '' 5>&1
             exit 1
@@ -244,7 +253,7 @@ main() {
     case $cmd in
         list) if (( LIST_JSON )); then run_action cli_list_json; else run_action scr_list; fi; exit "$ACTION_RC" ;;
         status) if (( LIST_JSON )); then run_action cli_status_json; else run_action act_health; fi; exit "$ACTION_RC" ;;
-        user|profile|batch) cli_command || exit $?; exit 0 ;;
+        user|profile|batch|backup|crl) cli_command || exit $?; exit 0 ;;
         expiring) run_action cli_expiring_run; exit "$ACTION_RC" ;;
         repair-crl) run_action scr_repair_crl; exit "$ACTION_RC" ;;
         connected) run_action scr_connected; exit "$ACTION_RC" ;;

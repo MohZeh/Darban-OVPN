@@ -120,7 +120,7 @@ Every screen but the setup of a server, uninstalling this tool, and Remove every
   its switches (`act_dns_toggle`), the name lists (`act_set_name_lists`, `act_update_name_lists`) and the owner's own
   names (`act_own_name`).
 - Maintenance: Diagnostics (`act_health`), the repair of the blocklist (`act_repair_crl`), restarting OpenVPN
-  (`act_restart_openvpn`) and a backup (`act_install_age`, `act_backup_now`). A backup locked with a passphrase is
+  (`act_restart_openvpn`), a backup (`act_install_age`, `act_backup_now`) and its key (`act_backup_set_key`). A backup locked with a passphrase is
   made by its screen: age asks for the passphrase on the terminal.
 - Restore (`act_restore_apply`, `act_restore_resume`, `act_restore_rollback`, `act_restore_acknowledge`) and update
   (`act_update_install`, `act_restore_previous`, `act_toggle_update_notice`).

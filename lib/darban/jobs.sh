@@ -81,10 +81,19 @@ job_args_ok() {
         *) (( $# == 0 )) || { job_bad "$kind takes no argument."; return 2; } ;;
     esac
 }
+job_why_not() {
+    # job_why_not <kind>: for the machine interface only, in one word, why a job of the kind could not do anything now;
+    # nothing when it may, and while another job runs, which is "busy". The menu and the command line start the job, whose
+    # output says it.
+    [[ ${DARBAN_CALLER:-} == api && $1 == backup.now && -z $(job_core list --state running 2>/dev/null) ]] || return 0
+    if [[ -f $DARBAN_RESTORE_JOURNAL ]]; then printf 'restore_unfinished'
+    elif ! backup_recipient >/dev/null; then printf 'no_key'
+    elif ! command -v age >/dev/null; then printf 'no_age'; fi
+}
 job_start() {
     # job_start <kind> [argument]...: the job is made and started; its ID is JOB_ID. 1: it was not started, and JOB_WHY
-    # says why: busy (another job runs), or error. 2: usage. The job lock is held by darban-core only while the job is
-    # made, never here: the process of the job takes its own locks after this has returned. JOB_FOR and JOB_GEN are the
+    # says why: busy (another job runs), unavailable (with JOB_WORD, job_why_not), or error. 2: usage. The job lock is held
+    # by darban-core only while the job is made, never here: the process of the job takes its own locks after this has returned. JOB_FOR and JOB_GEN are the
     # options --actor and --gen; darban-core checks the generation under the job lock, as ca_lock checks it (N30-08).
     local kind=$1 steps actor=root out rc=0
     shift
@@ -95,7 +104,8 @@ job_start() {
     elif [[ ${SUDO_USER:-} =~ ^[A-Za-z_][A-Za-z0-9_.-]{0,31}$ ]]; then
         actor=$SUDO_USER
     fi
-    JOB_ID='' JOB_WHY=error
+    JOB_ID='' JOB_WHY=error JOB_WORD=$(job_why_not "$kind")
+    if [[ -n $JOB_WORD ]]; then JOB_WHY=unavailable; fail "The job $kind cannot run now: $JOB_WORD."; return 1; fi
     out=$(job_core new --kind "$kind" --actor "$actor" --gen "${JOB_GEN:-${DARBAN_GEN-}}" --installed "$SBIN_DIR/darban" --steps "$steps" 2>&1) || rc=$?
     if (( rc != 0 )); then
         case $out in
@@ -264,7 +274,8 @@ job_command() {
                 if (( rc == 0 )); then
                     printf 'job\t%s\t%s\n' "$JOB_ID" "${words[0]}" | "$DARBAN_CORE" cli result --command 'job start' --status ok --exit 0
                 elif (( rc == 1 )); then
-                    "$DARBAN_CORE" cli result --command 'job start' --status failed --exit 1 --reason "${JOB_WHY:-error}" </dev/null
+                    { if [[ -n ${JOB_WORD:-} ]]; then printf 'why\t%s\n' "$JOB_WORD"; fi; } \
+                        | "$DARBAN_CORE" cli result --command 'job start' --status failed --exit 1 --reason "${JOB_WHY:-error}"
                 fi
             elif (( rc == 0 )); then
                 ok "Started job $JOB_ID (${words[0]}). Follow it: sudo darban job get $JOB_ID"
