@@ -220,7 +220,7 @@ func TestSessionsEndWithEachChange(t *testing.T) {
 		func() error { _, err := s.Disable(owner, disabled); return err },
 		func() error { return s.Remove(owner, removed) },
 		func() error { return s.ResetPassword(root, ids[Operator], "violet staple 4 river") },
-		func() error { return s.Reset2FA(root, ids[Operator]) },
+		func() error { _, err := s.Reset2FA(root, ids[Operator]); return err },
 	}
 	for _, step := range steps {
 		if err := step(); err != nil {
@@ -305,7 +305,7 @@ func TestADamagedDirectoryStopsEverything(t *testing.T) {
 		"remove":         func() error { return s.Remove(byPerson(ids[Owner]), ids[Viewer]) },
 		"add_owner":      func() error { _, _, err := s.AddOwner(root, "Second", "", true); return err },
 		"reset_password": func() error { return s.ResetPassword(root, ids[Viewer], "violet staple 4 river") },
-		"reset_2fa":      func() error { return s.Reset2FA(root, ids[Viewer]) },
+		"reset_2fa":      func() error { _, err := s.Reset2FA(root, ids[Viewer]); return err },
 	}
 	for damage, data := range damages {
 		if bytes.Equal(data, good) {

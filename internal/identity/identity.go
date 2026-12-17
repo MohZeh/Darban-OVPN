@@ -266,7 +266,34 @@ type Store struct {
 	// Programs finds the program of a request (internal/programs). Without it, every program is refused.
 	Programs Programs
 	Now      func() time.Time
+	// at is the version the person a verb names must be at, 0 for any (At).
+	at uint64
 }
+
+// At is the store for one verb on a person who must be at version, as if_version of the machine interface asks; 0 is any
+// version. The verb compares it under the lock it writes under, so of two callers who saw the same version one wins, and the
+// other gets ErrConflict with nothing changed.
+func (s *Store) At(version uint64) *Store {
+	c := *s
+	c.at = version
+	return &c
+}
+
+// person is the person id of dir, for a verb that names one: not there, ErrNotFound; not at the version asked for (At),
+// ErrConflict.
+func (s *Store) person(dir *directory, id string) (*Person, error) {
+	p := dir.find(id)
+	if p == nil {
+		return nil, ErrNotFound
+	}
+	if s.at != 0 && s.at != p.Version {
+		return nil, fmt.Errorf("%w: the person is at version %d", ErrConflict, p.Version)
+	}
+	return p, nil
+}
+
+// ErrSessions is a change that is saved, and after which sessions of the person could not be ended.
+var ErrSessions = errors.New("the change is saved, but the sessions of the person could not be ended")
 
 func (s *Store) now() time.Time {
 	if s.Now != nil {
@@ -281,7 +308,7 @@ func (s *Store) revoke(id string) error {
 		sessions = noSessions{}
 	}
 	if err := sessions.Revoke(id); err != nil {
-		return fmt.Errorf("the change is saved, but the sessions of the person could not be ended: %w", err)
+		return fmt.Errorf("%w: %w", ErrSessions, err)
 	}
 	return nil
 }

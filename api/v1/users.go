@@ -15,6 +15,8 @@ const (
 	Reset30    = "30d"
 	StartFirst = "first"
 	StartAt    = "at"
+	// StartCreated is only asked for, by users.set_start, users.create and a base plan. A user shows StartAt instead.
+	StartCreated = "created"
 )
 
 // User is one user. Volume is in bytes and Duration in days, 0 for no limit. A user has no engine: each profile has its
@@ -63,7 +65,7 @@ type OpenVPNProfile struct {
 }
 
 // UserRef names one user. IfVersion, when not 0, is a precondition the core checks under its lock: the change is
-// refused with version_conflict when the user's version is no longer this one. It is never taken as the user's
+// refused with conflict when the user's version is no longer this one. It is never taken as the user's
 // state.
 type UserRef struct {
 	User      string `json:"user"`
@@ -125,7 +127,8 @@ type UsersSetDurationParams struct {
 	Duration int `json:"duration"`
 }
 
-// UsersSetStartParams are users.set_start's: StartFirst, or StartAt with At in seconds since the epoch.
+// UsersSetStartParams are users.set_start's: StartFirst; StartAt, with At in seconds since the epoch; or StartCreated,
+// which makes it StartAt with the time the user was made.
 type UsersSetStartParams struct {
 	UserRef
 	Start string `json:"start"`
@@ -270,7 +273,8 @@ type PlanRef struct {
 	IfVersion uint64 `json:"if_version,omitempty"`
 }
 
-// PlansCreateParams are plans.create's.
+// PlansCreateParams are plans.create's. A base plan with no Reset or Start takes ResetNever and StartFirst; an add-on has
+// neither.
 type PlansCreateParams struct {
 	Name     string `json:"name"`
 	Kind     string `json:"kind"`

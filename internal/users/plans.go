@@ -207,6 +207,9 @@ func (s *Store) GetPlan(req identity.Request, id string) (Plan, error) {
 		if err != nil {
 			return err
 		}
+		if err := s.wanted("plan", p.Version); err != nil {
+			return err
+		}
 		out = *p
 		return nil
 	})
@@ -268,15 +271,52 @@ func (s *Store) CreatePlan(req identity.Request, in PlanValues) (Plan, error) {
 
 // UpdatePlan is the verb plans.update: new values for a plan. Its kind stays, and users made from it keep theirs.
 func (s *Store) UpdatePlan(req identity.Request, id string, in PlanValues) (Plan, error) {
-	p, err := in.plan()
-	if err != nil {
-		return Plan{}, err
+	return s.updatePlan(req, id, func(Plan) PlanValues { return in })
+}
+
+// PlanChange is what plans.update of the machine interface is given: each value that is not nil replaces the plan's.
+type PlanChange struct {
+	Name         *string
+	Volume       *uint64
+	Duration     *int
+	Reset, Start *string
+	Profiles     *int
+}
+
+// ChangePlan is the verb plans.update with only the values to change: the others are the plan's as it is under the lock, so
+// two callers who change two values of one plan both keep theirs.
+func (s *Store) ChangePlan(req identity.Request, id string, in PlanChange) (Plan, error) {
+	if in == (PlanChange{}) {
+		return Plan{}, fmt.Errorf("%w: no value to change", identity.ErrInvalid)
 	}
+	return s.updatePlan(req, id, func(old Plan) PlanValues {
+		return PlanValues{Name: given(in.Name, old.Name), Kind: old.Kind, Volume: given(in.Volume, old.Volume),
+			Duration: given(in.Duration, old.Duration), Reset: given(in.Reset, old.Reset), Start: given(in.Start, old.Start),
+			Profiles: given(in.Profiles, old.Profiles)}
+	})
+}
+
+// given is the value v points to, or old when there is none.
+func given[T any](v *T, old T) T {
+	if v == nil {
+		return old
+	}
+	return *v
+}
+
+func (s *Store) updatePlan(req identity.Request, id string, next func(old Plan) PlanValues) (Plan, error) {
 	var out Plan
-	err = s.writePlans(req, "plans.update", func(f *plansFile) error {
+	err := s.writePlans(req, "plans.update", func(f *plansFile) error {
 		old := f.find(id)
 		if old == nil {
 			return identity.ErrNotFound
+		}
+		if err := s.wanted("plan", old.Version); err != nil {
+			return err
+		}
+		p, err := next(*old).plan()
+		if err != nil {
+			return err
 		}
 		if old.Kind != p.Kind {
 			return fmt.Errorf("%w: a plan keeps its kind", identity.ErrInvalid)
@@ -294,6 +334,9 @@ func (s *Store) RemovePlan(req identity.Request, id string) error {
 	return s.writePlans(req, "plans.remove", func(f *plansFile) error {
 		for i := range f.Plans {
 			if f.Plans[i].ID == id {
+				if err := s.wanted("plan", f.Plans[i].Version); err != nil {
+					return err
+				}
 				f.Plans = append(f.Plans[:i], f.Plans[i+1:]...)
 				return nil
 			}

@@ -1,10 +1,10 @@
-# The machine interface: the frame (G8b)
+# The machine interface
 
 `darban-core api` is how other programs, such as a web panel or a shop, and root's own scripts ask Darban for something:
 one JSON request in, one JSON response out. The types, the verbs and the error codes are the contract in `api/v1` (G8a).
-This document is the frame around them (G8b, `internal/api`). Who a program is, its key and what it may do are in
+This document is the frame around them (G8b) and how the verbs are answered, both in `internal/api`. Who a program is, its key and what it may do are in
 [program-access.md](program-access.md). Here are the ways in, the one admission every request goes through, the request
-IDs, the rate limits, the audit, and the rule of a result. The verbs themselves, beyond the frame's own, come with G8c.
+IDs, the rate limits, the audit, the rule of a result, and what answers each verb.
 
 ## Ways in and channels
 
@@ -88,6 +88,15 @@ it: the field has no JSON name, and a body that names it is refused as an unknow
 verb is `bad_request`, and one sent by a service is `program_not_allowed`, so the core never hashes a password for
 nothing.
 
+The password and the code are checked once for a request, in step 8. A second check would refuse a right code, since each
+is taken once, and would count a wrong password as two attempts. So `account.password`, `account.totp_enroll` and
+`account.totp_disable` do not check them again: the handler hands `internal/auth` the value its `Recheck` returned in step 8.
+That value holds which credentials were checked, in a field no other package can set. Without it nothing is changed, and
+when the credentials are no longer those, as after a reset by root in between, the answer is `session_expired`.
+
+Step 8 comes before the request ID, so a retry of one of the ten verbs is checked as any request. With TOTP on it needs a new
+code, and after `account.password` it needs the new password.
+
 ### Costly work after admission (B4-10)
 
 Nothing costly runs before step 6. The password is first hashed in step 8, inside the attempts guard of
@@ -111,7 +120,7 @@ same ID acts once.
   value of a key named `password`, `new_password`, `code`, `token` or `secret` in the params, in any letter case, is
   taken out before the digest. The response of a verb whose result is shown only once (`auth.login`, `auth.setup`,
   `account.totp_enroll`, `shares.create`, `profiles.download`, `backup.download`, `backup.download_part`,
-  `programs.add`, `programs.new_key`) is not kept: a retry of one is `request_id_used`. A part of a backup is asked for
+  `programs.add`, `programs.new_key`, `persons.add`, `persons.add_owner`) is not kept: a retry of one is `request_id_used`. A part of a backup is asked for
   again without an ID, or with a new one.
 - **States.** A first request is kept as `pending`, then runs. What is kept when it ends follows from its response:
 
@@ -194,7 +203,7 @@ what it left undone, and the response is `partial`; a result that is not of the 
 `internal` for a verb that only reads, and `partial` for any other; every response passes `v1.Response.Validate` before
 it is written. `FromResult` turns a command's result document (`internal/clijson`) into the same three: exit 0 is `ok`;
 exit 3 with `partial` records is `partial`; exit 1 is `failed`, with the code of its reason. The last two are each
-verb's, and G8c's handlers follow them.
+verb's handler's.
 
 ### An effect that is not known, or not shown
 
@@ -204,7 +213,8 @@ The contract has no status of its own for these. They are `partial`, with a part
 | --- | --- | --- |
 | `outcome` | Whether the verb acted, or how far, is not known: its command was started, and was killed, wrote no result document, or one that contradicts itself (exit 3 without a `partial` record too); or OpenVPN was asked to end a session and did not answer. | what the state shows now, or only the ID the caller sent |
 | `result` | The verb acted, and its result could not be read or built: the user, the settings, the link's address, the job's ID, or the deadline of a plan. | only what is known, such as the user's ID |
-| `session` | A profile is revoked, and a connection it has open could not be ended (`profiles.revoke`); or a password is set, and no session was opened (`auth.setup`). | the verb's |
+| `session` | A profile is revoked, and a connection it has open could not be ended (`profiles.revoke`, `profiles.remove`); a password is set, and no session was opened (`auth.setup`); or a change of a program, of a person or of the own account is saved, and the sessions it ends could not be ended. | the verb's |
+| `profile` | The profile is revoked, and is still listed (`profiles.remove`): the same verb again finishes it. | the user |
 
 A caller never sends the same thing again after `outcome`: it looks at the state first. A command that changed nothing
 is kept apart, and is `failed`: one that could not be started, or that refused its command line (exit 2). A command that
@@ -235,11 +245,36 @@ for a part. The admission takes them one after another, never together. `program
 a write replaces the whole file, and its lock is let go before the sessions of a console are ended; the attempts lock of
 the sign-in and the identity lock it takes inside it are `internal/auth`'s, also taken alone.
 
+## What answers a verb
+
+Every verb marked built in the table of `internal/identity` has a handler here, and no other verb has one; a test compares
+the two by name. A verb that is not built is `not_available`, after the whole admission.
+
+An action has one path, whoever asks for it: the menu, the command line or a program.
+
+| Verbs | What answers them |
+| --- | --- |
+| `users.list`, `users.get`, `users.rename`, `users.set_*`, `profiles.rename`, `plans.*` | the store of users and plans (`internal/users`), which is the whole action |
+| `persons.*` | the directory (`internal/identity`), as `darban persons` |
+| `account.*`, `auth.*` | `internal/auth` |
+| `programs.*` | the store of programs, as `darban-core programs` |
+| `profiles.remove`, `profiles.revoke`, `profiles.add`, `users.create`, `shares.*`, and what else changes the CA, a file or a link | a command of `darban` with `--json`, which is the menu's own action |
+
+- **The version.** `if_version` is compared by the store, under the lock the change is written under. Of two callers who saw
+  the same version one wins, and the other gets `conflict`, with nothing changed. It is compared only after the caller is
+  known to reach the object, so it tells a service nothing of a user it does not reach.
+- **An unfinished restore.** The verbs that change the store of users and plans are `unavailable`, with the word
+  `restore_unfinished`, as `darban` refuses its own commands then. Reading goes on. Persons, programs and accounts are not
+  held up, as `darban persons` is not.
+- **`plans.update`** changes only the values it is given. The others are the plan's as it is under the lock.
+- **`profiles.remove`** revokes a profile that is active first, as the menu does, and then takes it off every list.
+- **A file that cannot be read** (H6) is listed in `damaged` of `users.list` only for a caller who reaches every user. A
+  service with the reach `own` gets `internal`, and is not told which file it is.
+
 ## What G8c adds
 
-The verbs: the node layer and its fake engine, the single path to OpenVPN's management interface and its TCP warning,
-`sessions.*`, `shares.*`, `events.since`, `profiles.revoke`, the free-seat count in `status`, and the handlers of the
-verbs the table already has. Until then a verb without a handler here is `not_available`, after the whole admission.
+The node layer and its fake engine, the single path to OpenVPN's management interface and its TCP warning, `sessions.*`,
+`shares.*`, `events.since`, `profiles.revoke`, and the free-seat count in `status`.
 
 - **The node layer** (`internal/node`). Every action that touches OpenVPN goes through a `Node`: today only the local
   one, `local`, whose engine is `openvpn`. Each session it gives carries `node` and `engine`. Its shared parts (who

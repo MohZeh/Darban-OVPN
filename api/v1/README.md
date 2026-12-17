@@ -2,7 +2,7 @@
 
 This folder is the contract of Darban's machine interface: the types of every request and answer, the table of
 error codes, and one example of each verb. It holds no handler. The interface that answers with these types is
-`darban-core api` (G8b, #112; the verbs in G8c, #148).
+`darban-core api` (G8b, #112).
 
 A program written in Go imports the Go package `github.com/MohZeh/Darban-VPN/api/v1` and pins a commit of this repository
 until `v1.1.0`, then the tag.
@@ -41,7 +41,7 @@ One request is one JSON document (`Request`), and it gets one answer (`Response`
 - `recheck` is the password again, with the current code when the person's TOTP is on, for the ten verbs that need
   it. No request has a field that says the password was checked; only the core decides that.
 - No request carries the state of the server as the caller sees it. The core reads it under its lock every time.
-  `if_version` is only a precondition: the change is refused with `version_conflict` when the object changed.
+  `if_version` is only a precondition: the change is refused with `conflict` when the object changed.
 
 Every document is read with `Decode`. A key the type does not have, a key twice, or two keys that differ only in
 letter case are refused before anything is decoded (H2).

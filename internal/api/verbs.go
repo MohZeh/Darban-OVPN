@@ -40,6 +40,7 @@ func init() {
 		"shares.end":      sharesEnd,
 		"events.since":    eventsSince,
 		"profiles.revoke": profilesRevoke,
+		"profiles.remove": profilesRemove,
 		"profiles.add":    profilesAdd,
 	} {
 		handlers[name] = h
@@ -53,6 +54,10 @@ const (
 	DefaultLinks      = "/run/darban-links"
 	DefaultServerConf = "/etc/openvpn/server/server.conf"
 	DefaultDarban     = "/usr/local/sbin/darban"
+	// DefaultShares is the folder of the profile files kept on the server, whose records name their shares.
+	DefaultShares = "/root/openvpn-clients"
+	// DefaultJournal is there while a restore is unfinished.
+	DefaultJournal = "/var/lib/darban/restore.journal"
 )
 
 // Host is the server the verbs of G8c act on.
@@ -74,6 +79,8 @@ type Host struct {
 	// restore (uploads.go).
 	Backups string
 	Uploads string
+	// Journal is the journal of an unfinished restore, "" for a server that has none (toChange).
+	Journal string
 	// Script is darban's command as installed, whose generation a job is checked against; "" checks none.
 	Script string
 }
@@ -81,7 +88,7 @@ type Host struct {
 // LocalHost is this server: its users, OpenVPN through server.conf, darban's command at path.
 func LocalHost(usersDir, eventsDir, links, serverConf, darban string, id *identity.Store) *Host {
 	return &Host{
-		Users:  &users.Store{Dir: usersDir, Identity: id},
+		Users:  &users.Store{Dir: usersDir, Identity: id, Shares: DefaultShares},
 		Node:   node.Local(serverConf),
 		Links:  links,
 		Events: &eventlog.Log{Dir: eventsDir},
@@ -90,6 +97,7 @@ func LocalHost(usersDir, eventsDir, links, serverConf, darban string, id *identi
 		Geo:     DefaultGeo,
 		Backups: DefaultBackups,
 		Uploads: DefaultUploads,
+		Journal: DefaultJournal,
 		Script:  darban,
 		Darban: func(args ...string) ([]byte, error) {
 			return runCommand(darban, args...)
@@ -495,6 +503,31 @@ func eventsSince(s *Service, c *Call) (Outcome, error) {
 // revoked it and a CRL that was not published is partial (B4-05), never failed. So is a revocation whose connection
 // stayed open: revoking, ending the session and removing the links are three facts, and ok is all of them.
 func profilesRevoke(s *Service, c *Call) (Outcome, error) {
+	return profileEnd(s, c, "revoke")
+}
+
+// profilesRemove is the verb profiles.remove: darban profile remove, which revokes a profile that is active as
+// profiles.revoke does, and then hides it from every list. When only the first was done the profile is still listed, which
+// is partial, and the same verb finishes it.
+func profilesRemove(s *Service, c *Call) (Outcome, error) {
+	out, err := profileEnd(s, c, "remove")
+	if err != nil || len(out.Partial) == 0 || effectUnknown(out.Partial) ||
+		slices.ContainsFunc(out.Partial, func(p v1.Partial) bool { return p.What == partProfile }) {
+		return out, err
+	}
+	// darban stops after a revocation that was not whole, and says only what that left undone.
+	ref := c.Params.(*v1.ProfileRef)
+	if u, err := s.Host.user(c, ref.User); err == nil {
+		if p := u.Profile(ref.Profile); p != nil && p.Status != users.ProfileRemoved {
+			out.Partial = append(out.Partial, v1.Partial{What: partProfile, ID: ref.Profile,
+				Detail: "it is still listed: ask for profiles.remove again"})
+		}
+	}
+	return out, nil
+}
+
+// profileEnd runs darban profile revoke or remove on one profile the caller reaches.
+func profileEnd(s *Service, c *Call, cmd string) (Outcome, error) {
 	h, err := s.host()
 	if err != nil {
 		return Outcome{}, err
@@ -504,7 +537,7 @@ func profilesRevoke(s *Service, c *Call) (Outcome, error) {
 	if err != nil {
 		return Outcome{Target: ref.Profile}, err
 	}
-	partial, records, err := h.darban("profile", "revoke", []string{"--yes", "--user", u.ID}, prof.ID)
+	partial, records, err := h.darban("profile", cmd, []string{"--yes", "--user", u.ID}, prof.ID)
 	if err != nil {
 		return Outcome{Target: ref.Profile}, err
 	}

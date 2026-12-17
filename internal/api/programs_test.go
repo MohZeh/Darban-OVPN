@@ -354,8 +354,6 @@ func TestDamagedProgramsRefuseEveryProgram(t *testing.T) {
 	f := newFixture(t)
 	generous(t)
 	shop := f.service("Shop", identity.ReachAll)
-	f.Handlers = maps.Clone(f.Handlers)
-	f.Handlers["persons.list"] = stub(map[string]int{}) // a verb of root's that reads no program
 	path := f.Auth.Programs.Path
 	good, err := os.ReadFile(path)
 	if err != nil {
@@ -372,6 +370,7 @@ func TestDamagedProgramsRefuseEveryProgram(t *testing.T) {
 				t.Errorf("%q, %s: %+v", text, what, resp)
 			}
 		}
+		// A verb of root's that reads no program.
 		if resp := f.send(Sudo, v1.Request{Verb: "persons.list"}); resp.Status != v1.StatusOK {
 			t.Errorf("%q, root: %+v", text, resp)
 		}
@@ -455,7 +454,7 @@ func TestAProgramSeesItself(t *testing.T) {
 		}
 		read(shop)
 		if got.Program.ID != shop.id || got.Program.Reach != v1.ReachOwn || got.Person != nil || got.Role != "" ||
-			!slices.Contains(got.Verbs, "users.create") || slices.Contains(got.Verbs, "settings.get") || slices.Contains(got.Verbs, "programs.list") {
+			!slices.Contains(got.Verbs, "users.list") || !slices.Contains(got.Verbs, "users.create") || slices.Contains(got.Verbs, "settings.get") || slices.Contains(got.Verbs, "programs.list") {
 			t.Errorf("%s of a service with the reach own: %+v", verb, got)
 		}
 		read(reader)
@@ -513,7 +512,6 @@ func TestAServiceReachesOnlyItsOwn(t *testing.T) {
 	}
 	on := func(rest string) string { return fmt.Sprintf(`{"user":%q%s}`, srv.omid, rest) }
 	profile := fmt.Sprintf(`,"profile":%q`, omidProfile)
-	// A row of a verb the interface does not answer yet is not used: it is checked as soon as hello lists the verb.
 	another := map[string]string{
 		"users.get": on(""), "users.rename": on(`,"name":"X"`), "users.set_volume": on(`,"volume":5`),
 		"users.set_duration": on(`,"duration":5`), "users.set_start": on(`,"start":"first"`), "users.set_reset": on(`,"reset":"never"`),
@@ -522,12 +520,16 @@ func TestAServiceReachesOnlyItsOwn(t *testing.T) {
 		"profiles.rename": on(profile + `,"name":"P"`), "profiles.revoke": on(profile), "profiles.remove": on(profile),
 		"profiles.download": on(profile), "shares.create": on(profile + `,"transport":"udp"`), "shares.list": on(""),
 		"shares.end": fmt.Sprintf(`{"share":%q}`, link), "sessions.list": on(""), "sessions.end": `{"session":"18"}`,
-		"usage.user": on(""),
 	}
 	// These name no object, or one of the server that every program reads.
 	none := []string{"hello", "whoami", "users.list", "users.create", "users.expiring", "plans.list", "plans.get", "events.since"}
 	var hello v1.Hello
 	result(t, srv.as(srv.mine, "hello", `{}`), &hello)
+	for verb := range another {
+		if !slices.Contains(hello.Verbs, verb) {
+			t.Errorf("%s has a row, and the service is not told of it", verb)
+		}
+	}
 	check := func(whose string) {
 		for _, verb := range hello.Verbs {
 			params, has := another[verb]
@@ -550,12 +552,14 @@ func TestAServiceReachesOnlyItsOwn(t *testing.T) {
 	if len(srv.asked) != 0 || len(srv.engine.ended) != 0 {
 		t.Errorf("darban was asked %v, sessions ended %v", srv.asked, srv.engine.ended)
 	}
-	byMine := identity.Request{Channel: identity.ByProgram, Actor: identity.Actor{Program: srv.mine.id}}
-	if page, err := srv.Host.Users.List(byMine, users.Query{Page: 1}); err != nil || page.Total != 1 || page.Users[0].ID != srv.sara {
-		t.Errorf("the users of the service: %+v, %v", page, err)
+	var page v1.UsersPage
+	result(t, srv.as(srv.mine, "users.list", `{}`), &page)
+	if page.Total != 1 || page.Pages != 1 || len(page.Users) != 1 || page.Users[0].ID != srv.sara {
+		t.Errorf("the users of the service: %+v", page)
 	}
-	if page, err := srv.Host.Users.List(byOwner, users.Query{Page: 1}); err != nil || page.Total != 2 {
-		t.Errorf("the users of the owner: %+v, %v", page, err)
+	result(t, srv.as(srv.owner, "users.list", `{}`), &page)
+	if page.Total != 2 || len(page.Users) != 2 {
+		t.Errorf("the users of the owner: %+v", page)
 	}
 }
 

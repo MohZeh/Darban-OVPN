@@ -64,7 +64,7 @@ func (s *Store) user(d identity.Decision, id string) (*User, error) {
 	if !reaches(d, u) {
 		return nil, identity.ErrNotFound
 	}
-	return u, nil
+	return u, s.wanted("user", u.Version)
 }
 
 // Allowed is the check of verb for req, and, for a user, whether the caller reaches them, without writing anything.
@@ -184,7 +184,10 @@ func (s *Store) list(d identity.Decision, q Query) (Page, error) {
 		return found[i].ID < found[j].ID
 	})
 	out := Page{Total: len(found), Page: q.Page, Pages: (len(found) + q.PerPage - 1) / q.PerPage}
-	from := min((q.Page-1)*q.PerPage, len(found))
+	from := len(found)
+	if q.Page <= out.Pages {
+		from = (q.Page - 1) * q.PerPage
+	}
 	out.Users = append([]UserView{}, found[from:min(from+q.PerPage, len(found))]...)
 	if d.Access == identity.All {
 		out.Damaged = damaged

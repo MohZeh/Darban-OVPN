@@ -39,8 +39,11 @@ const (
 	// partResult: the request was done, and its result could not be read or built: it holds only what is known.
 	partResult = "result"
 	// partSession: a session is not as the verb leaves it: the connection of a revoked profile may still be open
-	// (profiles.revoke), or none was opened after the password was set (auth.setup).
+	// (profiles.revoke, profiles.remove), none was opened after the password was set (auth.setup), or those of a program or
+	// of a person could not be ended after a change (programs.*, persons.*, account.*).
 	partSession = "session"
+	// partProfile: the profile is revoked, and is still listed (profiles.remove). darban says it in the same word.
+	partProfile = "profile"
 )
 
 // unknownEffect is the one partial of a request that may have acted. why is the frame's own words, never an output.

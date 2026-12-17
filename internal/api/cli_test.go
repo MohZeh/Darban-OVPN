@@ -34,7 +34,7 @@ func TestTheWaysIn(t *testing.T) {
 	f.Handlers = handlers
 	list := `{"verb":"persons.list","params":{}}`
 	rc, resp, errText := runAPI(fakeProcess(), f.paths(), []string{"--dir", f.Dir, "--identity", f.Identity.Path}, strings.NewReader(list))
-	if resp.Code != code(t, "not_available") || rc != v1.ExitFailed {
+	if resp.Status != v1.StatusOK || rc != v1.ExitOK {
 		t.Errorf("root: %d, %+v, %s", rc, resp, errText)
 	}
 	peer := fakeProcess()

@@ -25,6 +25,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"sort"
@@ -32,6 +33,7 @@ import (
 
 	v1 "github.com/MohZeh/Darban-VPN/api/v1"
 	"github.com/MohZeh/Darban-VPN/internal/auth"
+	"github.com/MohZeh/Darban-VPN/internal/backup"
 	"github.com/MohZeh/Darban-VPN/internal/identity"
 	"github.com/MohZeh/Darban-VPN/internal/jobs"
 	"github.com/MohZeh/Darban-VPN/internal/strictjson"
@@ -86,6 +88,10 @@ type Service struct {
 // New is the frame with its stores in dir, the identity directory at identityFile, and the jobs in jobsDir.
 func New(dir, identityFile, jobsDir string) *Service {
 	a := auth.New(identityFile)
+	// The origin of a person added here is this server, whose ID is kept beside the directory, as darban persons has it.
+	a.Identity.Origin = func() (string, error) {
+		return backup.ServerID(filepath.Join(filepath.Dir(identityFile), "server-id"))
+	}
 	s := &Service{Dir: dir, Identity: a.Identity, Auth: a, Jobs: jobs.Open(jobsDir), Handlers: handlers,
 		Host: LocalHost(DefaultUsers, DefaultEvents, DefaultLinks, DefaultServerConf, DefaultDarban, a.Identity)}
 	s.Bans = s.signInBans
@@ -127,9 +133,12 @@ type Call struct {
 	Decision identity.Decision
 	// Params is a pointer to the verb's params type, decoded and validated.
 	Params any
-	// Session is the console session's ID; Use is how it was used, for the verbs of internal/auth.
+	// Session is the console session's ID; Use is how it was used, for the verbs of internal/auth. Current is what
+	// internal/auth returned for it, with the proof of the password checked again, when it was: the verbs of the person's own
+	// account take it, and never check the password a second time.
 	Session string
 	Use     auth.Use
+	Current auth.Current
 	// Gen is the generation of the install the request was admitted under, "" when there is none.
 	Gen string
 	// RequestID is the request's request_id, "" when it sent none.
@@ -168,7 +177,8 @@ var readOnly = map[string]bool{"hello": true, "whoami": true, "audit.list": true
 	"jobs.get": true, "status": true, "events.since": true, "sessions.list": true, "shares.list": true,
 	"settings.get": true, "settings.pending": true, "dns.lists": true, "plans.list": true, "plans.get": true,
 	"backup.list": true, "backup.download_part": true,
-	"restore.preview": true, "update.list": true, "programs.list": true, "programs.get": true}
+	"restore.preview": true, "update.list": true, "programs.list": true, "programs.get": true, "users.list": true,
+	"users.get": true, "persons.list": true, "persons.get": true, "account.sessions": true}
 
 var (
 	requestIDForm = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`)
@@ -315,7 +325,7 @@ func (s *Service) who(c *Call, req *v1.Request) error {
 		if err != nil {
 			return err
 		}
-		c.Request, c.Session = cur.Request, cur.Session
+		c.Request, c.Session, c.Current = cur.Request, cur.Session, cur
 	}
 	return nil
 }
@@ -327,7 +337,7 @@ func (s *Service) who(c *Call, req *v1.Request) error {
 func (s *Service) run(c *Call, entry *v1.AuditEntry) v1.Response {
 	h := s.Handlers[c.Verb.Name]
 	if h == nil {
-		return failure(fmt.Errorf("%w: %s is not answered by the machine interface yet (G8c)", identity.ErrNotBuilt,
+		return failure(fmt.Errorf("%w: %s is not answered by the machine interface yet", identity.ErrNotBuilt,
 			c.Verb.Name), c.Verb.Area, "")
 	}
 	out, err := h(s, c)

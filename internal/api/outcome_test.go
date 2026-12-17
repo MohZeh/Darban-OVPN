@@ -317,6 +317,7 @@ func TestEveryVerbThatActsKnowsADeadCommand(t *testing.T) {
 	plan := fmt.Sprintf(`{"plan":%q}`, strings.Repeat("b", 32))
 	verbs := []struct{ verb, params string }{
 		{"profiles.revoke", fmt.Sprintf(`{"user":%q,"profile":%q}`, srv.sara, saraProfile)},
+		{"profiles.remove", fmt.Sprintf(`{"user":%q,"profile":%q}`, srv.sara, saraProfile)},
 		{"profiles.add", fmt.Sprintf(`{"user":%q}`, srv.sara)},
 		{"shares.create", fmt.Sprintf(`{"user":%q,"profile":%q,"transport":"tcp"}`, srv.sara, saraProfile)},
 		{"shares.end", fmt.Sprintf(`{"share":%q}`, key)},

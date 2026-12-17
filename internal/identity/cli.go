@@ -148,7 +148,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer, serverID func(string)
 		if !only("id") {
 			return errUsage
 		}
-		if err := store.Reset2FA(root, *id); err != nil {
+		if _, err := store.Reset2FA(root, *id); err != nil {
 			return err
 		}
 	default:

@@ -11,9 +11,10 @@ import (
 	"github.com/MohZeh/Darban-VPN/internal/identity"
 )
 
-// handlers are the verbs the frame answers (G8b): its own, the jobs of G15 it reads, and the sign-in of persons. Every
-// other verb of the table is answered by G8c, and until then is not_available. A handler runs only after the
-// admission of Serve: none is reached any other way.
+// handlers are the verbs the frame answers. Here are its own, the jobs of G15 it reads, and the sign-in of persons; the
+// other files add theirs. Every verb marked built in internal/identity has one, and no other verb does
+// (TestEveryBuiltVerbHasAHandler); the rest of the table is not_available. A handler runs only after the admission of
+// Serve: none is reached any other way.
 var handlers = map[string]Handler{
 	"hello":       hello,
 	"whoami":      whoami,
@@ -62,8 +63,8 @@ func whoami(s *Service, c *Call) (Outcome, error) {
 	}
 	out := v1.Me{Role: string(me.Role), Verbs: s.reachable(me.Verbs), Program: itself(c)}
 	if p := me.Person; p != nil {
-		out.Person = &v1.Person{ID: p.ID, Name: p.Name, Role: string(p.Role), Disabled: p.Disabled, Origin: p.Origin,
-			Version: p.Version, Created: p.Created, HasPassword: p.HasPassword, TOTP: p.TOTP}
+		shown := apiPerson(*p)
+		out.Person = &shown
 	}
 	return Outcome{Result: &out}, nil
 }
