@@ -12,10 +12,10 @@ import (
 
 	"github.com/MohZeh/Darban-VPN/internal/identity"
 	"github.com/MohZeh/Darban-VPN/internal/ledger"
+	"github.com/MohZeh/Darban-VPN/internal/programs"
 )
 
-// The persons of the test's directory, one of each role, and two whose users are theirs alone (User.Owner): they are in
-// no directory, since no role of it owns users.
+// The persons of the test's directory, one of each role, and two programs whose users are theirs alone (User.Owner).
 const (
 	ownerID     = "0000000000000000000000000000000a"
 	operatorID  = "0000000000000000000000000000000b"
@@ -30,13 +30,13 @@ const (
 
 var root = identity.Request{Channel: identity.Root}
 
-func panel(id string) identity.Request {
-	return identity.Request{Channel: identity.Panel, Actor: identity.Actor{Person: id}}
+func byPerson(id string) identity.Request {
+	return identity.Request{Channel: identity.ByPerson, Actor: identity.Actor{Person: id}}
 }
 
-// own is the decision of a caller who reaches only their own users.
+// own is the decision of a service that reaches only the users it made.
 func own(id string) identity.Decision {
-	return identity.Decision{Access: identity.Own, Person: &identity.Person{ID: id}}
+	return identity.Decision{Access: identity.Own, Program: &identity.Program{ID: id, Kind: identity.Service}}
 }
 
 // everything is the decision of a caller who reaches every user.
@@ -106,7 +106,7 @@ func create(t *testing.T, s *Store, req identity.Request, in NewUser) UserView {
 	return u
 }
 
-// belongs gives the user to owner, as no verb does yet.
+// belongs gives the user to owner, as one a service of that ID made is.
 func belongs(t *testing.T, s *Store, u UserView, owner string) UserView {
 	t.Helper()
 	file, err := s.readUser(u.ID)
@@ -255,8 +255,8 @@ func TestNamesWithControlCharactersAreRefused(t *testing.T) {
 }
 
 // H5: ownership limits every list and lookup. A user the caller does not own is not_found, as one that is not there,
-// whatever their ID. No role of the directory owns users, so the decision is made by hand here: what reaches, list and
-// user do with it is what every verb does.
+// whatever their ID. The decision is made by hand here: what reaches, list and user do with it is what every verb does
+// (TestAServiceOwnsWhatItMakes asks the verbs).
 func TestOwnership(t *testing.T) {
 	s := migrated(t).store
 	made := func(name string) UserView {
@@ -296,11 +296,13 @@ func TestOwnership(t *testing.T) {
 			t.Errorf("every user: %v", err)
 		}
 	}
-	// A decision without a person, or that allows nothing, reaches nobody's user: not the server's own either, whose
+	// A decision without a program, or that allows nothing, reaches nobody's user: not the server's own either, whose
 	// owner is empty.
-	for _, d := range []identity.Decision{{Access: identity.Own}, {Access: identity.None}, {}} {
-		if _, err := s.user(d, servers.ID); !errors.Is(err, identity.ErrNotFound) {
-			t.Errorf("%+v reaches a user: %v", d, err)
+	for _, d := range []identity.Decision{{Access: identity.Own}, {Access: identity.Own, Person: &identity.Person{ID: mineID}}, {Access: identity.None}, {}} {
+		for _, id := range []string{servers.ID, mine.ID} {
+			if _, err := s.user(d, id); !errors.Is(err, identity.ErrNotFound) {
+				t.Errorf("%+v reaches a user: %v", d, err)
+			}
 		}
 	}
 	// A file that cannot be read is named only to a caller who reaches every user.
@@ -313,7 +315,75 @@ func TestOwnership(t *testing.T) {
 	}
 }
 
-// No verb shows whose a user is, or takes it: the owner is the store's own, until #134.
+// A service is the owner of the users it makes, also from darban-core's --caller, where the programs beside the directory
+// are asked again; a person and root make users of the server's own. With the reach own it finds only its own; one whose
+// program is gone is the server's, and no other program's, a later one of the same name included.
+func TestAServiceOwnsWhatItMakes(t *testing.T) {
+	f := migrated(t)
+	s := f.store
+	ps := programs.Open(s.Identity)
+	ps.Now = s.Now
+	service := func(name string, reach identity.Reach) identity.Request {
+		p, _, err := ps.Add(root, programs.New{Name: name, Kind: identity.Service, Scopes: identity.Scopes, Reach: reach})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return identity.Request{Channel: identity.ByProgram, Actor: identity.Actor{Program: p.ID}}
+	}
+	owner := func(id string) string {
+		t.Helper()
+		u, err := s.readUser(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u.Owner
+	}
+	shop, bot, all := service("Shop", identity.ReachOwn), service("Bot", identity.ReachOwn), service("All", identity.ReachAll)
+	mine := create(t, s, shop, NewUser{Name: "mine", Profiles: []NewProfile{{ID: cn(t)}}})
+	theirs := create(t, s, all, NewUser{Name: "theirs", Profiles: []NewProfile{{ID: cn(t)}}})
+	servers := create(t, s, byPerson(ownerID), NewUser{Name: "the server's", Profiles: []NewProfile{{ID: cn(t)}}})
+	if owner(mine.ID) != shop.Actor.Program || owner(theirs.ID) != all.Actor.Program || owner(servers.ID) != "" {
+		t.Errorf("owners: %q, %q, %q", owner(mine.ID), owner(theirs.ID), owner(servers.ID))
+	}
+	total := func(what string, req identity.Request, want int) {
+		t.Helper()
+		if page, err := s.List(req, Query{Page: 1, PerPage: 10}); err != nil || page.Total != want {
+			t.Errorf("%s: %+v, %v; want %d", what, page, err, want)
+		}
+	}
+	total("its own", shop, 1)
+	total("a service that made none", bot, 0)
+	total("the reach all", all, 3)
+	if _, err := s.Rename(shop, mine.ID, "renamed"); err != nil {
+		t.Errorf("its own: %v", err)
+	}
+	for _, id := range []string{theirs.ID, servers.ID} {
+		_, err := s.Rename(shop, id, "taken")
+		is(t, "another's", err, identity.ErrNotFound)
+	}
+	code, out, errText := call(f, "create", "--name", "by a command", "--caller", "program:"+bot.Actor.Program)
+	if code != 0 {
+		t.Fatalf("create --caller: %d, %s", code, errText)
+	}
+	if id := strings.Fields(out)[1]; owner(id) != bot.Actor.Program {
+		t.Errorf("the owner of one a command made: %q", owner(id))
+	}
+	if err := ps.Remove(root, shop.Actor.Program); err != nil {
+		t.Fatal(err)
+	}
+	if u, err := s.readUser(mine.ID); err != nil || u.Status != Active {
+		t.Errorf("a user whose program is gone: %+v, %v", u, err)
+	}
+	total("a later program of the same name", service("Shop", identity.ReachOwn), 0)
+	total("root", root, 4)
+	_, err := s.List(shop, Query{Page: 1, PerPage: 10})
+	is(t, "the program that is gone", err, identity.ErrProgramRefused)
+	if code, _, errText := call(f, "create-check", "--name", "x", "--caller", "program:"+shop.Actor.Program); code != 4 || errText != "REFUSED: program_refused\n" {
+		t.Errorf("--caller of a program that is gone: %d, %q", code, errText)
+	}
+}
+
+// No verb shows whose a user is, or takes it.
 func TestNoVerbShowsTheOwner(t *testing.T) {
 	s := migrated(t).store
 	u := belongs(t, s, create(t, s, root, NewUser{Name: "mine", Profiles: []NewProfile{{ID: cn(t)}}}), mineID)
@@ -332,13 +402,13 @@ func TestNoVerbShowsTheOwner(t *testing.T) {
 // What a role may do with users, and that the store asks the directory again.
 func TestRolesOfTheUsersVerbs(t *testing.T) {
 	s := migrated(t).store
-	u := create(t, s, panel(operatorID), NewUser{Name: "kept", Profiles: []NewProfile{{ID: cn(t)}}})
+	u := create(t, s, byPerson(operatorID), NewUser{Name: "kept", Profiles: []NewProfile{{ID: cn(t)}}})
 	for _, who := range []string{ownerID, operatorID, viewerID} {
-		if page, err := s.List(panel(who), Query{Page: 1}); err != nil || page.Total != 1 {
+		if page, err := s.List(byPerson(who), Query{Page: 1}); err != nil || page.Total != 1 {
 			t.Errorf("%s lists %d users: %v", who, page.Total, err)
 		}
 	}
-	viewer := panel(viewerID)
+	viewer := byPerson(viewerID)
 	_, err := s.Create(viewer, NewUser{Name: "x", Profiles: []NewProfile{{ID: cn(t)}}})
 	is(t, "a viewer makes a user", err, identity.ErrForbidden)
 	_, err = s.AddProfile(viewer, u.ID, NewProfile{ID: cn(t)})
@@ -354,12 +424,12 @@ func TestRolesOfTheUsersVerbs(t *testing.T) {
 	is(t, "Allowed for a viewer", s.Allowed(viewer, "profiles.revoke", u.ID), identity.ErrForbidden)
 	is(t, "Allowed for a user that is not there", s.Allowed(root, "profiles.revoke", "ffffffffffffffffffffffffffffffff"),
 		identity.ErrNotFound)
-	if err := s.Allowed(panel(operatorID), "profiles.revoke", u.ID); err != nil {
+	if err := s.Allowed(byPerson(operatorID), "profiles.revoke", u.ID); err != nil {
 		t.Errorf("Allowed for an operator: %v", err)
 	}
 	// A disabled person, or one not in the directory, may do nothing.
 	for _, who := range []string{disabledID, "99999999999999999999999999999999"} {
-		_, err := s.List(panel(who), Query{Page: 1})
+		_, err := s.List(byPerson(who), Query{Page: 1})
 		is(t, "a person who cannot act", err, identity.ErrForbidden)
 	}
 }
@@ -416,7 +486,7 @@ func TestActiveUsers(t *testing.T) {
 func TestSetters(t *testing.T) {
 	s := migrated(t).store
 	u := create(t, s, root, NewUser{Name: "limits", Profiles: []NewProfile{{ID: cn(t)}}})
-	for _, who := range []identity.Request{panel(viewerID), panel(disabledID)} {
+	for _, who := range []identity.Request{byPerson(viewerID), byPerson(disabledID)} {
 		_, err := s.SetVolume(who, u.ID, 1)
 		is(t, "set_volume", err, identity.ErrForbidden)
 		_, err = s.SetDuration(who, u.ID, 1)
@@ -426,11 +496,11 @@ func TestSetters(t *testing.T) {
 		_, err = s.SetReset(who, u.ID, Reset30)
 		is(t, "set_reset", err, identity.ErrForbidden)
 	}
-	got, err := s.SetVolume(panel(operatorID), u.ID, 100<<30)
+	got, err := s.SetVolume(byPerson(operatorID), u.ID, 100<<30)
 	if err != nil || got.Volume != 100<<30 {
 		t.Fatalf("set_volume: %+v, %v", got, err)
 	}
-	if got, err = s.SetDuration(panel(ownerID), u.ID, 30); err != nil || got.Duration != 30 {
+	if got, err = s.SetDuration(byPerson(ownerID), u.ID, 30); err != nil || got.Duration != 30 {
 		t.Errorf("set_duration: %+v, %v", got, err)
 	}
 	if got, err = s.SetReset(root, u.ID, Reset30); err != nil || got.Reset != Reset30 {
@@ -470,7 +540,7 @@ func TestPlans(t *testing.T) {
 	if err != nil || !ValidID(base.ID) || base.Version != 1 {
 		t.Fatalf("a base plan: %+v, %v", base, err)
 	}
-	addon, err := s.CreatePlan(panel(operatorID), PlanValues{Name: "+10GB", Kind: Addon, Volume: 10 << 30})
+	addon, err := s.CreatePlan(byPerson(operatorID), PlanValues{Name: "+10GB", Kind: Addon, Volume: 10 << 30})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -498,17 +568,17 @@ func TestPlans(t *testing.T) {
 	_, err = s.Create(root, NewUser{Name: "x", Plan: "ffffffffffffffffffffffffffffffff"})
 	is(t, "a user of no plan", err, identity.ErrNotFound)
 
-	if plans, err := s.Plans(panel(viewerID)); err != nil || len(plans) != 2 || plans[0].ID != addon.ID {
+	if plans, err := s.Plans(byPerson(viewerID)); err != nil || len(plans) != 2 || plans[0].ID != addon.ID {
 		t.Errorf("plans.list: %+v, %v", plans, err)
 	}
-	if p, err := s.GetPlan(panel(viewerID), base.ID); err != nil || p.Name != base.Name {
+	if p, err := s.GetPlan(byPerson(viewerID), base.ID); err != nil || p.Name != base.Name {
 		t.Errorf("plans.get: %+v, %v", p, err)
 	}
 	// The plans are nobody's own.
 	if plans, err := s.plans(own(mineID)); err != nil || len(plans) != 0 {
 		t.Errorf("the plans of a caller who reaches only their own: %+v, %v", plans, err)
 	}
-	_, err = s.CreatePlan(panel(viewerID), PlanValues{Name: "x", Kind: Addon})
+	_, err = s.CreatePlan(byPerson(viewerID), PlanValues{Name: "x", Kind: Addon})
 	is(t, "a viewer makes a plan", err, identity.ErrForbidden)
 	updated, err := s.UpdatePlan(root, base.ID, PlanValues{Name: "سه ماهه", Kind: Base, Volume: 1 << 30, Duration: 90,
 		Reset: ResetNever, Start: StartFirst, Profiles: 3})

@@ -41,11 +41,20 @@ type session struct {
 	// Stamp is the stamp of the person's credentials the session was opened with (stamp). A session kept by an
 	// older version has none, and is refused at its next use.
 	Stamp string `json:"stamp,omitempty"`
+	// Program is the console the session was opened through, and ProgramKey the stamp of its key then: the token is of
+	// no use through another console, nor through this one once it has a new key. Both are empty for a session root
+	// opened with darban-core auth, which no console can use.
+	Program    string `json:"program,omitempty"`
+	ProgramKey string `json:"program_key,omitempty"`
 }
 
 // Credentials is the stamp of a person's credentials as the directory holds them now, and whether they may hold a
 // session at all (Service.credentials).
 type Credentials func(person string) (stamp string, ok bool, err error)
+
+// Console is the stamp of the key of a console as the programs hold it now, and whether sessions may be held through it
+// at all (Service.console). It is "" and true for no console.
+type Console func(program string) (stamp string, ok bool, err error)
 
 type sessionFile struct {
 	Version  int       `json:"version"`
@@ -81,14 +90,17 @@ func (f *sessionFile) Validate() error {
 			return fmt.Errorf("session %d: the times are not valid", i+1)
 		case x.Stamp != "" && !hex64.MatchString(x.Stamp):
 			return fmt.Errorf("session %d: not a stamp", i+1)
+		case (x.Program == "") != (x.ProgramKey == ""), x.Program != "" && !identity.ValidID(x.Program),
+			x.ProgramKey != "" && !hex64.MatchString(x.ProgramKey):
+			return fmt.Errorf("session %d: not a program", i+1)
 		}
 		ids[x.ID], hashes[x.Hash] = true, true
 	}
 	return nil
 }
 
-// Sessions is the store of the panel's sessions at Path. It is the identity directory's Sessions: a change of a person
-// that must end their sessions ends them here.
+// Sessions is the store of the sessions of persons at Path. It is the Sessions of the identity directory and of the
+// programs: a change of a person, or of a console, that must end sessions ends them here.
 type Sessions struct {
 	Path string
 	Now  func() time.Time
@@ -103,7 +115,12 @@ func (s *Sessions) now() time.Time {
 
 // Revoke ends every session of person.
 func (s *Sessions) Revoke(person string) error {
-	return s.end(person, func(*session) bool { return true })
+	return s.end(func(x *session) bool { return x.Person == person })
+}
+
+// RevokeProgram ends every session opened through the console program.
+func (s *Sessions) RevokeProgram(program string) error {
+	return s.end(func(x *session) bool { return program != "" && x.Program == program })
 }
 
 // change runs fn on the store under its lock, with the sessions that expired already gone, and saves it. A store that
@@ -168,11 +185,12 @@ func random(n int) (string, error) {
 	return hex.EncodeToString(raw), nil
 }
 
-// open begins a session of person, and returns its token, which is not kept. seen is the stamp of the credentials
+// open begins a session of person through the console program, and returns its token, which is not kept. seen is the stamp of the credentials
 // the sign-in checked; under the sessions' lock it must still be the person's, or the sign-in is refused. A reset
 // that saved the directory before this check is seen here; one that saves it after ends this session when it ends
-// the person's sessions, which waits for this lock; one whose end of sessions never ran is caught by use (B4-02).
-func (s *Sessions) open(person string, ch Channel, addr netip.Addr, seen string, creds Credentials) (Granted, error) {
+// the person's sessions, which waits for this lock; one whose end of sessions never ran is caught by use (B4-02). The
+// console is looked at here again in the same way, so none disabled or removed meanwhile gets a session.
+func (s *Sessions) open(person, program string, ch Channel, addr netip.Addr, seen string, creds Credentials, console Console) (Granted, error) {
 	token, err := random(32)
 	if err != nil {
 		return Granted{}, err
@@ -189,6 +207,13 @@ func (s *Sessions) open(person string, ch Channel, addr netip.Addr, seen string,
 		}
 		if !ok || seen == "" || current != seen {
 			return ErrSignIn
+		}
+		key, ok, err := console(program)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return identity.ErrProgramRefused
 		}
 		var mine []int
 		for i, x := range f.Sessions {
@@ -210,16 +235,17 @@ func (s *Sessions) open(person string, ch Channel, addr netip.Addr, seen string,
 		}
 		t := now.Unix()
 		f.Sessions = append(f.Sessions, session{ID: id, Hash: tokenHash(token), Person: person, Channel: ch,
-			Address: addr.String(), Created: t, Seen: t, Stamp: seen})
+			Address: addr.String(), Created: t, Seen: t, Stamp: seen, Program: program, ProgramKey: key})
 		out = Granted{Session: id, Token: token, Person: person, Expires: t + int64(TotalLife/time.Second)}
 		return nil
 	})
 	return out, err
 }
 
-// use finds the session of token on ch, and makes now its last use. Its person must still be allowed a session, with
-// the credentials the session was opened with; when not, the session ends.
-func (s *Sessions) use(token string, ch Channel, addr netip.Addr, creds Credentials) (Current, error) {
+// use finds the session of token on ch, opened through the console program, and makes now its last use. Its person must
+// still be allowed a session, with the credentials the session was opened with, and the console must still hold the key
+// it had then; when not, the session ends. A token used through another console is no session, and its own is not touched.
+func (s *Sessions) use(token, program string, ch Channel, addr netip.Addr, creds Credentials, console Console) (Current, error) {
 	var cur Current
 	hash := tokenHash(token)
 	err := s.change(func(f *sessionFile, now time.Time) error {
@@ -229,7 +255,7 @@ func (s *Sessions) use(token string, ch Channel, addr netip.Addr, creds Credenti
 				found = i
 			}
 		}
-		if found < 0 || f.Sessions[found].Channel != ch {
+		if found < 0 || f.Sessions[found].Channel != ch || f.Sessions[found].Program != program {
 			return ErrSession
 		}
 		x := &f.Sessions[found]
@@ -237,12 +263,16 @@ func (s *Sessions) use(token string, ch Channel, addr netip.Addr, creds Credenti
 		if err != nil {
 			return err
 		}
-		if !ok || x.Stamp == "" || current != x.Stamp {
+		key, open, err := console(program)
+		if err != nil {
+			return err
+		}
+		if !ok || x.Stamp == "" || current != x.Stamp || !open || key != x.ProgramKey {
 			f.Sessions = append(f.Sessions[:found], f.Sessions[found+1:]...)
 			return nil
 		}
 		x.Seen, x.Address = now.Unix(), addr.String()
-		cur = Current{Session: x.ID, Person: x.Person, Request: panel(x.Person)}
+		cur = Current{Session: x.ID, Person: x.Person, Request: byPerson(x.Person, program)}
 		return nil
 	})
 	if err == nil && cur.Person == "" {
@@ -251,12 +281,12 @@ func (s *Sessions) use(token string, ch Channel, addr netip.Addr, creds Credenti
 	return cur, err
 }
 
-// end ends the sessions of person that which picks.
-func (s *Sessions) end(person string, which func(*session) bool) error {
+// end ends the sessions that which picks.
+func (s *Sessions) end(which func(*session) bool) error {
 	return s.change(func(f *sessionFile, _ time.Time) error {
 		kept := f.Sessions[:0]
 		for i := range f.Sessions {
-			if f.Sessions[i].Person != person || !which(&f.Sessions[i]) {
+			if !which(&f.Sessions[i]) {
 				kept = append(kept, f.Sessions[i])
 			}
 		}
@@ -326,7 +356,7 @@ func (s *Service) EndOthers(in Use) (err error) {
 }
 
 func (s *Service) endOthers(cur Current) error {
-	return s.sessions().end(cur.Person, func(x *session) bool { return x.ID != cur.Session })
+	return s.sessions().end(func(x *session) bool { return x.Person == cur.Person && x.ID != cur.Session })
 }
 
 // keepOnly ends every session of the caller's but the one asking, which now keeps seen, the stamp of the credentials

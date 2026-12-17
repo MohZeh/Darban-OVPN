@@ -59,7 +59,7 @@ func (s *Store) Account(req Request, verb string, fn func(p *Person) (bool, erro
 	if err != nil {
 		return err
 	}
-	decision, err := check(d, req, verb)
+	decision, err := s.check(d, req, verb)
 	if err != nil {
 		return err
 	}

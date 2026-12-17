@@ -13,7 +13,7 @@ import (
 // matches keys without regard to case, leaves it false.
 func TestNoJSONSetsRechecked(t *testing.T) {
 	for _, key := range []string{"rechecked", "Rechecked", "RECHECKED", "reChecked", "rechecKed"} {
-		doc := []byte(`{"Channel":"panel","Actor":{"Person":"p"},"` + key + `":true}`)
+		doc := []byte(`{"Channel":"person","Actor":{"Person":"p"},"` + key + `":true}`)
 		var strict Request
 		if err := strictjson.Decode(doc, &strict); err == nil || !strictjson.IsRefused(err) {
 			t.Errorf("%s: strictjson took it (%v), want a refusal", key, err)
@@ -28,11 +28,11 @@ func TestNoJSONSetsRechecked(t *testing.T) {
 		if loose.Rechecked {
 			t.Errorf("%s: encoding/json set Rechecked", key)
 		}
-		if loose.Channel != Panel || loose.Actor.Person != "p" {
+		if loose.Channel != ByPerson || loose.Actor.Person != "p" {
 			t.Errorf("%s: the other fields were not read: %+v", key, loose)
 		}
 	}
-	out, err := json.Marshal(Request{Channel: Panel, Rechecked: true})
+	out, err := json.Marshal(Request{Channel: ByPerson, Rechecked: true})
 	if err != nil {
 		t.Fatal(err)
 	}

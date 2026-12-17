@@ -1449,7 +1449,7 @@ done
 [[ $(systemctl show -p MainPID --value darban-links.service) == "$before_pid" ]] || { echo 'FAIL: the link service was restarted, not reloaded.'; exit 1; }
 journalctl -u darban-links.service --no-pager | grep 'certificate reloaded' >/dev/null
 echo "PASS: certbot's renewal reaches the open link through this tool's hook, by a reload."
-# The job cert.get, through systemd-run, as the panel starts it. The unit gets no variable of this shell, so certbot's
+# The job cert.get, through systemd-run, as a program starts it. The unit gets no variable of this shell, so certbot's
 # trust of Pebble goes through the manager's environment while it runs.
 cert_job() {
     local out id try json
@@ -1507,9 +1507,10 @@ rm -f /usr/local/share/ca-certificates/darban-pebble.crt
 update-ca-certificates --fresh >/dev/null 2>&1
 echo "PASS: cert.get gets a new certificate from Pebble through systemd-run, and the links that use this tool's take it by a reload."
 
-# G15 (#122): a job started through the panel's socket, with darban-api restarted while it runs. The units are those of
-# docs/design/machine-api.md, which the web panel installs; the client is a user of the group darban-api, as the panel
-# is. The job is a real geo.refresh. It only loads the owner's own ranges again, and the test holds the CA lock, which
+# G15 (#122): a job started through the core's socket, with darban-api restarted while it runs. The units are those of
+# docs/design/machine-api.md, which are installed here by hand; the client is a user of the group darban-api, as a program
+# is. G24 (#134): root makes two programs. The owner signs in through the console, and every request of theirs holds its key;
+# the service asks for itself. The job is a real geo.refresh. It only loads the owner's own ranges again, and the test holds the CA lock, which
 # that needs, so it runs for as long as the restart takes (the job waits 15 seconds for the lock).
 cat >/run/systemd/system/darban-api.socket <<'UNIT'
 [Socket]
@@ -1527,12 +1528,17 @@ StandardOutput=socket
 StandardError=journal
 UNIT
 getent group darban-api >/dev/null || groupadd --system darban-api
-useradd --system --no-create-home --shell /usr/sbin/nologin --groups darban-api darban-panel-ci
+useradd --system --no-create-home --shell /usr/sbin/nologin --groups darban-api darban-program-ci
 systemctl daemon-reload
 systemctl start darban-api.socket
+api_made=$("$CORE" programs add --name 'CI console' --kind console --scopes read,manage,settings,network,admin)
+api_key=$(awk -F '\t' '$1 == "key" {print $2}' <<<"$api_made")
+api_console=$(awk -F '\t' '$1 == "program" {print $2}' <<<"$api_made")
+[[ $api_key == drbp_* && -n $api_console ]] || { echo 'FAIL: root made no console.'; exit 1; }
 api_send() {
-    # api_send <request>: one connection of the socket, as the panel; prints the response.
-    printf '%s' "$1" | runuser -u darban-panel-ci -- python3 -I -c '
+    # api_send <request> [<key>]: one connection of the socket, with the key of a program, the console's when none is given;
+    # prints the response.
+    printf '{"program":{"key":"%s"},%s' "${2:-$api_key}" "${1#\{}" | runuser -u darban-program-ci -- python3 -I -c '
 import socket, sys
 c = socket.socket(socket.AF_UNIX)
 c.settimeout(30)
@@ -1555,13 +1561,13 @@ api_login() {
     # api_login: a new session of the owner; sets api_session, the "session" object of a request.
     local out token
     out=$(api_send "{\"verb\":\"auth.login\",\"params\":{\"person\":\"$api_person\",\"password\":\"$api_password\",\"channel\":\"local\",\"address\":\"127.0.0.1\"}}")
-    token=$(api_field result.token <<<"$out") || { echo "FAIL: no panel session: $out"; exit 1; }
+    token=$(api_field result.token <<<"$out") || { echo "FAIL: no session: $out"; exit 1; }
     api_session="{\"token\":\"$token\",\"channel\":\"local\",\"address\":\"127.0.0.1\"}"
 }
 api_password=$(openssl rand -hex 16)
 out=$(printf 'Acceptance\n%s\n%s\n' "$api_password" "$api_password" | darban persons add-owner)
 api_person=$(sed -n 's/.*with the ID \([0-9a-f]\{32\}\).*/\1/p' <<<"$out")
-[[ -n $api_person ]] || { echo "FAIL: no owner for the panel: $out"; exit 1; }
+[[ -n $api_person ]] || { echo "FAIL: no owner to sign in: $out"; exit 1; }
 api_login
 # A public range: the tool refuses any other.
 darban settings set 'blocked_addresses=93.184.216.0/24' >"$LOG/api-block.log"
@@ -1579,7 +1585,7 @@ done
 job_pid=$(systemctl show -p MainPID --value "$unit")
 (( job_pid > 0 )) || { echo "FAIL: the job has no process of its own unit $unit."; exit 1; }
 # A connection that is open and has sent nothing, so a service of the interface is running when it is restarted.
-runuser -u darban-panel-ci -- python3 -I -c '
+runuser -u darban-program-ci -- python3 -I -c '
 import socket, time
 c = socket.socket(socket.AF_UNIX)
 c.connect("/run/darban/api.sock")
@@ -1613,7 +1619,7 @@ printf '%s\n' "$out" | tee "$LOG/api-job.json"
 grep -F 'Your own addresses are loaded again.' "$LOG/api-job.json" >/dev/null
 [[ $(api_field result.actor <<<"$out") == "person:$api_person" ]] || { echo 'FAIL: the job is not of the person who asked.'; exit 1; }
 [[ $(journalctl -u "$unit" --no-pager -o cat | grep -c '^Started ') == 1 ]] || { echo 'FAIL: the unit of the job did not start exactly once.'; journalctl -u "$unit" --no-pager; exit 1; }
-# The panel's session ends and another begins: the job reads the same.
+# The session ends and another begins: the job reads the same.
 before=$(api_field result <<<"$out")
 api_send "{\"verb\":\"auth.logout\",\"session\":$api_session,\"params\":{}}" >/dev/null
 out=$(api_send "{\"verb\":\"jobs.get\",\"session\":$api_session,\"params\":{\"id\":\"$job\"}}")
@@ -1621,7 +1627,7 @@ out=$(api_send "{\"verb\":\"jobs.get\",\"session\":$api_session,\"params\":{\"id
 api_login
 out=$(api_send "{\"verb\":\"jobs.get\",\"session\":$api_session,\"params\":{\"id\":\"$job\"}}")
 [[ $(api_field result <<<"$out") == "$before" ]] || { echo "FAIL: the job reads otherwise in a new session: $out"; exit 1; }
-# profiles.download: the file the panel gets through the socket really connects. The server's own name is put back for
+# profiles.download: the file a program gets through the socket really connects. The server's own name is put back for
 # the time of the download, so the profile points where the tunnel tests connect.
 cp /etc/darban/domain "$LOG/domain.links"
 cp "$LOG/domain.before" /etc/darban/domain
@@ -1636,15 +1642,53 @@ connect "$LOG/api-download.ovpn" "$LOG/api-download-client.log" \
     || { echo 'FAIL: the file of profiles.download does not connect.'; tail -n 30 "$LOG/api-download-client.log"; exit 1; }
 disconnect
 echo 'PASS: the file from profiles.download connects.'
+# G24 (#134): a service that reaches only the users it made. It makes one, changes that one and no other, and is refused a
+# setting, a session and a sign-in; its user stays when the service is removed.
+api_made=$("$CORE" programs add --name 'CI shop' --kind service --scopes read,manage,settings --reach own)
+shop_key=$(awk -F '\t' '$1 == "key" {print $2}' <<<"$api_made")
+shop=$(awk -F '\t' '$1 == "program" {print $2}' <<<"$api_made")
+out=$(api_send '{"verb":"users.create","request_id":"acc-shop-1","params":{"name":"apishop","duration":30}}' "$shop_key")
+shop_user=$(api_field result.id <<<"$out") || { echo "FAIL: the service made no user: $out"; exit 1; }
+[[ $(api_field status <<<"$out") == ok ]] || { echo "FAIL: users.create of the service: $out"; exit 1; }
+out=$(api_send "{\"verb\":\"users.add_days\",\"params\":{\"user\":\"$shop_user\",\"days\":5}}" "$shop_key")
+[[ $(api_field status <<<"$out") == ok && $(api_field result.duration <<<"$out") == 35 ]] || { echo "FAIL: the service does not change its own user: $out"; exit 1; }
+for request in "{\"verb\":\"users.add_days\",\"params\":{\"user\":\"$dl_user\",\"days\":5}}" \
+    "{\"verb\":\"sessions.list\",\"params\":{\"user\":\"$dl_user\"}}"; do
+    out=$(api_send "$request" "$shop_key")
+    [[ $(api_field error <<<"$out") == not_found ]] || { echo "FAIL: the service reaches a user it did not make, ${request%%,*}: $out"; exit 1; }
+done
+# The owner reaches the user of the service, through the console.
+for verb in suspend resume; do
+    out=$(api_send "{\"verb\":\"users.$verb\",\"session\":$api_session,\"params\":{\"user\":\"$shop_user\"}}")
+    [[ $(api_field status <<<"$out") == ok ]] || { echo "FAIL: the owner's users.$verb on the user of the service: $out"; exit 1; }
+done
+for request in '{"verb":"settings.set","params":{"changes":[{"key":"link_hours","value":"48"}]}}' '{"verb":"settings.get","params":{}}' \
+    "{\"verb\":\"users.list\",\"session\":$api_session,\"params\":{}}" \
+    "{\"verb\":\"auth.login\",\"params\":{\"person\":\"$api_person\",\"password\":\"$api_password\",\"channel\":\"local\",\"address\":\"127.0.0.1\"}}"; do
+    out=$(api_send "$request" "$shop_key")
+    [[ $(api_field error <<<"$out") == program_not_allowed ]] || { echo "FAIL: the service was not refused ${request%%,*}: $out"; exit 1; }
+done
+out=$(api_send '{"verb":"users.list","params":{}}')
+[[ $(api_field error <<<"$out") == program_not_allowed ]] || { echo "FAIL: the console acts without a session: $out"; exit 1; }
+"$CORE" programs remove --id "$shop"
+out=$(api_send '{"verb":"users.list","params":{}}' "$shop_key")
+[[ $(api_field error <<<"$out") == program_refused ]] || { echo "FAIL: the key of a removed program: $out"; exit 1; }
+"$CORE" users get --dir /var/lib/darban/users --identity /var/lib/darban/identity.json --id "$shop_user" >/dev/null \
+    || { echo 'FAIL: the user of a removed service is gone.'; exit 1; }
+"$CORE" programs remove --id "$api_console"
+out=$(api_send "{\"verb\":\"whoami\",\"session\":$api_session,\"params\":{}}")
+[[ $(api_field error <<<"$out") == program_refused ]] || { echo "FAIL: a session through a removed console: $out"; exit 1; }
+if grep -rqF -e "${shop_key#drbp_}" -e "${api_key#drbp_}" /var/lib/darban /etc/darban; then echo 'FAIL: the key of a program is in a file.'; exit 1; fi
+echo 'PASS: a person signs in through a console, and a service makes a user, reaches only that one, and is refused a setting and a sign-in.'
 darban settings set 'blocked_addresses=' >>"$LOG/api-block.log"
 systemctl stop darban-api.socket
 # A response that is "failed" leaves its connection's service failed.
 systemctl reset-failed 'darban-api@*.service' 2>/dev/null || true
 rm -f /run/systemd/system/darban-api.socket '/run/systemd/system/darban-api@.service'
 systemctl daemon-reload
-userdel darban-panel-ci
+userdel darban-program-ci
 groupdel darban-api
-echo 'PASS: a job started through the panel socket runs on while darban-api is restarted, ends done with its steps, in one unit, and reads the same in a new session.'
+echo 'PASS: a job started through the socket runs on while darban-api is restarted, ends done with its steps, in one unit, and reads the same in a new session.'
 cp "$LOG/domain.before" /etc/darban/domain
 # A hook of another certificate, which nothing of this tool may touch.
 OTHER_CONF=/etc/letsencrypt/renewal/other-site.conf

@@ -45,7 +45,7 @@ func TestAnAddonAddsToTheUser(t *testing.T) {
 	p := newPlanned(t)
 	s := p.store
 	u := p.user(t, p.base.ID)
-	got, err := s.Addon(panel(operatorID), u.ID, p.addon.ID, nil)
+	got, err := s.Addon(byPerson(operatorID), u.ID, p.addon.ID, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,17 +66,17 @@ func TestAnAddonWithProfiles(t *testing.T) {
 	s := p.store
 	devices := p.plan(t, PlanValues{Name: "Two more devices", Kind: Addon, Duration: 7, Profiles: 2})
 	u := p.user(t, p.base.ID)
-	names, err := s.AddonCheck(panel(operatorID), u.ID, devices.ID)
+	names, err := s.AddonCheck(byPerson(operatorID), u.ID, devices.ID)
 	if err != nil || !slices.Equal(names, []string{"P2", "P3"}) {
 		t.Fatalf("addon-check: %q %v", names, err)
 	}
 	// As many certificates as the add-on gives, no other number.
 	one := []NewProfile{{ID: cn(t), Name: names[0]}}
-	if _, err := s.Addon(panel(operatorID), u.ID, devices.ID, one); !errors.Is(err, identity.ErrInvalid) {
+	if _, err := s.Addon(byPerson(operatorID), u.ID, devices.ID, one); !errors.Is(err, identity.ErrInvalid) {
 		t.Errorf("one certificate for two: %v", err)
 	}
 	two := append(one, NewProfile{ID: cn(t), Name: names[1]})
-	got, err := s.Addon(panel(operatorID), u.ID, devices.ID, two)
+	got, err := s.Addon(byPerson(operatorID), u.ID, devices.ID, two)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +121,7 @@ func TestARefusedAddonChangesNothing(t *testing.T) {
 		{"a volume past the largest", root, limited.ID, most.ID, nil, identity.ErrInvalid, identity.ErrInvalid},
 		{"bytes on a user with no volume limit", root, free.ID, p.addon.ID, nil, identity.ErrInvalid, identity.ErrInvalid},
 		{"days on a user with no time limit", root, free.ID, days.ID, nil, identity.ErrInvalid, identity.ErrInvalid},
-		{"a viewer", panel(viewerID), limited.ID, p.addon.ID, nil, identity.ErrForbidden, identity.ErrForbidden},
+		{"a viewer", byPerson(viewerID), limited.ID, p.addon.ID, nil, identity.ErrForbidden, identity.ErrForbidden},
 		{"another user's certificate", root, limited.ID, device.ID, taken, nil, ErrInUse},
 	} {
 		user, _ := os.ReadFile(s.userPath(c.user))
@@ -144,7 +144,7 @@ func TestTheAddonCommands(t *testing.T) {
 	p := newPlanned(t)
 	f := p.fixture
 	u := p.user(t, p.base.ID)
-	caller := "panel:" + operatorID
+	caller := "person:" + operatorID
 	if rc, out, errText := call(f, "addon-check", "--id", u.ID, "--plan", p.addon.ID, "--caller", caller); rc != 0 || out != "" {
 		t.Errorf("addon-check: %d %q %q", rc, out, errText)
 	}
@@ -182,7 +182,7 @@ func TestTheAddonCommands(t *testing.T) {
 	if _, got, _ := call(f, "get", "--id", u.ID); !strings.Contains(got, "profile\t"+id+"\tactive\t"+caID+"\tP2\n") {
 		t.Errorf("the user with the device: %q", got)
 	}
-	rc, _, errText := call(f, "addon-check", "--id", u.ID, "--plan", p.addon.ID, "--caller", "panel:"+viewerID)
+	rc, _, errText := call(f, "addon-check", "--id", u.ID, "--plan", p.addon.ID, "--caller", "person:"+viewerID)
 	if rc != 4 || !strings.HasPrefix(errText, "REFUSED: forbidden") {
 		t.Errorf("a viewer: %d %q", rc, errText)
 	}

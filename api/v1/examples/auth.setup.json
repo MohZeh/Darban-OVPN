@@ -2,6 +2,9 @@
   "request": {
     "verb": "auth.setup",
     "request_id": "r-auth.setup",
+    "program": {
+      "key": "drbp_(the key of the program)"
+    },
     "params": {
       "code": "Hq4vN8pX2kLm7tRz",
       "password": "a long new passphrase",

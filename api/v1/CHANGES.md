@@ -293,3 +293,24 @@ the contract only grows (README.md).
 - `users.add_days`, `users.add_volume`, `users.expiring` and `profiles.download` have handlers now (#134); they were in
   the contract without one. `CertificateEnd` has one more field, `user`: the ID of the user who holds the certificate,
   empty when none does. No code is added, and no request changes.
+- #134 part 1 (G24), every program has a key of its own. Until now the interface knew one caller besides root. Programs are
+  services, which act for themselves, and consoles, which persons sign in through (docs/design/program-access.md).
+  - The frame has `program`, with the `key` of the program. **Every request over the socket needs it**, and root over sudo
+    sends none. The owner makes the key with `programs.add`, or root with `darban-core programs add`.
+  - Added verbs, with their types: `programs.list`, `programs.get`, `programs.add`, `programs.set_access`,
+    `programs.new_key`, `programs.disable`, `programs.enable` and `programs.remove`, for the owner and root. `add`,
+    `set_access`, `new_key` and `remove` need the password again. The key is in the answer of `add` and `new_key` only, and is
+    not kept for a retry.
+  - Added codes: `program_refused` (DRB-AUTH-308), for no key, a wrong one, or one of a program that is disabled or removed;
+    and `program_not_allowed` (DRB-AUTH-309), when the kind, the scopes or the reach of the program do not allow the verb.
+    `channel_not_allowed` (DRB-AUTH-302) is retired: each program has scopes of its own, in place of one ceiling for all.
+  - A console that sends a verb without a session gets `program_not_allowed`, where it was `bad_request`.
+  - A session works only through the console it was opened through, and ends when that console is disabled, removed or given a
+    new key.
+  - `hello` and `whoami` have `program`, the program that asks: its name, kind, scopes and reach, never its key. For a service,
+    `whoami` has no `person`, and `role` is empty.
+  - `hello` lists the same verbs as `whoami`. Until now it left out those that need the password again.
+  - An audit entry has `program`, the ID, and `audit.list` filters by it. Its `channel` is `root`, `person`, `program`, or `-`
+    when the program was not known. The `actor` of a job may be `program:ID`.
+  - `persons.add` and `persons.add_owner` take `setup_code`, where the name was `setup_link`: the core gives a one-time code,
+    and knows no page it could link to. The answer has `setup`, as before.

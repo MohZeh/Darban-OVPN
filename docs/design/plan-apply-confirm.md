@@ -3,7 +3,7 @@
 A change of the server's settings can leave OpenVPN running and still cut the owner off: a provider's firewall that
 blocks the new port, a network the owner's own clients cannot route. The menu rolls a change back only when OpenVPN does
 not come back. G16 (#123) adds the other half: a change made through `darban settings` stays only when a person says it
-works, within 120 seconds; without that word it is rolled back, whatever happens meanwhile to the panel, the VPN, the
+works, within 120 seconds; without that word it is rolled back, whatever happens meanwhile to the program that asked, the VPN, the
 SSH session or the server itself. The code is `lib/darban/change.sh`; the verbs `settings.plan`, `settings.apply`,
 `settings.confirm` and `settings.pending` of api/v1 are wired to it in G8b.
 
@@ -53,7 +53,7 @@ four and gives a word for each that cannot be chosen: `not_set`, `missing`, `unr
 `wrong_address`, `not_trusted`, `none_here` or `no_address`; `settings.get` hands these on. Choosing the source in use
 again is a change when it was renewed there, and nothing to change otherwise.
 
-**The interface takes no path and shows none**, to nobody: an account of the panel must not be able to make root open a
+**The interface takes no path and shows none**, to nobody: a person must not be able to make root open a
 file of its choice. The two paths of `own` are in `/etc/darban/link-cert/own`, a line each, mode 0600. Only the menu
 writes it, after the links took the files. It stays when the links move to another certificate, so `own` can bring the
 files back, as they are then. A server whose owner gave files before this version gets it once, when the pair that came
@@ -169,7 +169,7 @@ The outcome is written before the pending record is removed, so a crash between 
 known: the next rollback or boot finds `confirmed` and only removes the record, never rolling a confirmed change back.
 For `link_cert=letsencrypt` it also sets certbot's hook, as the confirm does between the two.
 
-**Confirmation is a person's act.** Only `darban settings confirm`, which a person runs, or the panel sends for a person
+**Confirmation is a person's act.** Only `darban settings confirm`, which a person runs, or a program sends for a person
 who pressed the button (G8b), writes `confirmed`. Nothing in this tool confirms by itself: not OpenVPN coming back, not a
 check of health, not the boot. A test reads `lib/darban/change.sh` and finds the confirm called by no other function.
 

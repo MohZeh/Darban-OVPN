@@ -14,7 +14,7 @@ import (
 	"unicode/utf8"
 )
 
-// The rules of a password, which the core keeps whatever the panel checks.
+// The rules of a password, which the core keeps whatever the console checks.
 const (
 	MinPassword = 10
 	MaxPassword = 128

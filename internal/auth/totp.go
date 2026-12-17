@@ -71,7 +71,7 @@ func checkCode(secret, code string, now time.Time, after int64) (int64, bool) {
 	return found, found != 0
 }
 
-// totpURI is what the panel draws the QR code of: the otpauth link authenticator apps read.
+// totpURI is what the console draws the QR code of: the otpauth link authenticator apps read.
 func totpURI(secret, label string) string {
 	query := url.Values{"secret": {secret}, "issuer": {totpIssuer}, "algorithm": {"SHA1"},
 		"digits": {fmt.Sprint(totpDigits)}, "period": {fmt.Sprint(totpPeriod)}}

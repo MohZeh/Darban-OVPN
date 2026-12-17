@@ -4,7 +4,7 @@ This folder is the contract of Darban's machine interface: the types of every re
 error codes, and one example of each verb. It holds no handler. The interface that answers with these types is
 `darban-core api` (G8b, #112; the verbs in G8c, #148).
 
-The web panel imports the Go package `github.com/MohZeh/Darban-VPN/api/v1` and pins a commit of this repository
+A program written in Go imports the Go package `github.com/MohZeh/Darban-VPN/api/v1` and pins a commit of this repository
 until `v1.1.0`, then the tag.
 
 ## Stability rule
@@ -12,8 +12,8 @@ until `v1.1.0`, then the tag.
 Decided by the owner on 2026-12-06:
 
 - **Until `v1.1.0`,** an existing field, type or verb may still change. Each change is written in
-  [CHANGES.md](CHANGES.md), with its date and the reason. The core decides, and every program that connects (a web panel, a
-  bot) follows it; no change waits for one of them (the owner, 2026-12-16).
+  [CHANGES.md](CHANGES.md), with its date and the reason. The core decides, and every program that connects follows it;
+  no change waits for one of them (the owner, 2026-12-16).
 - **An error code is never reused,** before or after `v1.1.0`. A code never changes its name, a row of the table is
   never removed, and a number is never used again. The table only grows.
 - **From `v1.1.0` on,** nothing that exists changes: no field, type, verb, name or meaning. The contract only grows,
@@ -32,9 +32,13 @@ One request is one JSON document (`Request`), and it gets one answer (`Response`
 - `verb` names the verb and `params` holds its parameters, of the type `Lookup(verb).Params` gives (`{}` when it
   has none).
 - `request_id` makes a retried request act once.
-- Who asks comes from the way in. The panel adds `session` (the core session token, the channel and the address
-  from its own connection). Root over `sudo` sends none. A request cannot name who asks: `actor` is an unknown key.
-- `recheck` is the password again, with the current code when the person's TOTP is on, for the six verbs that need
+- `program` holds the key of the program that asks. Every request over the socket has it. The owner makes a program, and is
+  shown its key once. A service, such as a shop or a bot, acts for itself and sends nothing more. A console, which
+  persons sign in through, adds `session` (the core session token, the channel and the address from its own connection).
+  Root over `sudo` sends neither. A request cannot name who asks: `actor` is an unknown key.
+- A program asks `hello` what it is, and which verbs it may use. [Programs and their keys](../../docs/design/program-access.md)
+  has the kinds, the scopes and the reach.
+- `recheck` is the password again, with the current code when the person's TOTP is on, for the ten verbs that need
   it. No request has a field that says the password was checked; only the core decides that.
 - No request carries the state of the server as the caller sees it. The core reads it under its lock every time.
   `if_version` is only a precondition: the change is refused with `version_conflict` when the object changed.

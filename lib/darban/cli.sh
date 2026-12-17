@@ -57,8 +57,8 @@ what would be put back, and changes nothing. For a file on this server: darban r
 it needs --json. It keeps nothing on the server and makes no share: to keep a file, use "profile share".
 "update list" says which version is installed, which newer one the official release offers, and which one an update kept for
 going back. It asks GitHub at most once an hour, and installs nothing: for that, darban update.
-CALLER is for the machine interface: who asked, checked again as it checked them: root (the default) or panel:PERSON, a
-person's ID.
+CALLER is for the machine interface: who asked, checked again as it checked them: root (the default), person:ID or
+program:ID.
 Exit status: 0 done, 1 failed, 2 usage, 3 done in part: the record "partial" says what is left.
 EOF
 }
@@ -128,8 +128,8 @@ cli_parse() {
     if [[ $CLI_RESET != '' && $CLI_RESET != never && $CLI_RESET != 30d ]]; then cli_bad '--reset is never or 30d.'; return 2; fi
     if [[ $CLI_START != '' && $CLI_START != first && $CLI_START != created ]]; then cli_bad '--start is first or created.'; return 2; fi
     case $CLI_PROTOCOL in auto|udp|tcp) ;; *) cli_bad '--protocol is auto, udp or tcp.'; return 2 ;; esac
-    if [[ $CLI_CALLER != '' && ! $CLI_CALLER =~ ^(root|panel:[0-9a-f]{32})$ ]]; then
-        cli_bad '--caller is root or panel:PERSON.'; return 2
+    if [[ $CLI_CALLER != '' && ! $CLI_CALLER =~ ^(root|(person|program):[0-9a-f]{32})$ ]]; then
+        cli_bad '--caller is root, person:ID or program:ID.'; return 2
     fi
     if [[ -n $CLI_LIFETIME ]]; then
         if [[ ! $CLI_LIFETIME =~ ^[0-9]{1,6}$ ]] || (( 10#$CLI_LIFETIME < 60 || 10#$CLI_LIFETIME > 604800 )); then
@@ -211,7 +211,7 @@ cli_parse() {
             (( ${#words[@]} == 1 )) || { cli_bad 'backup set-key takes the public key.'; return 2; }
             # The word is not repeated: it may be the private key, pasted by mistake.
             valid_age_key "${words[0]}" || { cli_bad 'backup set-key takes a public key of age: age1 and 58 more letters and digits. Never give the private key.'; return 2; }
-            case $CLI_CALLER in ''|root|panel:*) ;; *) cli_bad 'The backup key is set by root or from the panel.'; return 2 ;; esac
+            case $CLI_CALLER in ''|root|person:*) ;; *) cli_bad 'The backup key is set by root or a person.'; return 2 ;; esac
             CLI_REF=${words[0]} ;;
         'backup preview')
             cli_allow ca-fingerprint || return 2
@@ -448,8 +448,8 @@ cli_do_profile_end_link() {
 }
 cli_do_backup_set_key() {
     local who=root
-    if [[ $CLI_CALLER == panel:* ]]; then
-        who=person:${CLI_CALLER#panel:}
+    if [[ $CLI_CALLER == person:* ]]; then
+        who=$CLI_CALLER
         # The audit names the person too: this process is root's, with no sudo user (audit, lib/ui.sh).
         DARBAN_JOB_ACTOR=$who
     fi

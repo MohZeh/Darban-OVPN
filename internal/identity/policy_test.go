@@ -19,6 +19,9 @@ var classes = map[string][]string{
 		"backup.download_part", "backup.set_key",
 		"restore.upload_part", "restore.upload", "restore.preview", "restore.run", "restore.resume", "restore.rollback", "update.run",
 		"update.rollback"},
+	// Owners only, and root: the programs.
+	"owner-root": {"programs.list", "programs.get", "programs.add", "programs.set_access", "programs.new_key", "programs.disable",
+		"programs.enable", "programs.remove"},
 	// Owners and operators only, always: the volume, duration, start and reset setters and the group actions among them.
 	"staff": {"users.add_days", "users.add_volume", "audit.list", "audit.get", "users.renew", "users.suspend",
 		"users.resume", "groups.suspend", "groups.resume", "groups.add_days", "groups.add_volume", "settings.plan",
@@ -44,42 +47,92 @@ var rootUsers = map[string]bool{"users.addon": true, "users.suspend": true, "use
 	"profiles.rename": true, "profiles.add": true, "profiles.revoke": true, "profiles.remove": true,
 	"plans.list": true, "plans.get": true, "plans.create": true, "plans.update": true, "plans.remove": true}
 
-// personOnly is the list of the verbs only a person's own session, or root, may ever use (G8, #134): restore, sign-in
-// and account actions, every change of persons and roles, and the backup key.
-func personOnly(verb string) bool {
-	for _, prefix := range []string{"restore.", "account.", "auth.", "persons."} {
-		if strings.HasPrefix(verb, prefix) && verb != "persons.list" && verb != "persons.get" {
-			return true
-		}
-	}
-	return verb == "backup.set_key"
+// rootPrograms: root manages every program over SSH (G24), as the owner does through a console.
+func rootPrograms(verb string) bool { return strings.HasPrefix(verb, "programs.") }
+
+// marks say again, apart from the table, what a service may do with each verb (#134): those it does with what it made,
+// those that are about the whole server, and those it never does. Each verb is in exactly one, so a new one is decided here
+// too.
+var marks = map[mark][]string{
+	markOwn: {"hello", "whoami", "plans.list", "plans.get", "users.list", "users.get", "users.create", "users.rename",
+		"users.set_volume", "users.set_duration", "users.set_start", "users.set_reset", "users.add_days", "users.add_volume",
+		"users.renew", "users.suspend", "users.resume", "users.addon", "users.expiring", "profiles.rename", "profiles.add",
+		"profiles.revoke", "profiles.remove", "profiles.download", "shares.create", "shares.list", "shares.end", "sessions.list",
+		"sessions.end", "events.since", "usage.user"},
+	markWhole: {"status", "jobs.list", "jobs.get", "settings.plan", "settings.apply", "settings.confirm", "settings.pending",
+		"settings.get", "settings.set", "cert.get", "dns.lists", "dns.refresh", "geo.refresh", "plans.create", "plans.update",
+		"plans.remove", "audit.list", "audit.get", "backup.now", "backup.list", "update.list", "update.run", "update.rollback",
+		"crl.fix", "usage.server", "overview.addresses", "overview.attention", "overview.health"},
+	markNone: {"auth.setup", "auth.login", "auth.logout", "account.sessions", "account.sessions_end", "account.password",
+		"account.totp_enroll", "account.totp_confirm", "account.totp_disable", "persons.list", "persons.get", "persons.add",
+		"persons.set_role", "persons.disable", "persons.remove", "persons.add_owner", "persons.reset_password",
+		"persons.reset_2fa", "programs.list", "programs.get", "programs.add", "programs.set_access", "programs.new_key",
+		"programs.disable", "programs.enable", "programs.remove", "groups.suspend", "groups.resume", "groups.add_days",
+		"groups.add_volume", "backup.set_key", "backup.download", "backup.download_part", "restore.upload_part",
+		"restore.upload", "restore.preview", "restore.run", "restore.resume", "restore.rollback"},
 }
 
-// TestTheVerbsOnlyAPersonMayUse: the table marks exactly these verbs "person-only", before #134 enforces it.
-func TestTheVerbsOnlyAPersonMayUse(t *testing.T) {
-	marked := 0
-	for _, row := range table {
-		if row.personOnly != personOnly(row.name) {
-			t.Errorf("%s: person-only is %v", row.name, row.personOnly)
-		}
-		if row.personOnly {
-			marked++
+// Every verb × a service of each reach, with and without the verb's scope, and a console that asks for itself.
+func TestWhatAServiceMayDo(t *testing.T) {
+	named := map[string]mark{}
+	for m, verbs := range marks {
+		for _, verb := range verbs {
+			if earlier, twice := named[verb]; twice {
+				t.Errorf("%s is marked %q and %q", verb, earlier, m)
+			}
+			named[verb] = m
 		}
 	}
-	if marked != 23 {
-		t.Errorf("%d verbs are person-only, want 23", marked)
+	if len(named) != len(table) {
+		t.Errorf("%d verbs are marked here, %d are in the table", len(named), len(table))
+	}
+	for _, row := range table {
+		m, ok := named[row.name]
+		if !ok || row.service != m {
+			t.Errorf("%s is marked %q in the table, and %q here (%v)", row.name, row.service, m, ok)
+			continue
+		}
+		var others []Scope
+		for _, sc := range Scopes {
+			if sc != row.scope {
+				others = append(others, sc)
+			}
+		}
+		for _, c := range []struct {
+			name string
+			p    Program
+			want Access
+		}{
+			{"own", Program{Kind: Service, Scopes: Scopes, Reach: ReachOwn}, map[mark]Access{markOwn: Own}[m]},
+			{"all", Program{Kind: Service, Scopes: Scopes, Reach: ReachAll}, map[mark]Access{markOwn: All, markWhole: All}[m]},
+			{"own with its scope alone", Program{Kind: Service, Scopes: []Scope{row.scope}, Reach: ReachOwn}, map[mark]Access{markOwn: Own}[m]},
+			{"all without the scope", Program{Kind: Service, Scopes: others, Reach: ReachAll}, None},
+			{"own without the scope", Program{Kind: Service, Scopes: others, Reach: ReachOwn}, None},
+			{"no reach", Program{Kind: Service, Scopes: Scopes}, None},
+			{"a console", Program{Kind: Console, Scopes: Scopes}, None},
+			{"no kind", Program{Scopes: Scopes, Reach: ReachAll}, None},
+		} {
+			got, scope, err := c.p.policy(row.name)
+			if got != c.want || (err == nil) != (c.want != None) || err != nil && !errors.Is(err, ErrProgramNotAllowed) ||
+				err == nil && scope != row.scope {
+				t.Errorf("%s, %s: got %v, %q, %v; want %v", c.name, row.name, got, scope, err, c.want)
+			}
+		}
+	}
+	if _, _, err := (&Program{Kind: Service, Scopes: Scopes, Reach: ReachAll}).policy("users.delete_all"); !errors.Is(err, ErrUnknownVerb) {
+		t.Errorf("an unknown verb: %v", err)
 	}
 }
 
 // want is the answer the classes give: root is the empty role.
 func want(class string, role Role, verb string, ch Channel) Access {
 	if ch == Root {
-		if role == "" && (class == "root" || class == "staff-read-root" || rootUsers[verb]) {
+		if role == "" && (class == "root" || class == "staff-read-root" || class == "owner-root" || rootUsers[verb]) {
 			return All
 		}
 		return None
 	}
-	if ch != Panel || role == "" {
+	if ch != ByPerson || role == "" {
 		return None
 	}
 	in := func(roles ...Role) bool {
@@ -95,7 +148,7 @@ func want(class string, role Role, verb string, ch Channel) Access {
 		if in(Owner, Operator) {
 			return All
 		}
-	case "owner":
+	case "owner", "owner-root":
 		if in(Owner) {
 			return All
 		}
@@ -128,7 +181,7 @@ func TestTheTableNamesEveryVerbOnce(t *testing.T) {
 // TestEveryRoleVerbAndChannel is the table of tests of every role × verb × channel.
 func TestEveryRoleVerbAndChannel(t *testing.T) {
 	roles := []Role{"", Owner, Operator, Viewer, "admin"}
-	channels := []Channel{Root, Panel, "web"}
+	channels := []Channel{Root, ByPerson, ByProgram, "web"}
 	for class, verbs := range classes {
 		for _, verb := range verbs {
 			for _, role := range roles {
@@ -161,6 +214,9 @@ func TestRulesOfTheTable(t *testing.T) {
 			if role == Viewer && row.scope != ScopeRead && !self(row.name) {
 				t.Errorf("a viewer only reads, and %s is of the scope %s", row.name, row.scope)
 			}
+			if role != Owner && strings.HasPrefix(row.name, "programs.") {
+				t.Errorf("only an owner manages programs, not %s through %s", role, row.name)
+			}
 			if role != Owner && strings.HasPrefix(row.name, "persons.") && row.scope != ScopeRead {
 				t.Errorf("only an owner changes persons and roles, not %s through %s", role, row.name)
 			}
@@ -170,8 +226,8 @@ func TestRulesOfTheTable(t *testing.T) {
 				t.Errorf("%s is for owners and operators only, not %s", row.name, role)
 			}
 		}
-		if row.root && !strings.HasPrefix(row.name, "persons.") && !rootUsers[row.name] {
-			t.Errorf("root's commands over SSH are the persons' and the users', not %s", row.name)
+		if row.root && !strings.HasPrefix(row.name, "persons.") && !rootUsers[row.name] && !rootPrograms(row.name) {
+			t.Errorf("root's commands over SSH are the persons', the programs' and the users', not %s", row.name)
 		}
 	}
 	// The password again, with the current code when TOTP is on, for exactly these (#126); every other verb needs
@@ -184,14 +240,14 @@ func TestRulesOfTheTable(t *testing.T) {
 	}
 	sort.Strings(rechecked)
 	if got, want := strings.Join(rechecked, " "), "account.password account.totp_disable account.totp_enroll "+
-		"backup.set_key persons.add persons.remove"; got != want {
+		"backup.set_key persons.add persons.remove programs.add programs.new_key programs.remove programs.set_access"; got != want {
 		t.Errorf("the verbs that need the password again are %q, want %q", got, want)
 	}
-	if _, _, err := policy(Owner, "persons.set_role", Panel); err != nil {
-		t.Errorf("an owner sets a role in the panel: %v", err)
+	if _, _, err := policy(Owner, "persons.set_role", ByPerson); err != nil {
+		t.Errorf("an owner sets a role through a console: %v", err)
 	}
 	for _, role := range []Role{Operator, Viewer, ""} {
-		for _, ch := range []Channel{Panel, Root} {
+		for _, ch := range []Channel{ByPerson, Root} {
 			if _, _, err := policy(role, "persons.set_role", ch); err == nil {
 				t.Errorf("%q sets a role on %s", role, ch)
 			}
@@ -200,7 +256,7 @@ func TestRulesOfTheTable(t *testing.T) {
 }
 
 func TestUnknownVerbAndChannel(t *testing.T) {
-	if _, _, err := policy(Owner, "users.delete_all", Panel); !errors.Is(err, ErrUnknownVerb) {
+	if _, _, err := policy(Owner, "users.delete_all", ByPerson); !errors.Is(err, ErrUnknownVerb) {
 		t.Errorf("an unknown verb: %v", err)
 	}
 	if _, _, err := policy(Owner, "whoami", "ssh"); !errors.Is(err, ErrForbidden) {

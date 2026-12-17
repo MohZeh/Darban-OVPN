@@ -35,6 +35,11 @@ const (
 	now      = int64(1796083200) // 2026-12-01 00:00 UTC
 	gib      = uint64(1 << 30)
 
+	consoleID = "1b3d5f7a9c2e4068a1c3e5f7092b4d6f"
+	serviceID = "8f6d4b2a0c1e4395b7d9f1a3c5e70921"
+	// No example holds a key, not even one of no program: this stands where it goes.
+	programKey = "drbp_(the key of the program)"
+
 	uploadID  = "9c1e3a5b7d94f0a2c4e6b8d0f2a4c6e8"
 	restoreID = "5e7a9c1b3d54f6a8c0e2b4d6f8a0c2e1"
 	// An unfinished restore has an ID of its own, which status gives.
@@ -68,6 +73,19 @@ var person = v1.Person{ID: personID, Name: "Reza", Role: v1.RoleOperator, Origin
 var owner = v1.Person{ID: ownerID, Name: "Owner", Role: v1.RoleOwner, Origin: serverID, Version: 2,
 	Created: now - 86400*90, HasPassword: true, TOTP: true}
 
+var console = v1.Program{ID: consoleID, Name: "Web", Kind: v1.ProgramConsole,
+	Scopes:  []string{v1.ScopeRead, v1.ScopeManage, v1.ScopeSettings, v1.ScopeNetwork, v1.ScopeAdmin},
+	Created: now - 86400*80}
+
+var service = v1.Program{ID: serviceID, Name: "Shop", Kind: v1.ProgramService,
+	Scopes: []string{v1.ScopeRead, v1.ScopeManage}, Reach: v1.ReachOwn, Created: now - 86400*30}
+
+func serviceWith(change func(*v1.Program)) v1.Program {
+	p := service
+	change(&p)
+	return p
+}
+
 var plan = v1.Plan{ID: planID, Name: "Monthly 50 GB", Kind: v1.PlanBase, Version: 1, Created: now - 86400*60,
 	Volume: 50 * gib, Duration: 30, Reset: v1.ResetNever, Start: v1.StartFirst, Profiles: 2}
 
@@ -91,14 +109,15 @@ var examples = map[string]ex{
 	"users.add_days":   {v1.UsersAddDaysParams{UserRef: v1.UserRef{User: userID, IfVersion: 7}, Days: 10}, userWith(func(u *v1.User) { u.Version, u.Duration = 8, 40 })},
 	"users.add_volume": {v1.UsersAddVolumeParams{UserRef: v1.UserRef{User: userID}, Volume: 10 * gib}, userWith(func(u *v1.User) { u.Version, u.Volume = 8, 60*gib })},
 
-	"hello": {v1.NoParams{}, v1.Hello{API: "v1", Version: "1.1.0", Verbs: []string{"hello", "status", "users.list", "whoami"}}},
+	"hello": {v1.NoParams{}, v1.Hello{API: "v1", Version: "1.1.0", Verbs: []string{"hello", "users.create", "users.list", "whoami"},
+		Program: &service}},
 	"audit.list": {v1.AuditListParams{Verb: "users.create", Page: 1}, v1.Audit{Total: 1, Page: 1, Pages: 1,
-		Entries: []v1.AuditEntry{{ID: "4d6f8a0c2e1b43d5a7c9e1f3b5d7a9c0", Time: now, Caller: "panel", Channel: "panel",
-			Person: ownerID, Role: v1.RoleOwner, Verb: "users.create", Target: userID, Status: v1.StatusOK, RequestID: "r-7c1e"}},
+		Entries: []v1.AuditEntry{{ID: "4d6f8a0c2e1b43d5a7c9e1f3b5d7a9c0", Time: now, Caller: "socket", Channel: "person",
+			Person: ownerID, Role: v1.RoleOwner, Program: consoleID, Verb: "users.create", Target: userID, Status: v1.StatusOK, RequestID: "r-7c1e"}},
 		Bans: []v1.Ban{{Channel: v1.ChannelInternet, Address: "203.0.113.9", Until: now + 3600, Bans: 2}}}},
 	"audit.get": {v1.IDParams{ID: "4d6f8a0c2e1b43d5a7c9e1f3b5d7a9c0"}, v1.AuditEntry{ID: "4d6f8a0c2e1b43d5a7c9e1f3b5d7a9c0",
-		Time: now, Caller: "panel", Channel: "panel", Person: ownerID, Role: v1.RoleOwner, Verb: "persons.set_role",
-		Target: personID, Status: v1.StatusFailed, Code: "DRB-PERS-201", RequestID: "r-9a2b"}},
+		Time: now, Caller: "socket", Channel: "person", Person: ownerID, Role: v1.RoleOwner, Program: consoleID,
+		Verb: "persons.set_role", Target: personID, Status: v1.StatusFailed, Code: "DRB-PERS-201", RequestID: "r-9a2b"}},
 	"events.since": {v1.EventsSinceParams{Since: 1041, Limit: 100}, v1.Events{Next: 1043, Events: []v1.Event{
 		{Seq: 1042, Time: now, Kind: "connected", Node: v1.NodeLocal, Engine: v1.EngineOpenVPN, User: userID, Profile: profile1},
 		{Seq: 1043, Time: now + 60, Kind: "settings_rolled_back", Node: v1.NodeLocal, Engine: v1.EngineOpenVPN, Detail: "port"}}}},
@@ -181,17 +200,29 @@ var examples = map[string]ex{
 	"update.rollback": {v1.NoParams{}, job},
 	"crl.fix":         {v1.NoParams{}, v1.CRLFixed{Revoked: 6, NextUpdate: now + 86400*30}},
 
-	"whoami":       {v1.NoParams{}, v1.Me{Person: &person, Role: v1.RoleOperator, Verbs: []string{"users.get", "users.list", "whoami"}}},
+	"whoami":        {v1.NoParams{}, v1.Me{Person: &person, Program: &console, Role: v1.RoleOperator, Verbs: []string{"users.get", "users.list", "whoami"}}},
+	"programs.list": {v1.NoParams{}, v1.Programs{Programs: []v1.Program{service, console}}},
+	"programs.get":  {v1.ProgramRef{Program: serviceID}, service},
+	"programs.add": {v1.ProgramsAddParams{Name: "Shop", Kind: v1.ProgramService, Scopes: service.Scopes, Reach: v1.ReachOwn},
+		v1.ProgramKeyed{Program: service, Key: programKey}},
+	"programs.set_access": {v1.ProgramsSetAccessParams{ProgramRef: v1.ProgramRef{Program: serviceID},
+		Scopes: []string{v1.ScopeRead}, Reach: v1.ReachAll},
+		serviceWith(func(p *v1.Program) { p.Scopes, p.Reach = []string{v1.ScopeRead}, v1.ReachAll })},
+	"programs.new_key": {v1.ProgramRef{Program: serviceID}, v1.ProgramKeyed{Program: service, Key: programKey}},
+	"programs.disable": {v1.ProgramRef{Program: serviceID}, serviceWith(func(p *v1.Program) { p.Disabled = true })},
+	"programs.enable":  {v1.ProgramRef{Program: serviceID}, service},
+	"programs.remove":  {v1.ProgramRef{Program: serviceID}, v1.Removed{ID: serviceID}},
+
 	"persons.list": {v1.NoParams{}, v1.Persons{Persons: []v1.Person{owner, person}}},
 	"persons.get":  {v1.PersonRef{Person: personID}, person},
-	"persons.add": {v1.PersonsAddParams{Name: "Reza", Role: v1.RoleOperator, SetupLink: true},
+	"persons.add": {v1.PersonsAddParams{Name: "Reza", Role: v1.RoleOperator, SetupCode: true},
 		v1.PersonAdded{Person: v1.Person{ID: personID, Name: "Reza", Role: v1.RoleOperator, Origin: serverID, Version: 1, Created: now},
 			Setup: &v1.SetupCode{Code: "Zt7kQ2mW9xRb4nVc", Expires: now + 3600}}},
 	"persons.set_role": {v1.PersonsSetRoleParams{PersonRef: v1.PersonRef{Person: personID, IfVersion: 3}, Role: v1.RoleViewer},
 		func() v1.Person { p := person; p.Role, p.Version = v1.RoleViewer, 4; return p }()},
 	"persons.disable": {v1.PersonRef{Person: personID}, func() v1.Person { p := person; p.Disabled, p.Version = true, 4; return p }()},
 	"persons.remove":  {v1.PersonRef{Person: personID}, v1.Removed{ID: personID}},
-	"persons.add_owner": {v1.PersonsAddOwnerParams{Name: "Owner", SetupLink: true},
+	"persons.add_owner": {v1.PersonsAddOwnerParams{Name: "Owner", SetupCode: true},
 		v1.PersonAdded{Person: v1.Person{ID: ownerID, Name: "Owner", Role: v1.RoleOwner, Origin: serverID, Version: 1, Created: now},
 			Setup: &v1.SetupCode{Code: "Hq4vN8pX2kLm7tRz", Expires: now + 3600}}},
 	"persons.reset_password": {v1.PersonsResetPasswordParams{Person: ownerID, Password: "a long new passphrase"}, v1.Done{}},
@@ -281,12 +312,15 @@ func groupOK(users ...string) v1.GroupResult {
 	return r
 }
 
-// rootOnly are the verbs of root alone, over SSH. Every other verb's example comes from the panel, with a session.
+// rootOnly are the verbs of root alone, over SSH, and byService those whose example is a service's. Every other verb's
+// example comes through a console, with a session.
 var (
-	rootOnly = map[string]bool{"persons.add_owner": true, "persons.reset_password": true, "persons.reset_2fa": true}
+	byService = map[string]bool{"hello": true}
+	rootOnly  = map[string]bool{"persons.add_owner": true, "persons.reset_password": true, "persons.reset_2fa": true}
 	// recheck are identity.NeedsRecheck's verbs; a test of api/v1 holds the examples to it.
 	recheck = map[string]bool{"account.password": true, "account.totp_enroll": true, "account.totp_disable": true,
-		"persons.add": true, "persons.remove": true, "backup.set_key": true}
+		"persons.add": true, "persons.remove": true, "backup.set_key": true, "programs.add": true, "programs.set_access": true,
+		"programs.new_key": true, "programs.remove": true}
 )
 
 func raw(v any) json.RawMessage {
@@ -299,8 +333,11 @@ func raw(v any) json.RawMessage {
 
 func request(name string, params any) v1.Request {
 	req := v1.Request{Verb: name, RequestID: "r-" + name, Params: raw(params)}
+	if !rootOnly[name] {
+		req.Program = &v1.ProgramKey{Key: programKey}
+	}
 	switch {
-	case rootOnly[name]:
+	case rootOnly[name] || byService[name]:
 	case name == "auth.login" || name == "auth.setup":
 	default:
 		req.Session = &v1.Session{Token: granted.Token, Channel: v1.ChannelVPN, Address: "10.8.0.2"}
@@ -359,5 +396,10 @@ func main() {
 	write(filepath.Join("examples", "frame", "banned.json"), v1.Example{Request: bannedReq,
 		Response: v1.Response{RequestID: bannedReq.RequestID, Status: v1.StatusFailed, Error: "address_banned",
 			Code: "DRB-AUTH-306", Until: now + 3600}})
+	refused := v1.Request{Verb: "settings.set", RequestID: "r-settings.set", Program: &v1.ProgramKey{Key: programKey},
+		Params: raw(v1.SettingsSetParams{Changes: []v1.SettingValue{{Key: "link_hours", Value: "48"}}})}
+	write(filepath.Join("examples", "frame", "not-allowed.json"), v1.Example{Request: refused,
+		Response: v1.Response{RequestID: refused.RequestID, Status: v1.StatusFailed, Error: "program_not_allowed",
+			Code: "DRB-AUTH-309", Detail: "settings.set needs the scope settings, which the program does not have"}})
 	fmt.Println(len(names), "verbs")
 }

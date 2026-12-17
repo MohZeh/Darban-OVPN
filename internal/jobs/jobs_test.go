@@ -306,7 +306,7 @@ func TestAJobAsksForTheInstalledGeneration(t *testing.T) {
 
 func TestTheActorsOfAJob(t *testing.T) {
 	s := store(t)
-	for _, actor := range []string{"person:0b8e4f2a", "root", "alice"} {
+	for _, actor := range []string{"person:0b8e4f2a", "program:0b8e4f2a", "root", "alice"} {
 		j, err := s.New("geo.refresh", actor, "", 1)
 		if err != nil || j.API().Actor != actor {
 			t.Fatalf("%s: %+v, %v", actor, j, err)
@@ -315,7 +315,7 @@ func TestTheActorsOfAJob(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, actor := range []string{"", "person:", "a b", "web:1", "service:x"} {
+	for _, actor := range []string{"", "person:", "program:", "a b", "web:1", "service:x"} {
 		if _, err := s.New("geo.refresh", actor, "", 1); err == nil {
 			t.Errorf("%q was taken as an actor", actor)
 		}

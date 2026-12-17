@@ -12,6 +12,7 @@ import (
 
 	"github.com/MohZeh/Darban-VPN/internal/identity"
 	"github.com/MohZeh/Darban-VPN/internal/ledger"
+	"github.com/MohZeh/Darban-VPN/internal/programs"
 )
 
 const (
@@ -28,33 +29,18 @@ func TestMain(m *testing.M) {
 
 var root = identity.Request{Channel: identity.Root}
 
-// bans records what the service asks of the firewall.
-type bans struct{ banned, lifted []string }
-
-func (b *bans) Ban(ch Channel, addr netip.Addr, until time.Time) error {
-	b.banned = append(b.banned, string(ch)+" "+addr.String())
-	return nil
-}
-
-func (b *bans) Unban(ch Channel, addr netip.Addr) error {
-	b.lifted = append(b.lifted, string(ch)+" "+addr.String())
-	return nil
-}
-
 // fixture is a service in a folder of its own, with a clock the test moves.
 type fixture struct {
 	*Service
-	now      time.Time
-	firewall *bans
-	entries  []Entry
+	now     time.Time
+	entries []Entry
 }
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
-	f := &fixture{now: time.Unix(1_800_000_000, 0), firewall: &bans{}}
+	f := &fixture{now: time.Unix(1_800_000_000, 0)}
 	f.Service = New(filepath.Join(t.TempDir(), "varlib", "identity.json"))
 	f.Now = func() time.Time { return f.now }
-	f.Firewall = f.firewall
 	f.Record = func(e Entry) { f.entries = append(f.entries, e) }
 	f.Identity.Origin = func() (string, error) { return origin, nil }
 	return f
@@ -83,7 +69,7 @@ func (f *fixture) person(t *testing.T, owner Granted, role identity.Role) Grante
 	if err != nil {
 		t.Fatalf("recheck: %v", err)
 	}
-	_, code, err := f.Identity.Add(cur.Request, identity.NewPerson{Name: string(role), Role: role, SetupLink: true})
+	_, code, err := f.Identity.Add(cur.Request, identity.NewPerson{Name: string(role), Role: role, SetupCode: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +128,7 @@ func TestNothingBeforeTheFirstSignIn(t *testing.T) {
 }
 
 // The first sign-in link works once, and only in its 30 minutes; a weak password does not use it up.
-func TestSetupLinkWorksOnce(t *testing.T) {
+func TestSetupCodeWorksOnce(t *testing.T) {
 	f := newFixture(t)
 	p, code, err := f.Identity.AddOwner(root, "Owner", "", true)
 	if err != nil {
@@ -266,23 +252,23 @@ func TestSignInRacesAReset(t *testing.T) {
 	const next = "amber lantern 7 field"
 
 	// verify, then the reset (the directory, then the end of the sessions), then open.
-	seen, err := f.verify(Local, addr, g.Person, password, "")
+	seen, err := f.verify(Local, addr, g.Person, "", password, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := f.Identity.ResetPassword(root, g.Person, next); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.sessions().open(g.Person, Local, addr, seen, f.credentials); !errors.Is(err, ErrSignIn) {
+	if _, err := f.sessions().open(g.Person, "", Local, addr, seen, f.credentials, f.console); !errors.Is(err, ErrSignIn) {
 		t.Errorf("a session opened after the reset: %v", err)
 	}
 
 	// verify, open, then a reset whose end of the sessions never ran (it stopped between the two steps).
-	seen, err = f.verify(Local, addr, g.Person, next, "")
+	seen, err = f.verify(Local, addr, g.Person, "", next, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	late, err := f.sessions().open(g.Person, Local, addr, seen, f.credentials)
+	late, err := f.sessions().open(g.Person, "", Local, addr, seen, f.credentials, f.console)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -438,7 +424,7 @@ func TestPasswordChange(t *testing.T) {
 	}
 }
 
-// The password again: what persons.add, persons.remove and backup.set_key need on the panel (G18 calls it).
+// The password again: what persons.add, persons.remove and backup.set_key need through a console (G18 calls it).
 func TestRecheck(t *testing.T) {
 	f := newFixture(t)
 	g := f.owner(t)
@@ -523,9 +509,6 @@ func TestWrongAttempts(t *testing.T) {
 		}
 		f.wait(want + time.Second)
 	}
-	if len(f.firewall.banned) != 9 || f.firewall.banned[0] != "internet "+far {
-		t.Errorf("the firewall was asked %v", f.firewall.banned)
-	}
 
 	// The state lives in files: another run of the core sees the ban.
 	for i := range BanAfter {
@@ -539,8 +522,8 @@ func TestWrongAttempts(t *testing.T) {
 	if list, err := again.Bans(VPN); err != nil || len(list) != 1 || list[0].Address != "10.8.0.9" {
 		t.Errorf("bans: %+v, %v", list, err)
 	}
-	if err := f.Unban(VPN, "10.8.0.9"); err != nil || len(f.firewall.lifted) != 1 {
-		t.Fatalf("unban: %v, %v", err, f.firewall.lifted)
+	if err := f.Unban(VPN, "10.8.0.9"); err != nil {
+		t.Fatalf("unban: %v", err)
 	}
 	if _, err := again.Login(Login{Person: g.Person, Password: password, Channel: VPN, Address: "10.8.0.9"}); err != nil {
 		t.Errorf("after unban: %v", err)
@@ -697,5 +680,106 @@ func TestCommandLine(t *testing.T) {
 		if rc, _, errText := call("{}", args...); rc != 2 || !strings.Contains(errText, "darban-core auth") {
 			t.Errorf("%v: %d", args, rc)
 		}
+	}
+}
+
+// A session is bound to the console it was opened through, and to the key it had then: no other console uses its token,
+// and the session ends with the console.
+func TestASessionIsOfItsConsole(t *testing.T) {
+	f := newFixture(t)
+	none := f.owner(t)
+	made := func(name string, kind identity.Kind, reach identity.Reach) string {
+		p, _, err := f.Programs.Add(root, programs.New{Name: name, Kind: kind, Scopes: identity.Scopes, Reach: reach})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.ID
+	}
+	one, two := made("One", identity.Console, ""), made("Two", identity.Console, "")
+	open := func(program string) Granted {
+		t.Helper()
+		g, err := f.Login(Login{Person: none.Person, Password: password, Channel: Local, Address: home, Program: program})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return g
+	}
+	through := func(g Granted, program string) error {
+		_, err := f.Session(Use{Token: g.Token, Channel: Local, Address: home, Program: program})
+		return err
+	}
+	a := open(one)
+	if cur, err := f.Session(Use{Token: a.Token, Channel: Local, Address: home, Program: one}); err != nil || cur.Request.Actor.Program != one {
+		t.Errorf("through its own console: %+v, %v", cur, err)
+	}
+	for name, err := range map[string]error{"another console": through(a, two), "no console": through(a, ""),
+		"a session of no console": through(none, one)} {
+		if !errors.Is(err, ErrSession) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if err := through(a, one); err != nil {
+		t.Errorf("the session ended with a use through another: %v", err)
+	}
+
+	ends := map[string]func(id string) error{
+		"disable": func(id string) error { _, err := f.Programs.Disable(root, id); return err },
+		"new key": func(id string) error { _, _, err := f.Programs.NewKey(root, id); return err },
+		"remove":  func(id string) error { return f.Programs.Remove(root, id) },
+	}
+	for name, end := range ends {
+		id := made("With "+name, identity.Console, "")
+		g := open(id)
+		// A change whose end of the sessions never ran is enough: the session is asked about its console each time.
+		sessions := f.Programs.Sessions
+		f.Programs.Sessions = nil
+		if err := end(id); err != nil {
+			t.Fatal(err)
+		}
+		f.Programs.Sessions = sessions
+		if err := through(g, id); !errors.Is(err, ErrSession) {
+			t.Errorf("%s, with the sessions not ended: %v", name, err)
+		}
+	}
+	for name, end := range ends {
+		id := made("And "+name, identity.Console, "")
+		open(id)
+		if err := end(id); err != nil {
+			t.Fatal(err)
+		}
+		if data, err := os.ReadFile(filepath.Join(f.Dir, SessionsFile)); err != nil || strings.Contains(string(data), id) {
+			t.Errorf("%s left a session: %v", name, err)
+		}
+	}
+	if err := through(a, one); err != nil {
+		t.Errorf("the session of another console ended: %v", err)
+	}
+	if err := through(none, ""); err != nil {
+		t.Errorf("root's own session ended: %v", err)
+	}
+}
+
+// Nobody signs in through a service, through a console that is disabled, or through one that is not there.
+func TestNoSignInThroughAnyOtherProgram(t *testing.T) {
+	f := newFixture(t)
+	g := f.owner(t)
+	shop, _, err := f.Programs.Add(root, programs.New{Name: "Shop", Kind: identity.Service, Scopes: identity.Scopes, Reach: identity.ReachAll})
+	if err != nil {
+		t.Fatal(err)
+	}
+	off, _, err := f.Programs.Add(root, programs.New{Name: "Off", Kind: identity.Console, Scopes: identity.Scopes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Programs.Disable(root, off.ID); err != nil {
+		t.Fatal(err)
+	}
+	for name, id := range map[string]string{"a service": shop.ID, "a disabled console": off.ID, "none": strings.Repeat("a", 32)} {
+		if got, err := f.Login(Login{Person: g.Person, Password: password, Channel: Local, Address: home, Program: id}); err == nil {
+			t.Errorf("%s: signed in: %+v", name, got)
+		}
+	}
+	if data, err := os.ReadFile(filepath.Join(f.Dir, SessionsFile)); err != nil || strings.Contains(string(data), `"program"`) {
+		t.Errorf("a session was opened: %v, %s", err, data)
 	}
 }

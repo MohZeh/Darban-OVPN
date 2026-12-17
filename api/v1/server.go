@@ -65,6 +65,7 @@ const FileTypeOVPN = "ovpn"
 // AuditListParams are audit.list's filters, each "" or 0 for any, and a page.
 type AuditListParams struct {
 	Person  string `json:"person,omitempty"`
+	Program string `json:"program,omitempty"`
 	Verb    string `json:"verb,omitempty"`
 	Code    string `json:"code,omitempty"`
 	Channel string `json:"channel,omitempty"`
@@ -74,8 +75,9 @@ type AuditListParams struct {
 	PerPage int    `json:"per_page,omitempty"`
 }
 
-// AuditEntry is one request: caller, channel, person, the role at that time, verb, target, result and time. Never
-// a link or a token. Code is "" for ok.
+// AuditEntry is one request: caller (sudo or socket), channel (root, person, program, or "-" when the program was not
+// known), person, the role at that time, the program's ID, verb, target, result and time. Never a link, a token or a key.
+// Code is "" for ok.
 type AuditEntry struct {
 	ID        string `json:"id"`
 	Time      int64  `json:"time"`
@@ -83,6 +85,7 @@ type AuditEntry struct {
 	Channel   string `json:"channel"`
 	Person    string `json:"person,omitempty"`
 	Role      string `json:"role,omitempty"`
+	Program   string `json:"program,omitempty"`
 	Verb      string `json:"verb"`
 	Target    string `json:"target,omitempty"`
 	Status    Status `json:"status"`
@@ -90,7 +93,7 @@ type AuditEntry struct {
 	RequestID string `json:"request_id,omitempty"`
 }
 
-// Ban is an address the panel's sign-in banned, read-only here (G34 holds it).
+// Ban is an address the sign-in of persons banned, read-only here.
 type Ban struct {
 	Channel string `json:"channel"`
 	Address string `json:"address"`

@@ -33,7 +33,7 @@ func TestDaysAndVolumeAreAddedToOneUser(t *testing.T) {
 	} {
 		params := fmt.Sprintf(`{"user":%q,%s}`, srv.sara, c.field)
 		srv.answer = doc(c.command[0]+" "+c.command[1], "ok", 0, "null", "")
-		resp := srv.panel(srv.mine, c.verb, params)
+		resp := srv.as(srv.mine, c.verb, params)
 		var got v1.User
 		result(t, resp, &got)
 		if resp.Status != v1.StatusOK || got.ID != srv.sara || !slices.Equal(last(), c.command) {
@@ -41,25 +41,25 @@ func TestDaysAndVolumeAreAddedToOneUser(t *testing.T) {
 		}
 		srv.answer = doc("user "+c.command[1], "partial", 3, "error",
 			`{"kind":"partial","fields":{"what":"user","id":"`+srv.sara+`","detail":"not all of it"}}`)
-		if resp := srv.panel(srv.mine, c.verb, params); resp.Status != v1.StatusPartial || len(resp.Partial) != 1 {
+		if resp := srv.as(srv.mine, c.verb, params); resp.Status != v1.StatusPartial || len(resp.Partial) != 1 {
 			t.Errorf("%s partial: %+v", c.verb, resp)
 		}
 		srv.answer = doc("user "+c.command[1], "failed", 1, "invalid", "")
-		if resp := srv.panel(srv.mine, c.verb, params); resp.Status != v1.StatusFailed || resp.Error != "invalid" {
+		if resp := srv.as(srv.mine, c.verb, params); resp.Status != v1.StatusFailed || resp.Error != "invalid" {
 			t.Errorf("%s refused by darban: %+v", c.verb, resp)
 		}
 
 		before := len(srv.asked)
-		notFound(t, "another's user", srv.panel(srv.mine, c.verb, fmt.Sprintf(`{"user":%q,%s}`, srv.omid, c.field)))
-		if resp := srv.panel(viewer, c.verb, params); resp.Code != code(t, "role_forbidden") {
+		notFound(t, "another's user", srv.as(srv.mine, c.verb, fmt.Sprintf(`{"user":%q,%s}`, srv.omid, c.field)))
+		if resp := srv.as(viewer, c.verb, params); resp.Code != code(t, "role_forbidden") {
 			t.Errorf("a viewer's %s: %+v", c.verb, resp)
 		}
 		stale := fmt.Sprintf(`{"user":%q,%s,"if_version":99}`, srv.sara, c.field)
-		if resp := srv.panel(srv.mine, c.verb, stale); resp.Error != "conflict" {
+		if resp := srv.as(srv.mine, c.verb, stale); resp.Error != "conflict" {
 			t.Errorf("%s with a stale version: %+v", c.verb, resp)
 		}
 		// Omid has no limit, so there is nothing to add to.
-		if resp := srv.panel(srv.owner, c.verb, fmt.Sprintf(`{"user":%q,%s}`, srv.omid, c.field)); resp.Error != "invalid" {
+		if resp := srv.as(srv.owner, c.verb, fmt.Sprintf(`{"user":%q,%s}`, srv.omid, c.field)); resp.Error != "invalid" {
 			t.Errorf("%s with no limit: %+v", c.verb, resp)
 		}
 		if len(srv.asked) != before {
@@ -72,7 +72,7 @@ func TestDaysAndVolumeAreAddedToOneUser(t *testing.T) {
 		"users.add_volume": {`"volume":0`, fmt.Sprintf(`"volume":%d`, uint64(users.MaxVolume)+1)},
 	} {
 		for _, field := range fields {
-			if resp := srv.panel(srv.owner, verb, fmt.Sprintf(`{"user":%q,%s}`, srv.sara, field)); resp.Error != "invalid" {
+			if resp := srv.as(srv.owner, verb, fmt.Sprintf(`{"user":%q,%s}`, srv.sara, field)); resp.Error != "invalid" {
 				t.Errorf("%s %s: %+v", verb, field, resp)
 			}
 		}
@@ -104,12 +104,12 @@ func TestExpiringIsLimitedToWhatTheCallerReaches(t *testing.T) {
 		}
 		return got
 	}
-	got := read(srv.panel(srv.mine, "users.expiring", `{}`))
+	got := read(srv.as(srv.mine, "users.expiring", `{}`))
 	if len(got.Certificates) != 1 || got.Certificates[0].ID != saraProfile || got.Certificates[0].User != srv.sara ||
 		len(got.Users) != 1 || got.Users[0].ID != srv.sara || got.Users[0].Duration != 30 {
 		t.Errorf("own: %+v", got)
 	}
-	got = read(srv.panel(srv.owner, "users.expiring", `{"days":7}`))
+	got = read(srv.as(srv.owner, "users.expiring", `{"days":7}`))
 	if len(got.Certificates) != 3 || got.Certificates[1].User != srv.omid || got.Certificates[2].User != "" ||
 		len(got.Users) != 2 {
 		t.Errorf("all: %+v", got)
@@ -119,16 +119,16 @@ func TestExpiringIsLimitedToWhatTheCallerReaches(t *testing.T) {
 		t.Errorf("darban was asked %v", srv.asked)
 	}
 	for _, params := range []string{`{"days":-1}`, `{"days":36501}`} {
-		if resp := srv.panel(srv.owner, "users.expiring", params); resp.Error != "invalid" {
+		if resp := srv.as(srv.owner, "users.expiring", params); resp.Error != "invalid" {
 			t.Errorf("%s: %+v", params, resp)
 		}
 	}
 	srv.answer = doc("expiring", "failed", 1, "unavailable", `{"kind":"why","fields":{"word":"restore_unfinished"}}`)
-	if resp := srv.panel(srv.owner, "users.expiring", `{}`); resp.Error != "unavailable" {
+	if resp := srv.as(srv.owner, "users.expiring", `{}`); resp.Error != "unavailable" {
 		t.Errorf("an unfinished restore: %+v", resp)
 	}
 	srv.answer = "not a document"
-	if resp := srv.panel(srv.owner, "users.expiring", `{}`); resp.Status != v1.StatusFailed {
+	if resp := srv.as(srv.owner, "users.expiring", `{}`); resp.Status != v1.StatusFailed {
 		t.Errorf("no document: %+v", resp)
 	}
 }
@@ -170,8 +170,8 @@ func TestAProfileIsDownloadedAndKeptNowhere(t *testing.T) {
 		{params, "auto", v1.TransportUDP},
 		{fmt.Sprintf(`{"user":%q,"profile":%q,"transport":"tcp"}`, srv.sara, saraProfile), "tcp", v1.TransportTCP},
 	} {
-		resp := srv.send(Socket, v1.Request{Verb: "profiles.download", RequestID: "d-" + c.protocol,
-			Session: session(srv.mine), Params: json.RawMessage(c.params)})
+		resp := srv.by(srv.mine, v1.Request{Verb: "profiles.download", RequestID: "d-" + c.protocol,
+			Params: json.RawMessage(c.params)})
 		var got v1.ProfileFile
 		result(t, resp, &got)
 		want := v1.ProfileFile{Profile: saraProfile, Name: got.Name, Engine: v1.EngineOpenVPN, FileType: v1.FileTypeOVPN,
@@ -198,7 +198,7 @@ func TestAProfileIsDownloadedAndKeptNowhere(t *testing.T) {
 		"garbage": profileText,
 	} {
 		srv.answer = answer
-		resp := srv.panel(srv.mine, "profiles.download", params)
+		resp := srv.as(srv.mine, "profiles.download", params)
 		data, _ := json.Marshal(resp)
 		if resp.Status != v1.StatusFailed || strings.Contains(string(data), "DOWNLOAD-TEST-PRIVATE-KEY") {
 			t.Errorf("%s: %s", name, data)
@@ -206,16 +206,16 @@ func TestAProfileIsDownloadedAndKeptNowhere(t *testing.T) {
 	}
 
 	before := len(srv.asked)
-	notFound(t, "another's profile", srv.panel(srv.mine, "profiles.download",
+	notFound(t, "another's profile", srv.as(srv.mine, "profiles.download",
 		fmt.Sprintf(`{"user":%q,"profile":%q}`, srv.omid, omidProfile)))
-	notFound(t, "a profile of another user", srv.panel(srv.mine, "profiles.download",
+	notFound(t, "a profile of another user", srv.as(srv.mine, "profiles.download",
 		fmt.Sprintf(`{"user":%q,"profile":%q}`, srv.sara, omidProfile)))
-	if resp := srv.panel(srv.mine, "profiles.download",
+	if resp := srv.as(srv.mine, "profiles.download",
 		fmt.Sprintf(`{"user":%q,"profile":%q,"transport":"sctp"}`, srv.sara, saraProfile)); resp.Error != "invalid" {
 		t.Errorf("an unknown transport: %+v", resp)
 	}
 	viewer := srv.add(identity.Viewer)
-	if resp := srv.panel(viewer, "profiles.download", params); resp.Code != code(t, "role_forbidden") {
+	if resp := srv.as(viewer, "profiles.download", params); resp.Code != code(t, "role_forbidden") {
 		t.Errorf("a viewer's download: %+v", resp)
 	}
 	if len(srv.asked) != before {
@@ -245,7 +245,7 @@ func TestNoFileForWhoMayNotConnect(t *testing.T) {
 		srv := newServer(t)
 		srv.answer = downloadAnswer()
 		srv.set(srv.sara, func(u map[string]any) { c.change(srv, u) })
-		resp := srv.panel(srv.mine, "profiles.download", fmt.Sprintf(`{"user":%q,"profile":%q}`, srv.sara, saraProfile))
+		resp := srv.as(srv.mine, "profiles.download", fmt.Sprintf(`{"user":%q,"profile":%q}`, srv.sara, saraProfile))
 		if resp.Status != v1.StatusFailed || resp.Error != c.refusal || len(srv.asked) != 0 {
 			t.Errorf("%s: %+v, darban asked %v", c.name, resp, srv.asked)
 		}

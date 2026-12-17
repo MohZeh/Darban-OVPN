@@ -23,19 +23,22 @@ type Person struct {
 	TOTP        bool   `json:"totp"`
 }
 
-// Me is whoami's result: the person, or none for root, the role, and the verbs the role may use on this
-// channel, built, sorted. A program builds its menus from it.
+// Me is whoami's result: the person and the role, both empty for a service; the program that asks, itself; and the verbs
+// they may use, built, sorted. A console builds its menus from it.
 type Me struct {
-	Person *Person  `json:"person,omitempty"`
-	Role   string   `json:"role"`
-	Verbs  []string `json:"verbs"`
+	Person  *Person  `json:"person,omitempty"`
+	Program *Program `json:"program,omitempty"`
+	Role    string   `json:"role"`
+	Verbs   []string `json:"verbs"`
 }
 
-// Hello is hello's result: the contract's version, the core's, and every verb the core has built.
+// Hello is hello's result: the contract's version, the core's, the verbs the caller may use now, and the program that
+// asks, itself.
 type Hello struct {
 	API     string   `json:"api"`
 	Version string   `json:"version"`
 	Verbs   []string `json:"verbs"`
+	Program *Program `json:"program,omitempty"`
 }
 
 // Persons is persons.list's result.
@@ -49,19 +52,19 @@ type PersonRef struct {
 	IfVersion uint64 `json:"if_version,omitempty"`
 }
 
-// PersonsAddParams are persons.add's. A person added from the panel has no password: SetupLink asks for a one-time
+// PersonsAddParams are persons.add's. A person added through a console has no password: SetupCode asks for a one-time
 // first sign-in code (H7).
 type PersonsAddParams struct {
 	Name      string `json:"name"`
 	Role      string `json:"role"`
-	SetupLink bool   `json:"setup_link,omitempty"`
+	SetupCode bool   `json:"setup_code,omitempty"`
 }
 
 // PersonsAddOwnerParams are persons.add_owner's, root's over SSH: a password, or a first sign-in code.
 type PersonsAddOwnerParams struct {
 	Name      string `json:"name"`
 	Password  string `json:"password,omitempty"`
-	SetupLink bool   `json:"setup_link,omitempty"`
+	SetupCode bool   `json:"setup_code,omitempty"`
 }
 
 // SetupCode is a first sign-in code, shown once: only its hash is kept. Expires is in seconds since the epoch.
@@ -88,7 +91,7 @@ type PersonsResetPasswordParams struct {
 	Password string `json:"password"`
 }
 
-// AuthLoginParams are auth.login's. Channel and Address are the panel's own connection's; X-Forwarded-For and
+// AuthLoginParams are auth.login's. Channel and Address are the console's own connection's; X-Forwarded-For and
 // X-Real-IP are never read (H8).
 type AuthLoginParams struct {
 	Person   string `json:"person"`

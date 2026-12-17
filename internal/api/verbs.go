@@ -170,7 +170,8 @@ func (h *Host) ask(group, verb string, words ...string) ([]clijson.Record, error
 	return records, err
 }
 
-// owner is who holds a profile now, from the users' store: the user, and the person who owns that user.
+// owner is who holds a profile now, from the users' store: the user, and the program that made them, "" for the server's
+// own.
 func (h *Host) owner(profile string) (string, string, bool) {
 	u, err := h.Users.Holder(profile)
 	if err != nil {
@@ -179,13 +180,13 @@ func (h *Host) owner(profile string) (string, string, bool) {
 	return u.ID, u.Owner, true
 }
 
-// reach is whether the call reaches the objects of the user a person owns: a profile no user holds only by a caller
+// reach is whether the call reaches the objects of a user that belongs to owner: a profile no user holds only by a caller
 // that reaches every user.
-func (c *Call) reach(person string, held bool) bool {
+func (c *Call) reach(owner string, held bool) bool {
 	if !held {
 		return c.Decision.Access == identity.All
 	}
-	return c.Reaches(person)
+	return c.Reaches(owner)
 }
 
 // user is the user id, when the call reaches them; any other is not_found (H5).

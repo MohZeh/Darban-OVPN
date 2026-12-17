@@ -71,18 +71,18 @@ func TestSuspendRoles(t *testing.T) {
 	s := f.store
 	u := create(t, s, root, NewUser{Name: "Kian", Profiles: []NewProfile{{ID: cn(t)}}})
 	for _, who := range []string{ownerID, operatorID} {
-		if _, err := s.Suspend(panel(who), u.ID); err != nil {
+		if _, err := s.Suspend(byPerson(who), u.ID); err != nil {
 			t.Errorf("%s: %v", who, err)
 		}
-		if _, err := s.Resume(panel(who), u.ID); err != nil {
+		if _, err := s.Resume(byPerson(who), u.ID); err != nil {
 			t.Errorf("%s: %v", who, err)
 		}
 	}
 	for _, who := range []string{viewerID, disabledID} {
-		if _, err := s.Suspend(panel(who), u.ID); !errors.Is(err, identity.ErrForbidden) {
+		if _, err := s.Suspend(byPerson(who), u.ID); !errors.Is(err, identity.ErrForbidden) {
 			t.Errorf("%s suspends: %v", who, err)
 		}
-		if _, err := s.Resume(panel(who), u.ID); !errors.Is(err, identity.ErrForbidden) {
+		if _, err := s.Resume(byPerson(who), u.ID); !errors.Is(err, identity.ErrForbidden) {
 			t.Errorf("%s resumes: %v", who, err)
 		}
 	}

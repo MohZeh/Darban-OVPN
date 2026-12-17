@@ -71,8 +71,9 @@ type Job struct {
 	ID     string `json:"id"`
 	Kind   string `json:"kind"`
 	State  string `json:"state"`
-	// Actor is who started it: whom the machine interface accepted ("person:ID" or "root"), or for a job of the command line the user that ran sudo, or root. Gen is the generation of the install the starting
-	// process ran under (DARBAN_GEN); empty in a checkout.
+	// Actor is who started it: whom the machine interface accepted ("person:ID",
+	// "program:ID" or "root"), or for a job of the command line the user that ran sudo, or root. Gen is the generation
+	// of the install the starting process ran under (DARBAN_GEN); empty in a checkout.
 	Actor   string   `json:"actor"`
 	Gen     string   `json:"gen"`
 	Step    int      `json:"step"`
@@ -107,7 +108,7 @@ var (
 	idPattern   = regexp.MustCompile(`^[0-9a-f]{32}$`)
 	kindPattern = regexp.MustCompile(`^[a-z][a-z0-9_.]{0,31}$`)
 	// A user of the command line has no colon in their name, so none can pass for a person of the machine interface.
-	actorPattern = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_.-]{0,31}|person:[A-Za-z0-9_-]{1,64})$`)
+	actorPattern = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_.-]{0,31}|(person|program):[A-Za-z0-9_-]{1,64})$`)
 	genPattern   = regexp.MustCompile(`^[A-Za-z0-9:._-]{0,64}$`)
 	codePattern  = regexp.MustCompile(`^[a-z][a-z_]{0,31}$`)
 	factPattern  = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)

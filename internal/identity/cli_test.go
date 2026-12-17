@@ -28,9 +28,9 @@ func TestCommandLine(t *testing.T) {
 		t.Fatalf("add-owner: %d %q", rc, out)
 	}
 	id := strings.TrimSpace(strings.TrimPrefix(out, "person\t"))
-	rc, out, _ = call("", "add-owner", "--file", file, "--server-id", idFile, "--name", "Sara", "--setup-link")
+	rc, out, _ = call("", "add-owner", "--file", file, "--server-id", idFile, "--name", "Sara", "--setup-code")
 	if lines := strings.Split(strings.TrimSpace(out), "\n"); rc != 0 || len(lines) != 2 || !strings.HasPrefix(lines[1], "setup\t") {
-		t.Fatalf("add-owner --setup-link: %d %q", rc, out)
+		t.Fatalf("add-owner --setup-code: %d %q", rc, out)
 	}
 	rc, out, _ = call("", "list", "--file", file)
 	if rc != 0 || !strings.Contains(out, "person\t"+id+"\towner\tactive\tAli\n") || strings.Count(out, "\n") != 2 {
@@ -45,8 +45,8 @@ func TestCommandLine(t *testing.T) {
 	if rc, _, errOut := call("", "reset-2fa", "--file", file, "--id", strings.Repeat("e", 32)); rc != 4 || !strings.Contains(errOut, "not_found") {
 		t.Errorf("nobody: %d %q", rc, errOut)
 	}
-	for _, args := range [][]string{{}, {"list"}, {"list", "--file", file, "--id", id}, {"add-owner", "--file", file, "--name", "x", "--setup-link"},
-		{"add-owner", "--file", file, "--server-id", idFile, "--name", "x", "--setup-link", "--password-stdin"}, {"remove", "--file", file}} {
+	for _, args := range [][]string{{}, {"list"}, {"list", "--file", file, "--id", id}, {"add-owner", "--file", file, "--name", "x", "--setup-code"},
+		{"add-owner", "--file", file, "--server-id", idFile, "--name", "x", "--setup-code", "--password-stdin"}, {"remove", "--file", file}} {
 		if rc, _, _ := call("", args...); rc != 2 {
 			t.Errorf("%v: %d, want 2", args, rc)
 		}

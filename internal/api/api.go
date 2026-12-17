@@ -2,23 +2,24 @@
 // out, by one of two ways in, each a channel of internal/identity. Every request goes through one admission, in
 // one order, before any handler runs, and no handler is reached any other way (docs/design/machine-api.md):
 //
-//  1. the way in names the channel; the body never does;
-//  2. the request is parsed strictly (H2: no unknown key, no key twice, no two keys that differ only in case), and
-//     its parts must fit the way in;
+//  1. the way in: root, or the socket;
+//  2. the request is parsed strictly (H2: no unknown key, no key twice, no two keys that differ only in case), and root
+//     sends no program, session or password;
 //  3. the verb is one of the table;
-//  4. the channel is open, and the verb's scope is within its ceiling;
-//  5. the caller's rate limit;
-//  6. the verb's params, parsed strictly;
-//  7. who asks: the panel's session (with the password again, when sent), or root;
-//  8. the one check of internal/identity (H3): the person as the directory holds them now, their role, the channel,
-//     the password again, and how far they reach (all, or only their own);
-//  9. the person's rate limit;
-//  10. request_id: a retry gets the first answer, and acts once;
-//  11. the handler; what it did becomes ok, partial or failed (N30-13);
-//  12. the audit entry.
+//  4. over the socket, the program, from its key, and what its kind allows (programs.go);
+//  5. the verb's scope is one of the program's scopes;
+//  6. the rate limit: of a service, or of an address of a console;
+//  7. the verb's params, parsed strictly;
+//  8. who asks: root, the service itself, or the person of the console's session (with the password again, when sent);
+//  9. the one check of internal/identity (H3): the person as the directory holds them now and their role, or the
+//     service's mark in the table and its reach; the password again; and how far they reach (all, or only their own);
+//  10. the person's rate limit;
+//  11. request_id: a retry gets the first answer, and acts once;
+//  12. the handler; what it did becomes ok, partial or failed (N30-13);
+//  13. the audit entry.
 //
-// Nothing costly runs before step 5: no password is hashed, and no store but the frame's small ones is rewritten
-// (B4-10).
+// Nothing costly runs before step 6: no password is hashed, and no store but the frame's small ones is rewritten
+// (B4-10). Nothing about a person is looked up before step 8.
 package api
 
 import (
@@ -43,37 +44,35 @@ const (
 	DefaultJobs     = "/var/lib/darban/jobs"
 )
 
-// Way is how a request came in. It is known from the process, never from the request: the channel follows from it.
+// Way is how a request came in. It is known from the process, never from the request.
 type Way string
 
 const (
 	// Sudo is root on the server: darban-core api, run as root.
 	Sudo Way = "sudo"
-	// Socket is the web panel: one connection of darban-api.socket, from a process of the group darban-api.
+	// Socket is a program: one connection of darban-api.socket, from a process of the group darban-api. Its key says
+	// which, and the kind of that program gives the channel.
 	Socket Way = "socket"
 )
 
-// Channel is the channel of internal/identity a way in is.
-func (w Way) Channel() identity.Channel {
-	switch w {
-	case Sudo:
-		return identity.Root
-	case Socket:
-		return identity.Panel
+// channel is what the audit says of a way in before the program is known: root, or nothing yet.
+func (w Way) channel() string {
+	if w == Sudo {
+		return string(identity.Root)
 	}
-	return ""
+	return "-"
 }
 
 // Service is the frame on one server.
 type Service struct {
-	// Dir holds the frame's own stores: access.json, rate.json, requests.json and requests.key, audit.jsonl,
+	// Dir holds the frame's own stores: rate.json, requests.json and requests.key, audit.jsonl,
 	// downloads.json.
 	Dir      string
 	Identity *identity.Store
 	Auth     *auth.Service
 	Jobs     *jobs.Store
-	// Bans is audit.list's read hook for the addresses banned now. New reads those of the panel's sign-in; G34 adds
-	// those its firewall holds. Nothing of the interface lifts or sets one.
+	// Bans is audit.list's read hook for the addresses banned now. New reads those of the sign-in of persons.
+	// Nothing of the interface lifts or sets one.
 	Bans func() ([]v1.Ban, error)
 	Now  func() time.Time
 	// Host is the server the verbs of G8c act on (verbs.go).
@@ -119,14 +118,16 @@ func (s *Service) signInBans() ([]v1.Ban, error) {
 type Call struct {
 	Way  Way
 	Verb v1.Verb
-	// Request is who asks, as the check saw them: set from the way in and the session, never from the body.
+	// Program is the program the request came from, nil for root.
+	Program *identity.Program
+	// Request is who asks, as the check saw them: set from the way in, the program and the session, never from the body.
 	Request identity.Request
 	// Decision is the check's answer. Access identity.Own means the handler reaches only the caller's own objects,
 	// and one of another is not_found (Reaches).
 	Decision identity.Decision
 	// Params is a pointer to the verb's params type, decoded and validated.
 	Params any
-	// Session is the panel session's ID; Use is how it was used, for the verbs of internal/auth.
+	// Session is the console session's ID; Use is how it was used, for the verbs of internal/auth.
 	Session string
 	Use     auth.Use
 	// Gen is the generation of the install the request was admitted under, "" when there is none.
@@ -135,16 +136,17 @@ type Call struct {
 	RequestID string
 }
 
-// Reaches reports whether the call may touch an object owned by owner: always with Access All, and only the caller's
-// own with Access Own. A handler answers not_found for an object it may not reach (H5), never forbidden.
-func (c *Call) Reaches(owner string) bool {
-	switch c.Decision.Access {
-	case identity.All:
-		return true
-	case identity.Own:
-		return owner != "" && c.Decision.Person != nil && owner == c.Decision.Person.ID
+// Reaches reports whether the call may touch an object that belongs to owner (identity.Decision.Reaches). A handler
+// answers not_found for an object it may not reach (H5), never forbidden.
+func (c *Call) Reaches(owner string) bool { return c.Decision.Reaches(owner) }
+
+// person is the ID of the person who asks, for the verbs that keep something of theirs. The table opens none of those to
+// a service; if one ever came here, it is refused.
+func (c *Call) person() (string, error) {
+	if c.Decision.Person == nil {
+		return "", fmt.Errorf("%w: only a person uses %s", identity.ErrForbidden, c.Verb.Name)
 	}
-	return false
+	return c.Decision.Person.ID, nil
 }
 
 // Outcome is what a handler did. Result is of the verb's result type. Partial says what was left undone, when
@@ -166,27 +168,29 @@ var readOnly = map[string]bool{"hello": true, "whoami": true, "audit.list": true
 	"jobs.get": true, "status": true, "events.since": true, "sessions.list": true, "shares.list": true,
 	"settings.get": true, "settings.pending": true, "dns.lists": true, "plans.list": true, "plans.get": true,
 	"backup.list": true, "backup.download_part": true,
-	"restore.preview": true, "update.list": true}
+	"restore.preview": true, "update.list": true, "programs.list": true, "programs.get": true}
 
 var (
 	requestIDForm = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`)
 	verbForm      = regexp.MustCompile(`^[a-z][a-z0-9_.]{0,63}$`)
 )
 
-// preSession are the panel's verbs that come before any session: internal/auth runs the one check itself, for the
+// preSession are the console's verbs that come before any session: internal/auth runs the one check itself, for the
 // person they name, under the attempts of the address.
 var preSession = map[string]bool{"auth.login": true, "auth.setup": true}
 
 // Serve answers one request that came in by way. Whatever the body, it never panics (FuzzServe), the response it
 // returns passes v1.Response.Validate, and every request leaves one audit entry.
 func (s *Service) Serve(way Way, body []byte) (resp v1.Response) {
-	entry := v1.AuditEntry{Time: s.now().Unix(), Caller: string(way), Channel: string(way.Channel()), Verb: "-"}
+	entry := v1.AuditEntry{Time: s.now().Unix(), Caller: string(way), Channel: way.channel(), Verb: "-"}
 	area := v1.AreaCore
 	defer func() {
 		if err := resp.Validate(); err != nil {
 			resp = failure(fmt.Errorf("%w: the response breaks the result rule: %v", ErrInternal, err), area, resp.RequestID)
 		}
+		resp.Detail = withoutKeys(resp.Detail)
 		entry.Status, entry.Code, entry.RequestID = resp.Status, resp.Code, resp.RequestID
+		entry.Verb, entry.Target = withoutKeys(entry.Verb), withoutKeys(entry.Target)
 		if err := s.audit(entry); err != nil && s.AuditFailed != nil {
 			s.AuditFailed(err)
 		}
@@ -222,42 +226,42 @@ func (s *Service) Serve(way Way, body []byte) (resp v1.Response) {
 	return resp
 }
 
-// admit is steps 1 to 9 of the admission. It returns the request as parsed as soon as it is, for its request_id.
+// admit is steps 1 to 10 of the admission. It returns the request as parsed as soon as it is, for its request_id.
 func (s *Service) admit(way Way, body []byte, entry *v1.AuditEntry) (*Call, *v1.Request, error) {
-	ch := way.Channel()
-	if ch == "" {
+	if way != Sudo && way != Socket {
 		return nil, nil, fmt.Errorf("%w: no way in %q", ErrBadRequest, way)
 	}
 	var req v1.Request
 	if err := v1.Decode(body, &req); err != nil {
 		return nil, nil, fmt.Errorf("%w: %v", ErrBadRequest, err)
 	}
-	if req.RequestID != "" && !requestIDForm.MatchString(req.RequestID) {
+	if req.RequestID != "" && (!requestIDForm.MatchString(req.RequestID) || keyForm.MatchString(req.RequestID)) {
 		req.RequestID = ""
-		return nil, &req, fmt.Errorf("%w: a request_id is 1 to 64 letters, digits and . _ : -", ErrBadRequest)
+		return nil, &req, fmt.Errorf("%w: a request_id is 1 to 64 letters, digits and . _ : -, and never holds a key", ErrBadRequest)
 	}
 	if verbForm.MatchString(req.Verb) {
 		entry.Verb = req.Verb
 	} else {
 		entry.Verb = "-"
 	}
-	if err := fits(way, &req); err != nil {
-		return nil, &req, err
+	if way == Sudo && (req.Program != nil || req.Session != nil || req.Recheck != nil) {
+		return nil, &req, fmt.Errorf("%w: root sends no program, session or recheck", ErrBadRequest)
 	}
 	verb, known := v1.Lookup(req.Verb)
-	scope, inTable := identity.ScopeOf(req.Verb)
-	if !known || !inTable {
+	if _, inTable := identity.ScopeOf(req.Verb); !known || !inTable {
 		return nil, &req, fmt.Errorf("%w: %q", identity.ErrUnknownVerb, req.Verb)
 	}
 	c := &Call{Way: way, Verb: verb, RequestID: req.RequestID}
 	if s.Host != nil {
 		c.Gen = jobs.InstalledGen(s.Host.Script)
 	}
-	if err := s.open(ch, scope); err != nil {
-		return c, &req, err
-	}
-	if err := s.take(callerKey(way, &req), callerRate); err != nil {
-		return c, &req, err
+	if way == Socket {
+		if err := s.program(c, &req, entry); err != nil {
+			return c, &req, err
+		}
+		if err := s.take(callerBucket(c.Program, &req)); err != nil {
+			return c, &req, err
+		}
 	}
 	c.Params = verb.Params()
 	if err := v1.Decode(req.Params, c.Params); err != nil {
@@ -266,9 +270,9 @@ func (s *Service) admit(way Way, body []byte, entry *v1.AuditEntry) (*Call, *v1.
 		}
 		return c, &req, fmt.Errorf("%w: %v", identity.ErrInvalid, err)
 	}
-	if ch == identity.Panel && preSession[req.Verb] {
+	if way == Socket && preSession[req.Verb] {
 		// internal/auth checks the person it names itself, under the attempts of the address (Login, Setup).
-		c.Request = identity.Request{Channel: identity.Panel}
+		c.Request = identity.Request{Channel: identity.ByPerson, Actor: identity.Actor{Program: c.Program.ID}}
 		return c, &req, nil
 	}
 	if err := s.who(c, &req); err != nil {
@@ -281,41 +285,26 @@ func (s *Service) admit(way Way, body []byte, entry *v1.AuditEntry) (*Call, *v1.
 	}
 	c.Decision = d
 	entry.Role = string(d.Role)
-	if ch != identity.Root {
-		if err := s.take(personKey(c), personRate(d.Role)); err != nil {
+	if c.Request.Channel == identity.ByPerson {
+		if err := s.take(c.bucket()); err != nil {
 			return c, &req, err
 		}
 	}
 	return c, &req, nil
 }
 
-// fits refuses a request whose parts do not fit the way it came in: the panel sends a session (none before one
-// begins), root none; only the panel sends the password again.
-func fits(way Way, req *v1.Request) error {
-	switch way {
-	case Sudo:
-		if req.Session != nil || req.Recheck != nil {
-			return fmt.Errorf("%w: root sends no session or recheck", ErrBadRequest)
-		}
-	case Socket:
-		if preSession[req.Verb] != (req.Session == nil) {
-			return fmt.Errorf("%w: the panel sends a session with every verb but auth.login and auth.setup", ErrBadRequest)
-		}
-		if req.Recheck != nil && !identity.NeedsRecheck(req.Verb) {
-			return fmt.Errorf("%w: recheck is sent only with a verb that needs the password again", ErrBadRequest)
-		}
-	}
-	return nil
-}
-
-// who sets the identity request of c: root, or the panel's person, from their session, with the password checked
-// again by internal/auth when the request sends it. Request.Rechecked is set here only by internal/auth, never from the body.
+// who sets the identity request of c: root, the service itself, or the console's person, from their session, with the
+// password checked again by internal/auth when the request sends it. Request.Rechecked is set here only by internal/auth,
+// never from the body.
 func (s *Service) who(c *Call, req *v1.Request) error {
-	switch c.Way {
-	case Sudo:
+	switch {
+	case c.Way == Sudo:
 		c.Request = identity.Request{Channel: identity.Root}
-	case Socket:
-		c.Use = auth.Use{Token: req.Session.Token, Channel: auth.Channel(req.Session.Channel), Address: req.Session.Address}
+	case c.Program.Kind == identity.Service:
+		c.Request = identity.Request{Channel: identity.ByProgram, Actor: identity.Actor{Program: c.Program.ID}}
+	default:
+		c.Use = auth.Use{Token: req.Session.Token, Channel: auth.Channel(req.Session.Channel), Address: req.Session.Address,
+			Program: c.Program.ID}
 		var cur auth.Current
 		var err error
 		if req.Recheck != nil {

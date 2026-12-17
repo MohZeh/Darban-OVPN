@@ -104,6 +104,8 @@ func readExample(t *testing.T, path string) Example {
 	return e
 }
 
+var realKey = regexp.MustCompile(`drbp_[A-Za-z0-9_-]`)
+
 // Every verb has one example, every example is a verb's, and each decodes into the verb's types exactly.
 func TestEveryExampleDecodesIntoItsTypes(t *testing.T) {
 	files, err := filepath.Glob(filepath.Join("examples", "*.json"))
@@ -131,6 +133,13 @@ func TestEveryExampleDecodesIntoItsTypes(t *testing.T) {
 		}
 		decodeExact(t, path+": params", e.Request.Params, v.Params())
 		decodeExact(t, path+": result", e.Response.Result, v.Result())
+		// Root alone sends no key of a program, and no example holds one that could be real.
+		if (e.Request.Program != nil) != (e.Request.Session != nil || name == "hello" || name == "auth.login" || name == "auth.setup") {
+			t.Errorf("%s: the program of the example: %+v", path, e.Request.Program)
+		}
+		if data, err := os.ReadFile(path); err != nil || realKey.Match(data) {
+			t.Errorf("%s holds the key of a program: %v", path, err)
+		}
 	}
 	for _, name := range Verbs() {
 		if !found[name] {
@@ -290,7 +299,7 @@ func TestTheErrorTableOnlyGrows(t *testing.T) {
 // removed, renamed or numbered again, so a retired one stays in the table and in testdata/codes.txt.
 func TestTheRetiredCodes(t *testing.T) {
 	retired := map[string]bool{"DRB-AUTH-305": true, "DRB-PERS-202": true, "DRB-PERS-203": true, "DRB-CRED-204": true,
-		"DRB-CRED-301": true, "DRB-CRED-302": true}
+		"DRB-CRED-301": true, "DRB-CRED-302": true, "DRB-AUTH-302": true}
 	for _, e := range Errors {
 		says := false
 		for _, from := range e.From {
@@ -314,28 +323,30 @@ func TestTheRetiredCodes(t *testing.T) {
 // Every refusal the core has now stands for a code of the table (B4-09).
 func TestTheRefusalsOfTheCoreAreInTheTable(t *testing.T) {
 	refusals := map[string]error{
-		"internal/identity.ErrUnknownVerb": identity.ErrUnknownVerb,
-		"internal/identity.ErrNotBuilt":    identity.ErrNotBuilt,
-		"internal/identity.ErrForbidden":   identity.ErrForbidden,
-		"internal/identity.ErrNotFound":    identity.ErrNotFound,
-		"internal/identity.ErrInvalid":     identity.ErrInvalid,
-		"internal/identity.ErrSelfRole":    identity.ErrSelfRole,
-		"internal/identity.ErrLastOwner":   identity.ErrLastOwner,
-		"internal/identity.ErrPassword":    identity.ErrPassword,
-		"internal/identity.ErrRecheck":     identity.ErrRecheck,
-		"internal/auth.ErrSignIn":          auth.ErrSignIn,
-		"internal/auth.ErrTOTPRequired":    auth.ErrTOTPRequired,
-		"internal/auth.ErrSetup":           auth.ErrSetup,
-		"internal/auth.ErrSession":         auth.ErrSession,
-		"internal/auth.ErrBanned":          auth.ErrBanned,
-		"internal/auth.ErrSlowDown":        auth.ErrSlowDown,
-		"internal/users.ErrInUse":          users.ErrInUse,
-		"internal/users.ErrNoStore":        users.ErrNoStore,
-		"internal/users.ErrNotServable":    users.ErrNotServable,
-		"internal/users.ErrEnded":          users.ErrEnded,
-		"internal/mgmt.ErrBusy":            mgmt.ErrBusy,
-		"internal/mgmt.ErrNoInterface":     mgmt.ErrNoInterface,
-		"internal/mgmt.ErrTimeout":         mgmt.ErrTimeout,
+		"internal/identity.ErrUnknownVerb":       identity.ErrUnknownVerb,
+		"internal/identity.ErrNotBuilt":          identity.ErrNotBuilt,
+		"internal/identity.ErrForbidden":         identity.ErrForbidden,
+		"internal/identity.ErrNotFound":          identity.ErrNotFound,
+		"internal/identity.ErrInvalid":           identity.ErrInvalid,
+		"internal/identity.ErrSelfRole":          identity.ErrSelfRole,
+		"internal/identity.ErrLastOwner":         identity.ErrLastOwner,
+		"internal/identity.ErrPassword":          identity.ErrPassword,
+		"internal/identity.ErrRecheck":           identity.ErrRecheck,
+		"internal/identity.ErrProgramRefused":    identity.ErrProgramRefused,
+		"internal/identity.ErrProgramNotAllowed": identity.ErrProgramNotAllowed,
+		"internal/auth.ErrSignIn":                auth.ErrSignIn,
+		"internal/auth.ErrTOTPRequired":          auth.ErrTOTPRequired,
+		"internal/auth.ErrSetup":                 auth.ErrSetup,
+		"internal/auth.ErrSession":               auth.ErrSession,
+		"internal/auth.ErrBanned":                auth.ErrBanned,
+		"internal/auth.ErrSlowDown":              auth.ErrSlowDown,
+		"internal/users.ErrInUse":                users.ErrInUse,
+		"internal/users.ErrNoStore":              users.ErrNoStore,
+		"internal/users.ErrNotServable":          users.ErrNotServable,
+		"internal/users.ErrEnded":                users.ErrEnded,
+		"internal/mgmt.ErrBusy":                  mgmt.ErrBusy,
+		"internal/mgmt.ErrNoInterface":           mgmt.ErrNoInterface,
+		"internal/mgmt.ErrTimeout":               mgmt.ErrTimeout,
 	}
 	stands := map[string][]string{}
 	for _, e := range Errors {

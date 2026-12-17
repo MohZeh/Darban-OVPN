@@ -2,6 +2,9 @@
   "request": {
     "verb": "persons.add",
     "request_id": "r-persons.add",
+    "program": {
+      "key": "drbp_(the key of the program)"
+    },
     "session": {
       "token": "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu",
       "channel": "vpn",
@@ -14,7 +17,7 @@
     "params": {
       "name": "Reza",
       "role": "operator",
-      "setup_link": true
+      "setup_code": true
     }
   },
   "response": {

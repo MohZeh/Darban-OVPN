@@ -25,19 +25,20 @@ func (p *Person) view() View {
 		Created: p.Created, HasPassword: p.Password != nil, TOTP: p.TOTP != nil && p.TOTP.Active}
 }
 
-// Me is the answer of whoami: the person, the role, and the verbs they may use on this channel, so a program builds its
+// Me is the answer of whoami: the person and the role, the program, and the verbs they may use on this channel, so a program builds its
 // menus from the core's table.
 type Me struct {
-	Person *View    `json:"person,omitempty"`
-	Role   Role     `json:"role"`
-	Verbs  []string `json:"verbs"`
+	Person  *View    `json:"person,omitempty"`
+	Program *Program `json:"-"`
+	Role    Role     `json:"role"`
+	Verbs   []string `json:"verbs"`
 }
 
 // Whoami is the verb whoami.
 func (s *Store) Whoami(req Request) (Me, error) {
 	var me Me
 	err := s.read(req, "whoami", func(_ *directory, d Decision) error {
-		me.Role, me.Verbs = d.Role, allowed(d.Role, req.Channel)
+		me.Role, me.Program, me.Verbs = d.Role, d.Program, Allowed(d, req.Channel)
 		if d.Person != nil {
 			v := d.Person.view()
 			me.Person = &v
@@ -79,12 +80,12 @@ func (s *Store) Get(req Request, id string) (View, error) {
 	return out, err
 }
 
-// NewPerson is what persons.add is given. A person added from the panel has no password: their first sign-in is by
-// the one-time code SetupLink asks for (H7).
+// NewPerson is what persons.add is given. A person added through a console has no password: their first sign-in is by
+// the one-time code SetupCode asks for (H7).
 type NewPerson struct {
 	Name      string
 	Role      Role
-	SetupLink bool
+	SetupCode bool
 }
 
 // SetupCode is a first sign-in code, shown once: only its hash is kept. Expires is in seconds since the epoch.
@@ -105,7 +106,7 @@ func (s *Store) Add(req Request, in NewPerson) (View, *SetupCode, error) {
 		if err != nil {
 			return err
 		}
-		if in.SetupLink {
+		if in.SetupCode {
 			if code, err = s.setup(p); err != nil {
 				return err
 			}
@@ -118,7 +119,7 @@ func (s *Store) Add(req Request, in NewPerson) (View, *SetupCode, error) {
 }
 
 func (s *Store) newPerson(dir *directory, name string, role Role) (*Person, error) {
-	name, err := cleanName(name)
+	name, err := CleanName(name)
 	if err != nil {
 		return nil, err
 	}
@@ -228,12 +229,12 @@ func (s *Store) Remove(req Request, id string) error {
 	return err
 }
 
-// AddOwner is root's darban persons add-owner: an owner with the password root typed, or, with setupLink, with a
+// AddOwner is root's darban persons add-owner: an owner with the password root typed, or, with withCode, with a
 // first sign-in code instead, which it returns. There is never a default password.
-func (s *Store) AddOwner(req Request, name, password string, setupLink bool) (View, *SetupCode, error) {
+func (s *Store) AddOwner(req Request, name, password string, withCode bool) (View, *SetupCode, error) {
 	var out View
 	var code *SetupCode
-	if setupLink == (password != "") {
+	if withCode == (password != "") {
 		return out, nil, fmt.Errorf("%w: either a password or a first sign-in code", ErrInvalid)
 	}
 	var hash *Password
@@ -249,7 +250,7 @@ func (s *Store) AddOwner(req Request, name, password string, setupLink bool) (Vi
 			return err
 		}
 		p.Password = hash
-		if setupLink {
+		if withCode {
 			if code, err = s.setup(p); err != nil {
 				return err
 			}

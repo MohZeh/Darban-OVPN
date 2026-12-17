@@ -193,7 +193,7 @@ scr_profile_add() {
     say
     ok "Profile \"$(safe_text "$name")\" of $(safe_text "$uname") created and verified"
     if (( ! UI_TTY )); then
-        download_panel "$OUT_DIR/$CREATED_ID.ovpn" "Profile \"$name\" created"
+        download_box "$OUT_DIR/$CREATED_ID.ovpn" "Profile \"$name\" created"
         return 0
     fi
     say

@@ -15,8 +15,6 @@ import (
 var (
 	// ErrBadRequest: the request is not one JSON document of the frame, or its parts do not fit the way it came in.
 	ErrBadRequest = errors.New("bad_request")
-	// ErrChannelClosed: the channel is closed, or the verb's scope is not within its ceiling.
-	ErrChannelClosed = errors.New("channel_not_allowed")
 	// ErrQuota: the caller's or the person's rate limit is used up for now.
 	ErrQuota = errors.New("quota_exhausted")
 	// ErrRequestIDUsed: this request_id was used by this caller for another request, or for one whose result is
@@ -50,7 +48,8 @@ var names = []struct {
 }{
 	{ErrBadRequest, "bad_request"},
 	{identity.ErrUnknownVerb, "unknown_verb"},
-	{ErrChannelClosed, "channel_not_allowed"},
+	{identity.ErrProgramRefused, "program_refused"},
+	{identity.ErrProgramNotAllowed, "program_not_allowed"},
 	{ErrQuota, "quota_exhausted"},
 	{ErrRequestIDUsed, "request_id_used"},
 	{ErrRequestPending, "request_pending"},

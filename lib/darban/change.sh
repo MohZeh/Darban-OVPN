@@ -1054,7 +1054,7 @@ act_settings_apply() {
         && printf 'plan\t%s\napplied\t%s\ndeadline\t%s\nactor\t%s\nlinks_move\t%s\n' "$id" "$now" "$deadline" "$actor" "$(change_field "$plan/plan" links_move)" >"$new_dir/record" \
         && sync && mv -T -- "$new_dir" "$pending" && sync \
         || { rm -rf -- "$new_dir"; change_cert_drop; fail 'The record of the change could not be written. Nothing was changed.'; return 1; }
-    # Then the timer, which rolls it back whatever happens to this process, the panel or the VPN.
+    # Then the timer, which rolls it back whatever happens to this process, the program that asked or the VPN.
     if darban_failpoint change_arm || ! change_arm "$id" "$CHANGE_WAIT"; then
         rm -rf -- "$pending"
         change_cert_drop

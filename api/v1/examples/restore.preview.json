@@ -2,6 +2,9 @@
   "request": {
     "verb": "restore.preview",
     "request_id": "r-restore.preview",
+    "program": {
+      "key": "drbp_(the key of the program)"
+    },
     "session": {
       "token": "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu",
       "channel": "vpn",

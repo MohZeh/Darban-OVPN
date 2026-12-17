@@ -2,6 +2,9 @@
   "request": {
     "verb": "account.totp_disable",
     "request_id": "r-account.totp_disable",
+    "program": {
+      "key": "drbp_(the key of the program)"
+    },
     "session": {
       "token": "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu",
       "channel": "vpn",

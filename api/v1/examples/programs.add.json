@@ -1,0 +1,46 @@
+{
+  "request": {
+    "verb": "programs.add",
+    "request_id": "r-programs.add",
+    "program": {
+      "key": "drbp_(the key of the program)"
+    },
+    "session": {
+      "token": "dk_Qm9vZ1hYbFp3c0pXb0x4N3RrUjJu",
+      "channel": "vpn",
+      "address": "10.8.0.2"
+    },
+    "recheck": {
+      "password": "a long new passphrase",
+      "code": "492817"
+    },
+    "params": {
+      "name": "Shop",
+      "kind": "service",
+      "scopes": [
+        "read",
+        "manage"
+      ],
+      "reach": "own"
+    }
+  },
+  "response": {
+    "request_id": "r-programs.add",
+    "status": "ok",
+    "result": {
+      "program": {
+        "id": "8f6d4b2a0c1e4395b7d9f1a3c5e70921",
+        "name": "Shop",
+        "kind": "service",
+        "scopes": [
+          "read",
+          "manage"
+        ],
+        "reach": "own",
+        "disabled": false,
+        "created": 1793491200
+      },
+      "key": "drbp_(the key of the program)"
+    }
+  }
+}

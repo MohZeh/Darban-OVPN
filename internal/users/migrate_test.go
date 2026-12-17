@@ -170,7 +170,7 @@ func TestAMigrationThatCannotReadWritesNothing(t *testing.T) {
 		"a CA database that cannot be read": {"V\tnot a row\n", "1000", root, nil},
 		"no server certificate":             {upgradedIndex, "2000", root, nil},
 		"a serial that is not one":          {upgradedIndex, "x", root, identity.ErrInvalid},
-		"a person in the panel":             {upgradedIndex, "1000", panel(ownerID), identity.ErrForbidden},
+		"a person through a console":        {upgradedIndex, "1000", byPerson(ownerID), identity.ErrForbidden},
 	} {
 		writeFile(t, filepath.Join(f.pki, "index.txt"), c.index)
 		_, err := f.store.Migrate(c.req, Sources{PKI: f.pki, Ledger: f.ledger, ServerSerial: c.serial})

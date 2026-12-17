@@ -3,7 +3,6 @@ package api
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -29,7 +28,7 @@ func runAPI(proc process, at paths, args []string, stdin io.Reader) (int, v1.Res
 	return rc, resp, errText.String()
 }
 
-// The ways in: root by sudo or as itself; the panel's socket only for a peer of the group darban-api or root.
+// The ways in: root by sudo or as itself; the core's socket only for a peer of the group darban-api or root.
 func TestTheWaysIn(t *testing.T) {
 	f := newFixture(t)
 	f.Handlers = handlers
@@ -39,8 +38,8 @@ func TestTheWaysIn(t *testing.T) {
 		t.Errorf("root: %d, %+v, %s", rc, resp, errText)
 	}
 	peer := fakeProcess()
-	whoami := fmt.Sprintf(`{"verb":"whoami","session":{"token":%q,"channel":"local","address":%q},"params":{}}`, f.owner.token, home)
-	if rc, _, errText := runAPI(peer, f.paths(), []string{"--socket"}, strings.NewReader(whoami)); rc != v1.ExitFailed || !strings.Contains(errText, PanelGroup) {
+	whoami := `{"verb":"whoami",` + f.head() + `,"params":{}}`
+	if rc, _, errText := runAPI(peer, f.paths(), []string{"--socket"}, strings.NewReader(whoami)); rc != v1.ExitFailed || !strings.Contains(errText, SocketGroup) {
 		t.Errorf("a peer not of the group: %d, %s", rc, errText)
 	}
 	peer.peer = func() (int, bool, error) { return 998, true, nil }
@@ -62,18 +61,8 @@ func TestTheWaysIn(t *testing.T) {
 	if rc, resp, _ := runAPI(fakeProcess(), f.paths(), nil, big); rc != v1.ExitFailed || resp.Code != code(t, "bad_request") {
 		t.Errorf("too large a request: %d, %+v", rc, resp)
 	}
-	for _, channel := range []string{"root", "web"} {
-		if rc, _, _ := runAPI(fakeProcess(), f.paths(), []string{"access", "--channel", channel, "--open", "yes", "--dir", f.Dir}, nil); rc != v1.ExitFailed {
-			t.Errorf("the access of %s is not set here: %d", channel, rc)
-		}
-	}
-	if rc, _, errText := runAPI(fakeProcess(), f.paths(), []string{"access", "--channel", "panel", "--open", "no", "--scopes", "read", "--dir", f.Dir}, nil); rc != v1.ExitOK {
-		t.Errorf("root closes the panel: %d, %s", rc, errText)
-	}
-	if _, resp, _ := runAPI(peer, f.paths(), []string{"--socket"}, strings.NewReader(whoami)); resp.Code != code(t, "channel_not_allowed") {
-		t.Errorf("a closed panel: %+v", resp)
-	}
-	if rc, _, _ := runAPI(notRoot, f.paths(), []string{"access", "--dir", f.Dir}, nil); rc != v1.ExitFailed {
-		t.Errorf("access by another than root: %d", rc)
+	// A program's access is its own, in the programs of the core: the frame has no command for it.
+	if rc, _, _ := runAPI(fakeProcess(), f.paths(), []string{"access", "--dir", f.Dir}, nil); rc != v1.ExitUsage {
+		t.Errorf("darban-core api access: %d", rc)
 	}
 }

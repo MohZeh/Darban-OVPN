@@ -1,7 +1,7 @@
 # The identity directory
 
-The persons who may manage the server through the web panel, their roles, and the one check that decides what each
-of them may do. The panel never decides it itself; the core does, for every request. The code is
+The persons who may manage the server through a console, such as a web panel, their roles, and the one check that decides what each
+of them may do. The console never decides it itself; the core does, for every request. The code is
 `internal/identity`; root reaches it over SSH with `sudo darban persons`.
 
 ## The file
@@ -28,7 +28,7 @@ of them may do. The panel never decides it itself; the core does, for every requ
 | `version` | Grows by one at each change of the person. |
 | `created` | Seconds since the epoch. |
 | `password` | Optional. PBKDF2-HMAC-SHA256 from the Go standard library, 600,000 rounds, its own 16-byte salt. |
-| `totp` | Optional second factor: the base32 secret, whether it is active, the last step used, and a new secret waiting for its first code (docs/design/panel-sign-in.md). |
+| `totp` | Optional second factor: the base32 secret, whether it is active, the last step used, and a new secret waiting for its first code (docs/design/sign-in.md). |
 | `setup` | Optional one-time first sign-in code: its SHA-256 and when it expires. The code itself is never kept. |
 
 Every person here manages the server. A customer of a shop, or an account of a chat, is no person of the core: the
@@ -36,17 +36,19 @@ program that has them keeps them (docs/design/core-boundary.md).
 
 ## The check
 
-Every verb goes through one function before its handler runs. It takes the channel and the actor:
+Every verb goes through one function before its handler runs. It takes the channel (`root`, `person` or `program`) and the
+actor:
 
 1. The actor, as the directory holds them now. A person who is not there, or is disabled, may do nothing. On the
-   `root` channel the actor is root itself and no person.
-2. The table of verbs: the role's access on that channel, `none`, `own` or `all`. `own` means every object the
-   handler reads or lists is limited to the caller's own, and any other is `not_found`. No role has `own` today; the
-   rule, and the owner a user's file can hold, are kept and tested for the programs of #134.
+   `root` channel the actor is root itself and no person. On the `program` channel it is a service, which acts for itself,
+   as its store holds it now; a person who came through a console also needs that console to be there and not disabled.
+2. The table of verbs. For a person, the role's access: `none` or `all`. For a service, the mark of the verb with the
+   service's scopes and reach (docs/design/program-access.md): `none`, `own` or `all`. `own` means every object the
+   handler reads or lists is limited to what the service made, and any other is `not_found`. No role has `own`.
 3. Whether the verb is built. A verb of the table that no group has built yet is refused, whoever asks.
 
-The decision also carries the verb's scope (`read`, `manage`, `settings`, `network`, `admin`), which the machine
-interface (G8b) intersects with the ceiling it gives the channel.
+Each verb has a scope (`read`, `manage`, `settings`, `network`, `admin`). It must be one of the scopes of the service that
+asks, or of the console the person came through.
 
 The table names every verb of issues #110 to #134, and lives only in the core. `whoami` returns the person, the role
 and the verbs they may use on their channel now, so a program builds its menus from it.
@@ -54,10 +56,9 @@ and the verbs they may use on their channel now, so a program builds its menus f
 Rules the table keeps:
 
 - Volume, duration, start and reset of a user, and group actions, are for owners and operators only.
-- `person-only` marks the verbs that only a person's own session, or root, may ever use: restore, account actions
-  (password, TOTP, sessions), sign-in, adding, removing or disabling persons and changing roles, and changing the backup
-  key. Every caller today is a person or root, so the mark refuses nothing yet; #134, which lets other programs in,
-  enforces it. A test holds which verbs have it.
+- A verb without a mark is never open to a service: sign-in, the account, persons, programs, group actions, the backup key,
+  the bytes of a backup and restores. A test holds the mark of every verb.
+- Only an owner manages programs, and root over SSH.
 
 Rules of the persons' verbs:
 
@@ -65,8 +66,8 @@ Rules of the persons' verbs:
 - Nobody changes their own role.
 - The last owner who is not disabled cannot be removed, disabled or demoted.
 - Disabling or removing a person, changing their role, and resetting their password or TOTP end their sessions,
-  through the hook `internal/auth` fills in (docs/design/panel-sign-in.md).
-- On the panel, adding or removing a person needs the password again, with the current code when TOTP is on: the
+  through the hook `internal/auth` fills in (docs/design/sign-in.md).
+- Through a console, adding or removing a person needs the password again, with the current code when TOTP is on: the
   table marks those verbs `recheck`.
 
 No security rule relies on an ID being hard to guess: the check above decides, whatever the ID.
@@ -77,7 +78,7 @@ No security rule relies on an ID being hard to guess: the check above decides, w
 | --- | --- |
 | `sudo darban persons list` | The persons, with their IDs, roles and states. |
 | `sudo darban persons add-owner` | An owner with a password root types twice. The core refuses a short or common one. |
-| `sudo darban persons add-owner --setup-link` | An owner without a password, and a one-time code for the first sign-in, good for 30 minutes. The web panel takes it at `/setup#CODE`; `auth.setup` takes it once. |
+| `sudo darban persons add-owner --setup-code` | An owner without a password, and a one-time code for the first sign-in, good for 30 minutes. The program they sign in with sends it to `auth.setup`, which takes it once. |
 | `sudo darban persons reset-password ID` | A new password, typed by root. |
 | `sudo darban persons reset-2fa ID` | The person's TOTP is removed. |
 

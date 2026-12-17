@@ -1,14 +1,14 @@
-# Panel sign-in
+# Sign-in
 
-The web panel never decides who is signed in. It passes on what the person typed and the address of its own
-connection, and the core decides, so a panel process that was taken over can skip none of the checks. The code is
+A console, such as a web panel, never decides who is signed in. It passes on what the person typed and the address of its own
+connection, and the core decides, so a console that was taken over can skip none of the checks. The code is
 `internal/auth`; the persons, their passwords and their TOTP live in the identity directory
 (docs/design/identity-directory.md). The machine interface (G8) will call these verbs; until then root reaches them
 with `darban-core auth`.
 
 ## Channels and addresses
 
-Every request names its channel, the network it came over, as the panel knows it from the listener the connection
+Every request names its channel, the network it came over, as the console knows it from the listener the connection
 reached: `local`, `vpn` or `internet`. Each channel has its own wrong attempts, in a file and under a lock of its
 own, so the internet never touches `local`, not even by holding its lock.
 
@@ -20,7 +20,7 @@ IPv6 taken as IPv4. Nothing else is taken. No header that a proxy sets is ever r
 
 There is no default account and no default password. A server without persons refuses everything.
 
-1. Root runs `sudo darban persons add-owner --setup-link`, or an owner adds a person from the panel with a link. The
+1. Root runs `sudo darban persons add-owner --setup-code`, or an owner adds a person through a console with a code. The
    one-time code is good for 30 minutes; the directory keeps only its SHA-256.
 2. `auth.setup` takes the code once, under the directory's lock, and sets the password the person chose. The core
    refuses a short or common password (the rules are in `internal/identity/password.go`), and a refused password
@@ -39,7 +39,10 @@ There is no default account and no default password. A server without persons re
   session after it, even when the reset lands between the check and the session (B4-02). A code taken does not change
   the stamp, so signing in on one device never ends another's session. A person's own change of password or TOTP ends
   their other sessions and gives the one that made it the new stamp.
-- `sessions.json` keeps only the SHA-256 of each token, with the session's public ID, the person, the channel, the
+- A session belongs to the console it was opened through: the machine interface passes the ID of the program, which no request
+  can name. A token used through another console is no session. Disabling or removing a console, or giving it a new key, ends
+  the sessions opened through it, and each use checks the console again (docs/design/program-access.md).
+- `sessions.json` keeps only the SHA-256 of each token, with the session's public ID, the person, the console, the channel, the
   last address, and when it began and was last used. Root's only, read strictly, written on the ledger layer.
 - A person has at most 20 sessions; the oldest ends when they open one more.
 - `account.sessions` lists the caller's own sessions; `account.sessions_end` ends one of them by its ID, or all but the
@@ -61,12 +64,12 @@ There is no default account and no default password. A server without persons re
 
 ## Asking again
 
-Changing the password, turning TOTP on or off or enrolling it again, adding or removing a panel person, and changing
-the backup key need the password again, plus the current code when TOTP is on. Every other verb needs only the
+Changing the password, turning TOTP on or off or enrolling it again, adding or removing a person, adding or removing a
+program, changing its access or its key, and changing the backup key need the password again, plus the current code when TOTP is on. Every other verb needs only the
 session.
 
 The table of verbs (`internal/identity/policy.go`) marks these verbs `recheck`, and the core's one check refuses them
-on the panel with `recheck_required` unless the request went through `auth.Recheck` in that same request. G18 calls
+through a console with `recheck_required` unless the request went through `auth.Recheck` in that same request. G18 calls
 it for the backup key. A wrong password there counts as a wrong sign-in.
 
 ## Wrong attempts
@@ -81,8 +84,8 @@ Wrong attempts never lock an account.
 | Each wrong attempt at an (account, channel), from any address, makes the next wait | 1 second, twice as long each time, up to 30 seconds |
 | The wait is forgotten | 1 hour after the last wrong attempt |
 
-- A banned address is refused by the core itself, on sign-in and on every use of a session. G34 will also hold the
-  ban in an nftables set at the panel's port, through the `Firewall` interface; the core does not depend on it.
+- A banned address is refused by the core itself, on sign-in and on every use of a session. How a console is reached,
+  and any firewall rule of its port, is the console's own.
 - An attempt made before its wait is over is refused without checking the password, and counts against the address.
 - A right password clears the account's wait and the address's count; an address's bans are kept, so a repeat comes
   back longer.
@@ -106,7 +109,7 @@ every request itself, these verbs included (`docs/design/machine-api.md`), and l
 ended, and the attempts only matter for minutes or hours. Every use of a session checks the person against the
 directory as it is now, so a session never outlives a restore that removed or disabled its person, and a role
 restored is the role checked. Beyond that, a restore that puts an identity directory in place (or puts the old one
-back when it is undone) removes `sessions.json` under its lock, so every panel session ends and each person signs in
+back when it is undone) removes `sessions.json` under its lock, so every session ends and each person signs in
 again (B4-04).
 
 ## Root over SSH

@@ -2,8 +2,8 @@ package identity
 
 import "testing"
 
-// B4-10: the cost of the password hash at the work a server uses, to be read before G34 opens the panel to the
-// internet. Each sign-in try, recheck and setup costs one; internal/auth runs none before the request is admitted (the
+// B4-10: the cost of the password hash at the work a server uses, to be read before a console is opened to
+// the internet. Each sign-in try, recheck and setup costs one; internal/auth runs none before the request is admitted (the
 // address is not banned and the account is not slowed down). Run with:
 //
 //	go test ./internal/identity -run '^$' -bench PasswordHash
