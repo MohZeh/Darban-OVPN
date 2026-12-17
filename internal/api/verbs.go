@@ -178,14 +178,14 @@ func (h *Host) ask(group, verb string, words ...string) ([]clijson.Record, error
 	return records, err
 }
 
-// owner is who holds a profile now, from the users' store: the user, and the program that made them, "" for the server's
+// owner is who holds a profile now, from the users' store: the user, and the program they belong to, "" for the server's
 // own.
 func (h *Host) owner(profile string) (string, string, bool) {
 	u, err := h.Users.Holder(profile)
 	if err != nil {
 		return "", "", false
 	}
-	return u.ID, u.Owner, true
+	return u.ID, u.Program, true
 }
 
 // reach is whether the call reaches the objects of a user that belongs to owner: a profile no user holds only by a caller
@@ -203,7 +203,7 @@ func (h *Host) user(c *Call, id string) (*users.User, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !c.Reaches(u.Owner) {
+	if !c.Reaches(u.Program) {
 		return nil, identity.ErrNotFound
 	}
 	return u, nil
@@ -223,8 +223,40 @@ func (h *Host) profile(c *Call, ref v1.ProfileRef) (*users.User, *users.Profile,
 	return nil, nil, identity.ErrNotFound
 }
 
+// withoutGone takes the program out of each user whose program was removed: they are the server's own now. The programs
+// are read once, whatever the number of users, and not at all when no user has one. When they cannot be read, every
+// program is refused, and with it every person, so only root is here: the ID stays as the user's file has it, since
+// without it the user would read as the server's own.
+func (h *Host) withoutGone(list []users.UserView) {
+	var known map[string]bool
+	for i := range list {
+		if list[i].Program == "" {
+			continue
+		}
+		if known == nil {
+			if h.Users.Identity == nil || h.Users.Identity.Programs == nil {
+				return
+			}
+			var err error
+			if known, err = h.Users.Identity.Programs.IDs(); err != nil {
+				return
+			}
+		}
+		if !known[list[i].Program] {
+			list[i].Program = ""
+		}
+	}
+}
+
 // apiUser is a user as the contract shows them.
-func apiUser(u users.UserView) (*v1.User, error) {
+func (h *Host) apiUser(u users.UserView) (*v1.User, error) {
+	one := []users.UserView{u}
+	h.withoutGone(one)
+	return userShown(one[0])
+}
+
+// userShown is apiUser for a user whose program withoutGone looked at.
+func userShown(u users.UserView) (*v1.User, error) {
 	data, err := json.Marshal(u)
 	if err != nil {
 		return nil, err
@@ -241,7 +273,7 @@ func apiUser(u users.UserView) (*v1.User, error) {
 // alone, and a partial says so.
 func (h *Host) userAfter(c *Call, id string, partial []v1.Partial) (*v1.User, []v1.Partial) {
 	if u, err := h.user(c, id); err == nil {
-		if now, err := apiUser(u.View()); err == nil {
+		if now, err := h.apiUser(u.View()); err == nil {
 			return now, partial
 		}
 	}
@@ -326,7 +358,7 @@ var fileTypes = map[string]string{v1.EngineOpenVPN: v1.FileTypeOVPN}
 // file, is the one the profile names.
 func (h *Host) share(c *Call, l linkd.Link) (v1.Share, bool) {
 	u, err := h.Users.Holder(l.Name)
-	if err != nil || !c.Reaches(u.Owner) {
+	if err != nil || !c.Reaches(u.Program) {
 		return v1.Share{}, false
 	}
 	prof := u.Profile(l.Name)
@@ -483,7 +515,7 @@ func eventsSince(s *Service, c *Call) (Outcome, error) {
 		owner, seen := owners[e.User]
 		if !seen {
 			if u, err := h.Users.Read(e.User); err == nil {
-				owner = u.Owner
+				owner = u.Program
 			} else {
 				owner = "-"
 			}
@@ -564,11 +596,15 @@ func profilesAdd(s *Service, c *Call) (Outcome, error) {
 	if u.Status != users.Active {
 		return Outcome{Target: p.User}, fmt.Errorf("%w: the user is %s", users.ErrNotServable, u.Status)
 	}
+	caller, err := callerOf(c.Request)
+	if err != nil {
+		return Outcome{Target: p.User}, err
+	}
 	args := []string{u.ID}
 	if p.Name != "" {
 		args = append(args, p.Name)
 	}
-	partial, _, err := h.darban("profile", "add", nil, args...)
+	partial, _, err := h.darban("profile", "add", []string{"--caller", caller}, args...)
 	if err != nil {
 		return Outcome{Target: p.User}, err
 	}

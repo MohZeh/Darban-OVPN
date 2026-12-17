@@ -257,7 +257,7 @@ func TestADoneCommandWhoseUserCannotBeReadIsNotFailed(t *testing.T) {
 func TestAUserHandedOnMeanwhileIsNotShown(t *testing.T) {
 	srv := newServer(t)
 	srv.Host.Darban = func(args ...string) ([]byte, error) {
-		srv.set(srv.sara, func(u map[string]any) { u["owner"], u["name"] = srv.theirs.id, "Hidden" })
+		srv.set(srv.sara, func(u map[string]any) { u["program"], u["name"] = srv.theirs.id, "Hidden" })
 		return []byte(doc("profile revoke", "ok", 0, "null", "")), nil
 	}
 	resp := srv.as(srv.mine, "profiles.revoke", fmt.Sprintf(`{"user":%q,"profile":%q}`, srv.sara, saraProfile))
@@ -528,7 +528,7 @@ func (r *racing) End(id string) error {
 func TestASessionOfAnotherSinceTheAdmissionIsNotEnded(t *testing.T) {
 	srv := newServer(t)
 	race := &racing{engine: srv.engine, change: func() {
-		srv.set(srv.sara, func(u map[string]any) { u["owner"] = srv.theirs.id })
+		srv.set(srv.sara, func(u map[string]any) { u["program"] = srv.theirs.id })
 	}}
 	srv.Host.Node.Engine = race
 	notFound(t, "a session handed on", srv.as(srv.mine, "sessions.end", `{"session":"17"}`))
@@ -536,7 +536,7 @@ func TestASessionOfAnotherSinceTheAdmissionIsNotEnded(t *testing.T) {
 		t.Errorf("ended %v", srv.engine.ended)
 	}
 	// An engine that was asked and did not answer may have ended it: not known, and not asked again.
-	srv.set(srv.sara, func(u map[string]any) { u["owner"] = srv.mine.id })
+	srv.set(srv.sara, func(u map[string]any) { u["program"] = srv.mine.id })
 	race.change, race.end = nil, fmt.Errorf("%w: timeout", node.ErrNoAnswer)
 	resp := srv.withID(srv.mine, "sessions.end", "end-1", `{"session":"17"}`)
 	if resp.Status != v1.StatusPartial || resp.Partial[0].What != partOutcome {

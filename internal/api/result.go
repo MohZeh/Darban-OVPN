@@ -8,6 +8,7 @@ import (
 	"github.com/MohZeh/Darban-VPN/internal/clijson"
 	"github.com/MohZeh/Darban-VPN/internal/identity"
 	"github.com/MohZeh/Darban-VPN/internal/jobs"
+	"github.com/MohZeh/Darban-VPN/internal/users"
 )
 
 // The result rule (N30-13), which every verb of G8c follows when it runs a command of darban:
@@ -83,6 +84,9 @@ var reasons = map[string]error{
 	"not_found":   ErrNotFound,
 	"unavailable": ErrUnavailable,
 	"busy":        jobs.ErrBusy,
+	// darban user create, add-days, add-volume and addon, and profile add (#134).
+	"user_limit_reached": users.ErrUserLimit,
+	"reference_used":     users.ErrReferenceUsed,
 	// darban settings (G16).
 	"plan_stale":      ErrPlanStale,
 	"confirm_expired": ErrConfirmExpired,

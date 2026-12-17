@@ -17,18 +17,18 @@
 cli_usage() {
     cat <<'EOF'
 Usage: darban user create NAME [--plan ID] [--volume BYTES] [--days N] [--reset never|30d] [--start first|created]
-                               [--profile-name NAME] [--caller CALLER]
+                               [--profile-name NAME] [--reference TEXT] [--caller CALLER]
        darban user rename USER NAME
-       darban user add-days USER DAYS
-       darban user add-volume USER BYTES
-       darban user addon USER PLAN [--caller CALLER]
+       darban user add-days USER DAYS [--reference TEXT] [--caller CALLER]
+       darban user add-volume USER BYTES [--reference TEXT] [--caller CALLER]
+       darban user addon USER PLAN [--reference TEXT] [--caller CALLER]
        darban user suspend USER
        darban user resume USER
        darban batch suspend USER...
        darban batch resume USER...
        darban batch add-days --days N USER...
        darban batch add-volume --volume BYTES USER...
-       darban profile add USER [NAME]
+       darban profile add USER [NAME] [--caller CALLER]
        darban profile rename PROFILE NAME [--user USER]
        darban profile revoke PROFILE --yes [--user USER]
        darban profile remove PROFILE --yes [--user USER]
@@ -57,6 +57,8 @@ what would be put back, and changes nothing. For a file on this server: darban r
 it needs --json. It keeps nothing on the server and makes no share: to keep a file, use "profile share".
 "update list" says which version is installed, which newer one the official release offers, and which one an update kept for
 going back. It asks GitHub at most once an hour, and installs nothing: for that, darban update.
+TEXT is a reference of your own, 1 to 64 letters, digits and . _ : -, that makes the command act once: the same command
+again with it changes nothing and succeeds, and any other command with it is refused.
 CALLER is for the machine interface: who asked, checked again as it checked them: root (the default), person:ID or
 program:ID.
 Exit status: 0 done, 1 failed, 2 usage, 3 done in part: the record "partial" says what is left.
@@ -80,13 +82,13 @@ cli_parse() {
     # cli_parse <user|profile|batch|backup|crl|update|expiring> [argument]...: reads the command line into CLI_COMMAND (words, as
     # the JSON says it),
     # CLI_REF, CLI_NAME, CLI_NUMBER, CLI_USER_REF, CLI_PLAN, CLI_VOLUME, CLI_DAYS, CLI_RESET, CLI_START, CLI_PROTOCOL,
-    # CLI_PROFILE_NAME, CLI_CALLER, CLI_ADDON, CLI_FINGERPRINT, CLI_JSON and CLI_YES. Before anything is read or changed: says what is wrong, with the usage, and returns 2.
+    # CLI_PROFILE_NAME, CLI_CALLER, CLI_REFERENCE, CLI_DIGEST, CLI_ADDON, CLI_FINGERPRINT, CLI_JSON and CLI_YES. Before anything is read or changed: says what is wrong, with the usage, and returns 2.
     local group=$1 verb='' arg value
     local -a words=()
     shift
     case ${1:-} in -h|--help|help) cli_usage; exit 0 ;; esac
     CLI_JSON=0 CLI_YES=0 CLI_PLAN='' CLI_VOLUME='' CLI_DAYS='' CLI_RESET='' CLI_START='' CLI_PROTOCOL=auto CLI_USER_REF=''
-    CLI_LIFETIME='' CLI_PROFILE_NAME='' CLI_CALLER='' CLI_ADDON='' CLI_FINGERPRINT=''
+    CLI_LIFETIME='' CLI_PROFILE_NAME='' CLI_CALLER='' CLI_REFERENCE='' CLI_DIGEST='' CLI_ADDON='' CLI_FINGERPRINT=''
     CLI_REF='' CLI_NAME='' CLI_NUMBER='' CLI_GIVEN='' CLI_COMMAND=$group CLI_IDS=()
     if [[ $group != expiring ]]; then
         verb=${1:-}
@@ -99,7 +101,7 @@ cli_parse() {
         case $arg in
             --json) CLI_JSON=1 ;;
             --yes) CLI_YES=1 ;;
-            --plan|--volume|--days|--reset|--start|--protocol|--user|--lifetime|--profile-name|--caller|--ca-fingerprint)
+            --plan|--volume|--days|--reset|--start|--protocol|--user|--lifetime|--profile-name|--caller|--reference|--digest|--ca-fingerprint)
                 if (( ! $# )); then cli_bad "$arg needs a value."; return 2; fi
                 value=$1
                 shift
@@ -115,6 +117,8 @@ cli_parse() {
                     --lifetime) CLI_LIFETIME=$value ;;
                     --profile-name) CLI_PROFILE_NAME=$value ;;
                     --caller) CLI_CALLER=$value ;;
+                    --reference) CLI_REFERENCE=$value ;;
+                    --digest) CLI_DIGEST=$value ;;
                     --ca-fingerprint) CLI_FINGERPRINT=$value ;;
                 esac ;;
             --) words+=("$@"); break ;;
@@ -131,6 +135,12 @@ cli_parse() {
     if [[ $CLI_CALLER != '' && ! $CLI_CALLER =~ ^(root|(person|program):[0-9a-f]{32})$ ]]; then
         cli_bad '--caller is root, person:ID or program:ID.'; return 2
     fi
+    # What a reference may be, and whether it was used, darban-core says. One that came out empty is no command without.
+    if [[ "$CLI_GIVEN " == *' reference '* && -z $CLI_REFERENCE ]]; then cli_bad '--reference needs a text.'; return 2; fi
+    # --digest is for the machine interface alone: the digest of the whole request, whose further profiles come later.
+    if [[ "$CLI_GIVEN " == *' digest '* ]] && [[ -z $CLI_REFERENCE || ! $CLI_DIGEST =~ ^[0-9a-f]{64}$ ]]; then
+        cli_bad '--digest is 64 hexadecimal digits, and goes with --reference.'; return 2
+    fi
     if [[ -n $CLI_LIFETIME ]]; then
         if [[ ! $CLI_LIFETIME =~ ^[0-9]{1,6}$ ]] || (( 10#$CLI_LIFETIME < 60 || 10#$CLI_LIFETIME > 604800 )); then
             cli_bad '--lifetime is a number of seconds, from 60 to 604800 (7 days).'; return 2
@@ -139,7 +149,7 @@ cli_parse() {
     fi
     case $CLI_COMMAND in
         'user create')
-            cli_allow plan volume days reset start profile-name caller || return 2
+            cli_allow plan volume days reset start profile-name caller reference digest || return 2
             (( ${#words[@]} == 1 )) || { cli_bad 'user create takes the name of the user.'; return 2; }
             CLI_NAME=${words[0]} ;;
         'user rename')
@@ -147,7 +157,7 @@ cli_parse() {
             (( ${#words[@]} == 2 )) || { cli_bad 'user rename takes the user and the new name.'; return 2; }
             CLI_REF=${words[0]} CLI_NAME=${words[1]} ;;
         'user addon')
-            cli_allow caller || return 2
+            cli_allow caller reference || return 2
             (( ${#words[@]} == 2 )) || { cli_bad 'user addon takes the user and the add-on plan.'; return 2; }
             [[ ${words[1]} =~ ^[0-9a-f]{32}$ ]] || { cli_bad 'The add-on is a plan ID: 32 hexadecimal digits.'; return 2; }
             CLI_REF=${words[0]} CLI_ADDON=${words[1]} ;;
@@ -172,12 +182,12 @@ cli_parse() {
             if (( $(printf '%s\n' "${words[@]}" | sort -u | wc -l) != ${#words[@]} )); then cli_bad "$CLI_COMMAND takes each user once."; return 2; fi
             CLI_IDS=("${words[@]}") ;;
         'user add-days'|'user add-volume')
-            cli_allow || return 2
+            cli_allow caller reference || return 2
             (( ${#words[@]} == 2 )) || { cli_bad "$CLI_COMMAND takes the user and a number."; return 2; }
             if [[ ! ${words[1]} =~ ^[0-9]{1,19}$ || ${words[1]} =~ ^0+$ ]]; then cli_bad "$CLI_COMMAND adds a number above 0."; return 2; fi
             CLI_REF=${words[0]} CLI_NUMBER=${words[1]} ;;
         'profile add')
-            cli_allow || return 2
+            cli_allow caller || return 2
             (( ${#words[@]} == 1 || ${#words[@]} == 2 )) || { cli_bad 'profile add takes the user, and a name for the profile.'; return 2; }
             CLI_REF=${words[0]} CLI_NAME=${words[1]:-} ;;
         'profile rename')
@@ -313,6 +323,8 @@ cli_do_user_create() {
     if [[ -n $CLI_START ]]; then CREATE_USER_OPTIONS+=(--start "$CLI_START"); fi
     if [[ -n $CLI_PROFILE_NAME ]]; then CREATE_USER_OPTIONS+=(--profile-name "$CLI_PROFILE_NAME"); fi
     if [[ -n $CLI_CALLER ]]; then CREATE_USER_OPTIONS+=(--caller "$CLI_CALLER"); fi
+    if [[ -n $CLI_REFERENCE ]]; then CREATE_USER_OPTIONS+=(--reference "$CLI_REFERENCE"); fi
+    if [[ -n $CLI_DIGEST ]]; then CREATE_USER_OPTIONS+=(--digest "$CLI_DIGEST"); fi
     CREATE_USER_STRICT=1
     act_client_create "$CLI_NAME" auto || rc=$?
     if [[ -n $CREATED_ID ]]; then
@@ -343,17 +355,19 @@ cli_do_batch_add_volume() { users_ready || true; act_batch add-volume "$CLI_NUMB
 cli_do_user_add_days() {
     users_ready || true
     cli_find_user "$CLI_REF" || return
-    act_users_change add-days --id "$CLI_USER_ID" --days "$CLI_NUMBER"
+    act_users_change add-days --id "$CLI_USER_ID" --days "$CLI_NUMBER" \
+        ${CLI_CALLER:+--caller "$CLI_CALLER"} ${CLI_REFERENCE:+--reference "$CLI_REFERENCE"}
 }
 cli_do_user_add_volume() {
     users_ready || true
     cli_find_user "$CLI_REF" || return
-    act_users_change add-volume --id "$CLI_USER_ID" --bytes "$CLI_NUMBER"
+    act_users_change add-volume --id "$CLI_USER_ID" --bytes "$CLI_NUMBER" \
+        ${CLI_CALLER:+--caller "$CLI_CALLER"} ${CLI_REFERENCE:+--reference "$CLI_REFERENCE"}
 }
 cli_do_user_addon() {
     users_ready || true
     cli_find_user "$CLI_REF" || return
-    ADDON_CALLER=$CLI_CALLER
+    ADDON_CALLER=$CLI_CALLER ADDON_REFERENCE=$CLI_REFERENCE
     act_user_addon "$CLI_USER_ID" "$CLI_ADDON"
 }
 cli_do_profile_add() {
@@ -361,6 +375,7 @@ cli_do_profile_add() {
     users_ready || true
     cli_find_user "$CLI_REF" || return
     CREATE_USER_STRICT=1
+    PROFILE_CALLER=$CLI_CALLER
     act_profile_add "$CLI_USER_ID" "$CLI_NAME" || rc=$?
     if [[ -n $CREATED_ID ]]; then
         info "The profile is kept on the server: $OUT_DIR/$CREATED_ID.ovpn. To hand it out: sudo darban profile share $CREATED_ID"
@@ -498,6 +513,8 @@ cli_report() {
                 "$ACT_CONFLICT") reason=conflict ;;
                 "$ACT_NOT_FOUND") reason=not_found ;;
                 "$ACT_UNAVAILABLE") reason=unavailable ;;
+                "$ACT_LIMIT") reason=user_limit_reached ;;
+                "$ACT_REFERENCE") reason=reference_used ;;
                 *) reason=error ;;
             esac ;;
     esac
@@ -512,7 +529,7 @@ cli_report() {
     fi
     while IFS=$'\t' read -r kind a b c d _; do
         case $kind in
-            user) ok "User $a: $b." ;;
+            user) if [[ $b == again ]]; then ok "User $a: this was done before with the same reference. Nothing was changed."; else ok "User $a: $b."; fi ;;
             client) ok "Certificate $a: $b." ;;
             member) ok "Profile $b of user $a: $c." ;;
             limit) ok "User $a: $b is now $c." ;;

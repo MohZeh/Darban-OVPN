@@ -16,7 +16,7 @@ import (
 	"github.com/MohZeh/Darban-VPN/internal/programs"
 )
 
-// The persons of the test's directory, one of each role, and two programs whose users are theirs alone (User.Owner).
+// The persons of the test's directory, one of each role, and two programs whose users are theirs alone (User.Program).
 const (
 	ownerID     = "0000000000000000000000000000000a"
 	operatorID  = "0000000000000000000000000000000b"
@@ -35,7 +35,7 @@ func byPerson(id string) identity.Request {
 	return identity.Request{Channel: identity.ByPerson, Actor: identity.Actor{Person: id}}
 }
 
-// own is the decision of a service that reaches only the users it made.
+// own is the decision of a service that reaches only its own users.
 func own(id string) identity.Decision {
 	return identity.Decision{Access: identity.Own, Program: &identity.Program{ID: id, Kind: identity.Service}}
 }
@@ -114,7 +114,7 @@ func belongs(t *testing.T, s *Store, u UserView, owner string) UserView {
 	if err != nil {
 		t.Fatal(err)
 	}
-	file.Owner = owner
+	file.Program = owner
 	if err := s.writeUser(file); err != nil {
 		t.Fatal(err)
 	}
@@ -337,7 +337,7 @@ func TestAServiceOwnsWhatItMakes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return u.Owner
+		return u.Program
 	}
 	shop, bot, all := service("Shop", identity.ReachOwn), service("Bot", identity.ReachOwn), service("All", identity.ReachAll)
 	mine := create(t, s, shop, NewUser{Name: "mine", Profiles: []NewProfile{{ID: cn(t)}}})
@@ -384,19 +384,19 @@ func TestAServiceOwnsWhatItMakes(t *testing.T) {
 	}
 }
 
-// No verb shows whose a user is, or takes it.
-func TestNoVerbShowsTheOwner(t *testing.T) {
+// A verb shows whose a user is, and no reference; a change keeps both.
+func TestAVerbShowsTheProgramAndNoReference(t *testing.T) {
 	s := migrated(t).store
-	u := belongs(t, s, create(t, s, root, NewUser{Name: "mine", Profiles: []NewProfile{{ID: cn(t)}}}), mineID)
+	u := belongs(t, s, create(t, s, root, NewUser{Name: "mine", Reference: "r-77", Profiles: []NewProfile{{ID: cn(t)}}}), mineID)
 	got, err := s.Rename(root, u.ID, "renamed")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if text, err := json.Marshal(got); err != nil || strings.Contains(string(text), mineID) || strings.Contains(string(text), "owner") {
-		t.Errorf("the view names the owner: %s, %v", text, err)
+	if text, err := json.Marshal(got); err != nil || got.Program != mineID || strings.Contains(string(text), "r-77") || strings.Contains(string(text), "reference") {
+		t.Errorf("the view: %s, %v", text, err)
 	}
-	if file, err := s.readUser(u.ID); err != nil || file.Owner != mineID {
-		t.Errorf("a change lost the owner: %+v, %v", file, err)
+	if file, err := s.readUser(u.ID); err != nil || file.Program != mineID || len(file.References) != 1 {
+		t.Errorf("a change lost the program, or the reference: %+v, %v", file, err)
 	}
 }
 
@@ -478,7 +478,7 @@ func TestActiveUsers(t *testing.T) {
 	want("one whose time has ended", mineID, 1)
 	// A file that cannot be read may be anyone's: there is no number.
 	writeFile(t, s.userPath(second.ID), "{\n")
-	if _, err := s.active(mineID); !errors.Is(err, ledger.ErrDamaged) {
+	if _, err := s.active(mineID); !errors.Is(err, ErrUnread) || strings.Contains(err.Error(), second.ID) {
 		t.Errorf("with a damaged user: %v", err)
 	}
 }

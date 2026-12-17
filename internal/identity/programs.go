@@ -16,7 +16,7 @@ const (
 	Console Kind = "console"
 )
 
-// Reach is how far a service reaches: the users it made, or everything. A console has none.
+// Reach is how far a service reaches: its own users, or everything. A console has none.
 type Reach string
 
 const (
@@ -34,6 +34,8 @@ type Program struct {
 	Reach    Reach
 	Disabled bool
 	Created  int64
+	// MaxUsers is the most active users a service may have, 0 for no cap (internal/users compares it).
+	MaxUsers int
 	// Stamp changes with the program's key: a session keeps the one it was opened with (internal/auth).
 	Stamp string `json:"-"`
 }
@@ -42,6 +44,8 @@ type Program struct {
 // that cannot be read is any other error.
 type Programs interface {
 	Find(id string) (Program, error)
+	// IDs are the IDs of every program, read once.
+	IDs() (map[string]bool, error)
 }
 
 // The refusals of a program. ErrProgramRefused never says which of its reasons it is.

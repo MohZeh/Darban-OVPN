@@ -34,9 +34,11 @@ import (
 
 // FormatVersion is the version of the files of the store. A backup records it (backup.Stores.Users).
 //
-// Format 2 took the engine from the user and gave what only OpenVPN has a part of its own in the profile (#228). Format 1
-// was only ever written by builds between two releases, so a store of it is refused and left as it is, never converted.
-const FormatVersion = 2
+// Format 3 names the program whose user it is in program, where it was owner, and keeps the references of the requests
+// that changed the user (#134). Format 2 took the engine from the user and gave what only OpenVPN has a part of its own in
+// the profile (#228). Formats 1 and 2 were only ever written by builds between two releases, so a store of one is refused
+// and left as it is, never converted.
+const FormatVersion = 3
 
 // Engine is the VPN engine of every profile today, and the only one the store takes. A user has none, so that one user
 // could hold profiles of two engines. docs/design/core-boundary.md says what a second engine must bring.
@@ -44,8 +46,9 @@ const Engine = "openvpn"
 
 // The limits of the store.
 const (
-	// MaxRecord is the most bytes of one user's file: room for MaxProfiles profiles.
-	MaxRecord = 256 << 10
+	// MaxRecord is the most bytes of one user's file: room for MaxProfiles profiles with the longest names and for
+	// MaxReferences references together (TestAFullUserFits). It stays below strictjson.MaxSize.
+	MaxRecord = 768 << 10
 	// MaxProfiles is the most profiles a user has, removed ones included.
 	MaxProfiles = 500
 	// MaxPlansFile is the most bytes of plans.json: about 4,000 plans.
@@ -98,10 +101,10 @@ type User struct {
 	Format int    `json:"format"`
 	ID     string `json:"id"`
 	Name   string `json:"name"`
-	// Owner is the ID of the one whose user it is, or "" for the server's own. A caller whose decision is identity.Own
-	// reaches only the users with their ID here (reaches). It is the service that made the user (Create, #134), and no
-	// verb shows it. One whose program is gone is the server's own: IDs are never used again.
-	Owner   string `json:"owner,omitempty"`
+	// Program is the ID of the service whose user it is, or "" for the server's own. A service that reaches only its own
+	// users reaches those with its ID here (reaches). It is the one that made the user (Create), until the owner gives
+	// them to another (Assign). One whose program is gone is the server's own: IDs are never used again.
+	Program string `json:"program,omitempty"`
 	Status  string `json:"status"`
 	Version uint64 `json:"version"`
 	Created int64  `json:"created"`
@@ -117,6 +120,8 @@ type User struct {
 	// not connected yet.
 	Started  int64     `json:"started,omitempty"`
 	Profiles []Profile `json:"profiles"`
+	// References are the last requests that named a reference and changed the user, the oldest first (reference.go).
+	References []Reference `json:"references,omitempty"`
 }
 
 // Profile is one certificate of a user. Its ID is the common name of the certificate (G5): there is no other.
@@ -178,8 +183,8 @@ func (u *User) Validate() error {
 		return errors.New("the ID is not 32 hexadecimal digits")
 	case !ValidName(u.Name):
 		return errors.New("the name is not valid")
-	case u.Owner != "" && !identity.ValidID(u.Owner):
-		return errors.New("the owner is not an ID")
+	case u.Program != "" && !identity.ValidID(u.Program):
+		return errors.New("the program is not an ID")
 	case u.Status != Active && u.Status != Suspended:
 		return fmt.Errorf("%q is not a state of a user", u.Status)
 	case u.Version < 1 || u.Created < 1:
@@ -216,7 +221,7 @@ func (u *User) Validate() error {
 		}
 		names[strings.ToLower(p.Name)] = true
 	}
-	return nil
+	return validReferences(u.References)
 }
 
 func (p *Profile) valid() error {

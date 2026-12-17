@@ -528,6 +528,9 @@ users_say_refusal() {
         'REFUSED: not_found'*) warn 'Not changed: this user or profile is not there any more.' ;;
         'REFUSED: no_store'*) warn 'The users are not ready yet. Open the menu again.' ;;
         'REFUSED: in_use'*) warn 'Not changed: another user holds this profile.' ;;
+        'REFUSED: user_limit_reached: '*) warn "Not changed: $(safe_text "${said#REFUSED: user_limit_reached: }")." ;;
+        'REFUSED: reference_used: '*) warn 'Not changed: this reference was used before, by another request.' ;;
+        'REFUSED: users_unread: '*) warn "Not changed: $(safe_text "${said#REFUSED: users_unread: }")." ;;
         'REFUSED: invalid: '*) warn "Not changed: $(safe_text "${said#REFUSED: invalid: }")." ;;
         'REFUSED: '*) warn "Not changed: $(safe_text "${said#REFUSED: }")." ;;
         'ERROR: damaged: '*) fail "A record of the users cannot be read, and is left as it was: $(safe_text "${said#ERROR: damaged: }")" ;;
@@ -536,8 +539,10 @@ users_say_refusal() {
 }
 act_users_change() {
     # act_users_change <command of darban-core users> <option>...: a change of a user or of a profile, and why it was
-    # refused. ACT_NOT_FOUND: the user or the profile is not there any more; ACT_INVALID: another refusal of the rules,
-    # as a name with a line break; 1: the store could not be read or written.
+    # refused. ACT_NOT_FOUND: the user or the profile is not there any more; ACT_LIMIT, ACT_REFERENCE, ACT_UNAVAILABLE as
+    # users_refusal_rc; ACT_INVALID: another refusal of the rules, as a name with a line break; 1: the store could not be
+    # read or written. Days or bytes whose reference was used for them before are not added again, and the record gives the
+    # limit as it is.
     local out rc=0 verb=$1 user line what value profile='' arg prev=''
     for arg in "$@"; do
         if [[ ${prev:-} == --profile ]]; then profile=$arg; fi
@@ -563,11 +568,7 @@ act_users_change() {
         return 0
     fi
     users_say_refusal "$out"
-    case $out in
-        'REFUSED: not_found'*) return "$ACT_NOT_FOUND" ;;
-        REFUSED:*) return "$ACT_INVALID" ;;
-    esac
-    return 1
+    return "$(users_refusal_rc "$out")"
 }
 denied_sync() {
     # denied_sync: the profiles of the suspended users are the ones OpenVPN refuses at connect: the list is written from the
@@ -720,10 +721,12 @@ act_client_create() {
     # profile, under the CA lock. The client becomes a user with this one profile, or, given a user, one more profile
     # of that user, under the profile name profile-name gave. With auto the name is checked again under the lock and
     # whether it was used before is read there, not taken from the caller. CREATE_USER_OPTIONS (a plan or limits for
-    # the new user) are checked before anything is issued. With CREATE_USER_STRICT a user that could not be made, or a
+    # the new user) are checked before anything else, under the lock: with a reference (--reference) that made a user
+    # before, nothing is issued, and the record is user <ID> again. With CREATE_USER_STRICT a user that could not be made, or a
     # profile that could not be added to its user, is a partial result, never a success. Sets CREATED_ID. Records:
     # client <ID> created|created-again, user <ID> created, member <user> <ID> added, and partial <what> <ID> <detail>.
-    # ACT_INVALID: a name valid_client_name refuses, or a plan or a limit the store refuses;
+    # ACT_INVALID: a name valid_client_name refuses, or a plan or a limit the store refuses; ACT_LIMIT, ACT_REFERENCE,
+    # ACT_UNAVAILABLE as users_refusal_rc;
     # ACT_NOT_FOUND: no such plan; ACT_CONFLICT: another session gave a valid client
     # this name meanwhile; 1: no certificate was signed; ACT_PARTIAL: one was, but its issue did not finish, or its
     # user, or its profile, was not made.
@@ -731,6 +734,20 @@ act_client_create() {
     CREATED_ID=''
     valid_client_name "$name" || { warn "\"$(safe_text "$name")\" is not a name for a new client."; return "$ACT_INVALID"; }
     ca_lock || return 1
+    # The reference, the plan and the limits of the new user, checked under the lock and before any certificate is issued,
+    # so that a refused one leaves nothing behind. It comes before the check of the name: when the reference made a user
+    # already, the name is in use, by that user's own certificate.
+    if [[ -z $user ]] && (( ${#CREATE_USER_OPTIONS[@]} )); then
+        out=$(users_core create-check --name "$name" "${CREATE_USER_OPTIONS[@]}" 2>&1) || {
+            users_say_refusal "$out"
+            return "$(users_refusal_rc "$out")"
+        }
+        if [[ $out == again$'\t'* ]]; then
+            record user "${out#again$'\t'}" again
+            ca_unlock
+            return 0
+        fi
+    fi
     # What a profile needs, checked under the lock and before any certificate is issued: the menu asks it earlier, and
     # a command without the menu has no earlier.
     profile_preconditions || return 1
@@ -741,18 +758,6 @@ act_client_create() {
         if [[ $valid != valid ]]; then warn "\"$(safe_text "$name")\" is not a name for a new client."; return "$ACT_INVALID"; fi
         if [[ $in_use == in-use ]]; then warn "\"$(safe_text "$name")\" cannot be used: it still has a valid certificate."; return "$ACT_CONFLICT"; fi
         if [[ $used == used ]]; then reused=1; else reused=0; fi
-    fi
-    # The plan and the limits of the new user, checked under the lock and before any certificate is issued, so that
-    # a refused one leaves nothing behind.
-    if [[ -z $user ]] && (( ${#CREATE_USER_OPTIONS[@]} )); then
-        out=$(users_core create-check --name "$name" "${CREATE_USER_OPTIONS[@]}" 2>&1 >/dev/null) || {
-            users_say_refusal "$out"
-            case $out in
-                'REFUSED: not_found'*) return "$ACT_NOT_FOUND" ;;
-                REFUSED:*) return "$ACT_INVALID" ;;
-            esac
-            return 1
-        }
     fi
     # One call: the name checked again under the lock, a free random ID, and the record (darban-core ledger client new).
     row=$("$DARBAN_CORE" ledger client new --dir "$LEDGER_DIR" --pki "$DARBAN_PKI" --name "$name" --ca "$DARBAN_PKI/ca.crt" 2>/dev/null) || rc=$?
@@ -783,7 +788,7 @@ act_client_create() {
         # A profile of an add-on: act_user_addon gives it to the user, with the rest of the add-on, in one write.
         audit "profile issued for an add-on: $name ($id) for user $user"
     elif [[ -n $user ]]; then
-        if users_core profile-add --id "$user" --profile "$id" --ledger "$LEDGER_DIR" --name "$profile" >/dev/null 2>&1; then
+        if users_core profile-add --id "$user" --profile "$id" --ledger "$LEDGER_DIR" --name "$profile" ${PROFILE_CALLER:+--caller "$PROFILE_CALLER"} >/dev/null 2>&1; then
             record member "$user" "$id" added
         else
             warn "The certificate of $name is issued, but it could not be added to its user. It connects all the same; revoke it from menu 4 if it is not wanted."
@@ -816,8 +821,13 @@ act_client_create() {
 }
 users_refusal_rc() {
     # users_refusal_rc <what darban-core users said>: the act_ status of a refusal of the store; 1 for anything else.
+    # ACT_LIMIT: the service has as many active users as it may; ACT_REFERENCE: the reference was used for another request;
+    # ACT_UNAVAILABLE: a user's file cannot be read, and the answer needs every user.
     case $1 in
         'REFUSED: not_found'*) printf '%s\n' "$ACT_NOT_FOUND" ;;
+        'REFUSED: user_limit_reached'*) printf '%s\n' "$ACT_LIMIT" ;;
+        'REFUSED: reference_used'*) printf '%s\n' "$ACT_REFERENCE" ;;
+        'REFUSED: users_unread'*) printf '%s\n' "$ACT_UNAVAILABLE" ;;
         REFUSED:*) printf '%s\n' "$ACT_INVALID" ;;
         *) printf '1\n' ;;
     esac
@@ -827,17 +837,24 @@ act_user_addon() {
     # write. Everything is checked first (darban-core users addon-check, for ADDON_CALLER when it is set). Each profile
     # the add-on gives is a new certificate, issued then; then darban-core users addon puts the add-on on the user in
     # one write: its volume and days on the user's as they are under the users' lock, and its profiles. Records:
-    # client <ID> created, member <user> <ID> added, limit <user> volume|duration <value>, partial. ACT_NOT_FOUND,
-    # ACT_INVALID, ACT_CONFLICT, 1: nothing was changed;
+    # client <ID> created, member <user> <ID> added, limit <user> volume|duration <value>, partial. With ADDON_REFERENCE,
+    # an add-on it was used for before issues nothing and changes nothing: user <user> again. ACT_NOT_FOUND,
+    # ACT_INVALID, ACT_CONFLICT, ACT_LIMIT, ACT_REFERENCE, ACT_UNAVAILABLE, 1: nothing was changed;
     # ACT_PARTIAL: certificates were issued, or one was signed, and the add-on was not put on the user.
     local user=$1 plan=$2 out name uname='' kind state rows valid in_use used reused client rc=0 line what value
     local -a caller=() names=() ids=() core_args=()
     if [[ -n ${ADDON_CALLER:-} ]]; then caller=(--caller "$ADDON_CALLER"); fi
+    if [[ -n ${ADDON_REFERENCE:-} ]]; then caller+=(--reference "$ADDON_REFERENCE"); fi
     ca_lock || return 1
     out=$(users_core addon-check --id "$user" --plan "$plan" "${caller[@]}" 2>&1) || {
         users_say_refusal "$out"
         return "$(users_refusal_rc "$out")"
     }
+    if [[ $out == again$'\t'* ]]; then
+        record user "$user" again
+        ca_unlock
+        return 0
+    fi
     mapfile -t names < <(sed -n 's/^name\t//p' <<<"$out")
     if (( ${#names[@]} )); then
         profile_preconditions || return 1
@@ -1036,8 +1053,9 @@ act_profile_add() {
     # act_profile_add <user> [profile name]: one more profile for a user, a new certificate, under the CA lock. The user,
     # its name and its state, the profile's name and the client's name are all read here, under the lock, and checked
     # before anything is issued; then it is act_client_create. Sets CREATED_ID. Records as act_client_create's.
-    # ACT_NOT_FOUND: no such user; ACT_INVALID: a name no profile can have, or a user that is not active; ACT_CONFLICT: a
-    # client has that name; and what act_client_create returns.
+    # ACT_NOT_FOUND: no such user; ACT_INVALID: a name no profile can have, or a user that is not active; ACT_LIMIT: the
+    # service PROFILE_CALLER has as many active users as it may, and this one would be one more; ACT_CONFLICT: a client has
+    # that name; and what act_client_create returns.
     local user=$1 pname=${2:-} out kind id state name uname='' ustate='' client rows valid in_use used reused=0
     ca_lock || return 1
     profile_preconditions || return 1
@@ -1053,7 +1071,10 @@ act_profile_add() {
         warn "The user $(safe_text "$uname") is not active, so no profile was added."
         return "$ACT_INVALID"
     fi
-    out=$(users_core profile-name --id "$user" --name "$pname" 2>&1) || { users_say_refusal "$out"; return "$ACT_INVALID"; }
+    out=$(users_core profile-name --id "$user" --name "$pname" ${PROFILE_CALLER:+--caller "$PROFILE_CALLER"} 2>&1) || {
+        users_say_refusal "$out"
+        return "$(users_refusal_rc "$out")"
+    }
     pname=${out#name$'\t'}
     client=$(profile_client_name "$uname" "$pname")
     rows=$(client_name_check "$client") || rows=''

@@ -66,6 +66,7 @@ func whoami(s *Service, c *Call) (Outcome, error) {
 		shown := apiPerson(*p)
 		out.Person = &shown
 	}
+	s.activeUsers(out.Program)
 	return Outcome{Result: &out}, nil
 }
 

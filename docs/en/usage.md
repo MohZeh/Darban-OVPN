@@ -113,18 +113,18 @@ For a script, or a program that manages this server, everything menu 2 does with
 
 ```bash
 sudo darban user create NAME [--plan ID] [--volume BYTES] [--days N] [--reset never|30d] [--start first|created] \
-    [--profile-name NAME] [--caller CALLER]
+    [--profile-name NAME] [--reference TEXT] [--caller CALLER]
 sudo darban user rename USER NAME
-sudo darban user add-days USER DAYS
-sudo darban user add-volume USER BYTES
-sudo darban user addon USER PLAN [--caller CALLER]
+sudo darban user add-days USER DAYS [--reference TEXT] [--caller CALLER]
+sudo darban user add-volume USER BYTES [--reference TEXT] [--caller CALLER]
+sudo darban user addon USER PLAN [--reference TEXT] [--caller CALLER]
 sudo darban user suspend USER
 sudo darban user resume USER
 sudo darban batch suspend USER...
 sudo darban batch resume USER...
 sudo darban batch add-days --days N USER...
 sudo darban batch add-volume --volume BYTES USER...
-sudo darban profile add USER [NAME]
+sudo darban profile add USER [NAME] [--caller CALLER]
 sudo darban profile rename PROFILE NAME [--user USER]
 sudo darban profile revoke PROFILE --yes [--user USER]
 sudo darban profile remove PROFILE --yes [--user USER]
@@ -136,6 +136,7 @@ sudo darban expiring [--days N]
 - **Choosing a user or a profile.** Give an ID, as menu 2 shows it. A user can also be given by name, found as menu 2 searches; a profile by name only together with `--user`, among that user's profiles. A name that two users, or two profiles, have is an error, never a guess: nothing is changed, and the command lists the IDs.
 - **Limits.** `user create` takes a plan, or the limits themselves (bytes, days, volume reset, when the days start); a value given with a plan wins over the plan's. `add-days` and `add-volume` add to what the user has when the command runs, never to what you last saw. A user with no limit has nothing to add to, and the command refuses.
 - **First profile and caller.** `--profile-name` names the user's first profile. `--caller` is for the machine interface: who asked (`root`, the default, `person:ID` or `program:ID`), checked again under the lock.
+- **Doing it once.** `--reference` takes a text of your own, 1 to 64 letters, digits and `. _ : -`. The same command again with it changes nothing and succeeds, also months later, so a script that does not know whether its command ran can just run it again. Any other command with that text is refused. Each user keeps the last 1,000.
 - **Add-ons.** `user addon` puts an add-on plan on a user: its bytes and days are added to the user's limits as they are when the command runs, and each profile it gives is a new certificate. A user with no volume limit, or no time limit, has nothing to add the add-on's bytes or days to, and the command refuses. Everything is checked before any certificate is issued.
 - **Suspend and resume.** `user suspend` refuses every profile of the user at connect, ends their open sessions and removes their open links, and revokes nothing. `user resume` lets the profiles that are not revoked connect again; it brings no link back. Both can be run again: the second run changes nothing, or finishes what the first left (the result then says what, with exit status 3).
 - **Groups.** `batch` runs one action on 1 to 50 users at once, each by ID and once, under one lock, and says what it did for each user. A user that fails does not stop the others; the exit status is 3 when any user is not done. A suspension writes the list of refused connections once for the whole group, before it ends any session. Without the management interface of OpenVPN a suspension is partial, because a session that is open cannot be ended or known to be absent: the users are suspended and refused at connect all the same, and each says so. There is no group revoke and no group renew.

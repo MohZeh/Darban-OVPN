@@ -20,16 +20,18 @@ const DefaultIdentity = "/var/lib/darban/identity.json"
 const Usage = `
 darban-core programs COMMAND [options] [--identity FILE]: the programs that use the machine interface, for root on this
 server (docs/design/program-access.md). They are kept in programs.json beside FILE (` + DefaultIdentity + `).
-  list                   prints "program ID KIND STATE SCOPES REACH CREATED NAME" for each: KIND service or console, STATE
-                         active or disabled, SCOPES as read,manage, REACH own, all or "-"
+  list                   prints "program ID KIND STATE SCOPES REACH MAX_USERS CREATED NAME" for each: KIND service or
+                         console, STATE active or disabled, SCOPES as read,manage, REACH own, all or "-", MAX_USERS
+                         the most active users a service may have or "-" for no cap
   get --id ID            prints that line for one
-  add --name NAME --kind service|console --scopes SCOPE,... [--reach own|all]
+  add --name NAME --kind service|console --scopes SCOPE,... [--reach own|all] [--max-users N]
                          makes a program; prints its line, then "key KEY". The key is shown this once and is not kept
-  set-access --id ID --scopes SCOPE,... [--reach own|all]
+  set-access --id ID --scopes SCOPE,... [--reach own|all] [--max-users N]
+                         all of it anew: without --max-users, or with 0, the service has no cap
   new-key --id ID        prints the line, then "key KEY": the old key is of no use at once
   disable --id ID
   enable --id ID
-  remove --id ID         the users it made stay, as the server's own
+  remove --id ID         its users stay, as the server's own (darban-core users list --program ID)
 SCOPE is read, manage, settings, network or admin. A service has a reach; a console has none, and has the scope read.
 Disabling or removing a console, or giving it a new key, ends the sessions opened through it; when they could not be
 ended the change holds, and the command says so and exits with status 1. A store that cannot be read is
@@ -66,8 +68,8 @@ func Run(args []string, stdout, stderr io.Writer, open func(identityFile string)
 var options = map[string][2][]string{
 	"list":       {nil, nil},
 	"get":        {{"id"}, nil},
-	"add":        {{"name", "kind", "scopes"}, {"reach"}},
-	"set-access": {{"id", "scopes"}, {"reach"}},
+	"add":        {{"name", "kind", "scopes"}, {"reach", "max-users"}},
+	"set-access": {{"id", "scopes"}, {"reach", "max-users"}},
 	"new-key":    {{"id"}, nil},
 	"disable":    {{"id"}, nil},
 	"enable":     {{"id"}, nil},
@@ -119,12 +121,22 @@ func run(args []string, stdout io.Writer, open func(string) *Store) error {
 		for _, sc := range p.Scopes {
 			scopes = append(scopes, string(sc))
 		}
-		w.Write("program", p.ID, string(p.Kind), state, strings.Join(scopes, ","), reach,
+		most := "-"
+		if p.MaxUsers > 0 {
+			most = strconv.Itoa(p.MaxUsers)
+		}
+		w.Write("program", p.ID, string(p.Kind), state, strings.Join(scopes, ","), reach, most,
 			strconv.FormatInt(p.Created, 10), p.Name)
 	}
 	var p identity.Program
 	var key string
 	var err error
+	most := 0
+	if text := o("max-users"); text != "" {
+		if most, err = strconv.Atoi(text); err != nil {
+			return fmt.Errorf("%w: --max-users is a whole number", identity.ErrInvalid)
+		}
+	}
 	switch args[0] {
 	case "list":
 		list, err := store.List(root)
@@ -139,9 +151,9 @@ func run(args []string, stdout io.Writer, open func(string) *Store) error {
 		p, err = store.Get(root, o("id"))
 	case "add":
 		p, key, err = store.Add(root, New{Name: o("name"), Kind: identity.Kind(o("kind")), Scopes: scopesOf(o("scopes")),
-			Reach: identity.Reach(o("reach"))})
+			Reach: identity.Reach(o("reach")), MaxUsers: most})
 	case "set-access":
-		p, err = store.SetAccess(root, o("id"), scopesOf(o("scopes")), identity.Reach(o("reach")))
+		p, err = store.SetAccess(root, o("id"), scopesOf(o("scopes")), identity.Reach(o("reach")), most)
 	case "new-key":
 		p, key, err = store.NewKey(root, o("id"))
 	case "disable":

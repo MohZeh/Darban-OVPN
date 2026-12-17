@@ -30,7 +30,7 @@ func usersAddDays(s *Service, c *Call) (Outcome, error) {
 	if p.Days < 1 || p.Days > users.MaxDays {
 		return Outcome{Target: p.User}, fmt.Errorf("%w: days to add are 1 to %d", identity.ErrInvalid, users.MaxDays)
 	}
-	return usersAdd(s, c, p.UserRef, "add-days", strconv.Itoa(p.Days),
+	return usersAdd(s, c, p.UserRef, "add-days", strconv.Itoa(p.Days), p.Reference, users.NamedDays(p.Reference, p.Days),
 		func(u *users.User) bool { return u.Duration != 0 }, "this user has no time limit, so there is nothing to add days to")
 }
 
@@ -41,13 +41,15 @@ func usersAddVolume(s *Service, c *Call) (Outcome, error) {
 		return Outcome{Target: p.User}, fmt.Errorf("%w: bytes to add are 1 to %d", identity.ErrInvalid,
 			uint64(users.MaxVolume))
 	}
-	return usersAdd(s, c, p.UserRef, "add-volume", strconv.FormatUint(p.Volume, 10),
+	return usersAdd(s, c, p.UserRef, "add-volume", strconv.FormatUint(p.Volume, 10), p.Reference,
+		users.NamedVolume(p.Reference, p.Volume),
 		func(u *users.User) bool { return u.Volume != 0 }, "this user has no volume limit, so there is nothing to add bytes to")
 }
 
-// usersAdd runs darban user add-days or add-volume on one user the caller reaches; darban checks the limit again, on
-// the user as they are under its lock. A user with no limit (limited is false) has nothing to add to.
-func usersAdd(s *Service, c *Call, ref v1.UserRef, cmd, amount string, limited func(*users.User) bool, none string) (Outcome, error) {
+// usersAdd runs darban user add-days or add-volume, for the caller, on one user the caller reaches; darban checks the
+// limit, the reference and the cap of a service again, on the user as they are under its lock. A user with no limit
+// (limited is false) has nothing to add to. A reference is looked for before if_version and the limit.
+func usersAdd(s *Service, c *Call, ref v1.UserRef, cmd, amount, reference string, n users.Named, limited func(*users.User) bool, none string) (Outcome, error) {
 	h, err := s.host()
 	if err != nil {
 		return Outcome{}, err
@@ -56,13 +58,24 @@ func usersAdd(s *Service, c *Call, ref v1.UserRef, cmd, amount string, limited f
 	if err != nil {
 		return Outcome{Target: ref.User}, err
 	}
+	caller, err := callerOf(c.Request)
+	if err != nil {
+		return Outcome{Target: ref.User}, err
+	}
+	opts := []string{"--caller", caller}
+	if reference != "" {
+		if out, done, err := h.again(c, u.ID, n); err != nil || done {
+			return out, err
+		}
+		opts = append(opts, "--reference", reference)
+	}
 	if ref.IfVersion != 0 && ref.IfVersion != u.Version {
 		return Outcome{Target: ref.User}, fmt.Errorf("%w: the user is at version %d", ErrConflict, u.Version)
 	}
 	if !limited(u) {
 		return Outcome{Target: ref.User}, fmt.Errorf("%w: %s", identity.ErrInvalid, none)
 	}
-	partial, _, err := h.darban("user", cmd, nil, u.ID, amount)
+	partial, _, err := h.darban("user", cmd, opts, u.ID, amount)
 	if err != nil {
 		return Outcome{Target: u.ID}, err
 	}
@@ -106,7 +119,7 @@ func usersExpiring(s *Service, c *Call) (Outcome, error) {
 		u, err := h.Users.Holder(cert.ID)
 		switch {
 		case err == nil:
-			holder, owner = u.ID, u.Owner
+			holder, owner = u.ID, u.Program
 		case !errors.Is(err, identity.ErrNotFound):
 			return Outcome{}, unreadable(c, err)
 		}
@@ -123,7 +136,7 @@ func usersExpiring(s *Service, c *Call) (Outcome, error) {
 		if err != nil {
 			return Outcome{}, unreadable(c, err)
 		}
-		if c.Reaches(u.Owner) {
+		if c.Reaches(u.Program) {
 			r.Users = append(r.Users, v1.UserEnd{ID: e.ID, Name: e.Name, Duration: e.Duration, Ends: e.Ends,
 				DaysLeft: e.DaysLeft, Ended: e.Ended})
 		}

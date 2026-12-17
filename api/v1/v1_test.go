@@ -345,6 +345,9 @@ func TestTheRefusalsOfTheCoreAreInTheTable(t *testing.T) {
 		"internal/users.ErrNoStore":              users.ErrNoStore,
 		"internal/users.ErrNotServable":          users.ErrNotServable,
 		"internal/users.ErrEnded":                users.ErrEnded,
+		"internal/users.ErrReferenceUsed":        users.ErrReferenceUsed,
+		"internal/users.ErrUserLimit":            users.ErrUserLimit,
+		"internal/users.ErrUnread":               users.ErrUnread,
 		"internal/mgmt.ErrBusy":                  mgmt.ErrBusy,
 		"internal/mgmt.ErrNoInterface":           mgmt.ErrNoInterface,
 		"internal/mgmt.ErrTimeout":               mgmt.ErrTimeout,
@@ -370,6 +373,7 @@ func TestTheRefusalsOfTheCoreAreInTheTable(t *testing.T) {
 	}
 	// The statuses of the commands of darban (lib/darban/paths.sh), and the two refusals of #198 and #199.
 	for _, from := range []string{"ACT_INVALID (40)", "ACT_CONFLICT (41)", "ACT_NOT_FOUND (42)", "ACT_UNAVAILABLE (44)",
+		"ACT_LIMIT (47)", "ACT_REFERENCE (48)",
 		"restore_format_refused (#198)", "merge-check: a clash record (#199)"} {
 		n := 0
 		for _, e := range Errors {

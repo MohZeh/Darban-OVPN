@@ -22,10 +22,10 @@ connection with the same profile ends the first. The code is `internal/users`; r
 - A file that is there but cannot be read stops what wanted it, and is left as it was. It is never replaced by an
   empty or a new one. A list leaves out a user whose file cannot be read, and names its ID to the owner and
   operators.
-- `format` is the version of the files (2). A backup records it in its manifest, under `stores.users`.
-- Format 1 was only ever written by builds between two releases, so nothing converts it (#228). A store of it is refused as
+- `format` is the version of the files (3). A backup records it in its manifest, under `stores.users`.
+- Formats 1 and 2 were only ever written by builds between two releases, so nothing converts them (#228, #134). A store of one is refused as
   a whole, with its format in the message, and left byte for byte as it is: no user is added next to the old ones. A backup
-  of it is refused before anything changes. A server of v1.0.x has no store: its first start makes one of format 2.
+  of it is refused before anything changes. A server of v1.0.x has no store: its first start makes one of format 3.
 
 ## A user
 
@@ -33,7 +33,7 @@ connection with the same profile ends the first. The code is `internal/users`; r
 | --- | --- |
 | `id` | 128 random bits, as 32 hexadecimal digits. Global: no two servers make the same one. |
 | `name` | 1 to 64 characters of any script, renamable. Never used to find or merge a user. |
-| `owner` | None. Kept for the programs of #134: whose user it is. Nothing outside the core sets it or sees it today. |
+| `program` | The ID of the service the user belongs to, or none for the server's own ([program-access.md](program-access.md)). |
 | `status` | `active`, or `suspended` (G10). |
 | `version` | Grows by one at each change of the user. |
 | `created` | Seconds since the epoch. |
@@ -42,6 +42,10 @@ connection with the same profile ends the first. The code is `internal/users`; r
 | `reset` | `never`, or `30d`: every 30 days from the user's start. |
 | `duration` | Days from the start; 0 is no limit. |
 | `start` | `first`: the first accepted connection, recorded once in `started` (G21). `at`: `started` holds it already. |
+| `references` | The last 1,000 requests that named a `reference`, so each acts once. No verb shows them. |
+
+A user's file is at most 768 KiB: 500 profiles and 1,000 references, each with the longest of everything, fit in it. A backup
+takes 64 MiB in all, so about 110 users as full as that, or far more ordinary ones.
 
 A user has no engine: each profile has its own, so one user could later hold profiles of two.
 
@@ -85,9 +89,9 @@ while the connection events are on in `server.conf`; a suspension on a server wh
 
 ### Who is an active user
 
-`active` (`internal/users/active.go`) counts the active users of one owner, by one rule (`counts`): a user counts while
-at least one of their profiles is `active` and their days have not ended, suspended or not. No verb gives the number
-yet: #134 uses it for the cap of a program.
+`active` (`internal/users/active.go`) counts the active users of one program, by one rule (`counts`): a user counts while
+at least one of their profiles is `active` and their days have not ended, suspended or not. The cap of a service
+(`max_users`) is compared with it, and `whoami` and `programs.get` show it.
 
 ### Names
 
@@ -115,14 +119,15 @@ result is partial and names it.
 ## The verbs
 
 Every verb goes through the check of the identity directory with its channel (docs/design/identity-directory.md).
-Ownership limits every list and every lookup: a caller whose access is `own` reaches only the users they own, and any
-other is `not_found`, the same answer as for one that is not there. No role has that access today; the tests give it by
-hand, and #134 builds on it.
+The reach limits every list and every lookup: a service whose reach is `own` reaches only the users that belong to it, and
+any other is `not_found`, the same answer as for one that is not there. A person reaches every user. What a service may ask
+is in [program-access.md](program-access.md).
 
 | Verb | Who |
 | --- | --- |
 | `users.list`, `users.get` | owner, operator, viewer |
 | `users.create`, `users.addon` | owner, operator |
+| `users.assign` | owner |
 | `users.rename`, `users.set_volume`, `users.set_duration`, `users.set_start`, `users.set_reset` | owner, operator |
 | `profiles.rename`, `profiles.revoke` | owner, operator |
 | `profiles.add`, `profiles.remove` | owner, operator |

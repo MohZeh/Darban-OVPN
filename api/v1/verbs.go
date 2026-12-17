@@ -109,6 +109,7 @@ var verbs = []Verb{
 	verb[UsersListParams, UsersPage]("users.list", AreaUser),
 	verb[UserRef, User]("users.get", AreaUser),
 	verb[UsersCreateParams, User]("users.create", AreaUser),
+	verb[UsersAssignParams, User]("users.assign", AreaUser),
 	verb[UsersRenameParams, User]("users.rename", AreaUser),
 	verb[UsersSetVolumeParams, User]("users.set_volume", AreaUser),
 	verb[UsersSetDurationParams, User]("users.set_duration", AreaUser),

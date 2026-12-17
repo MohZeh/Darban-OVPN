@@ -305,6 +305,7 @@ func TestNoChangeWhileARestoreIsUnfinished(t *testing.T) {
 	before := files(t, srv.Host.Users.Dir)
 	plan := fmt.Sprintf(`{"plan":%q}`, strings.Repeat("a", 32))
 	for verb, params := range map[string]string{
+		"users.assign":       on(""),
 		"users.rename":       on(`,"name":"X"`),
 		"users.set_volume":   on(`,"volume":5`),
 		"users.set_duration": on(`,"duration":5`),

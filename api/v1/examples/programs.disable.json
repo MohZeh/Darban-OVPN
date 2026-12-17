@@ -26,6 +26,7 @@
         "manage"
       ],
       "reach": "own",
+      "max_users": 200,
       "disabled": true,
       "created": 1793491200
     }

@@ -96,6 +96,10 @@ var Errors = []ErrorDef{
 		[]string{"reserved (G20)"}},
 	{"not_servable", "DRB-USER-206", "the user is suspended, or the profile is not active: no route hands the profile out (H4)",
 		[]string{"internal/users.ErrNotServable"}},
+	{"reference_used", "DRB-USER-207", "this caller used the reference for another request, or for a user it does not reach any more; nothing was changed",
+		[]string{"internal/users.ErrReferenceUsed", "ACT_REFERENCE (48), reason reference_used"}},
+	{"user_limit_reached", "DRB-USER-302", "the service has as many active users as its max_users allows, and the request would make one more; nothing was changed",
+		[]string{"internal/users.ErrUserLimit", "ACT_LIMIT (47), reason user_limit_reached"}},
 
 	// NET.
 	{"invalid_name", "DRB-NET-101", "a name for a setting or a list is not valid", []string{"reserved (G17)"}},
@@ -126,7 +130,7 @@ var Errors = []ErrorDef{
 	{"conflict", "DRB-CORE-202", "the object is not at the version the caller named in if_version, or a name matches more than one object; nothing was changed",
 		[]string{"ACT_CONFLICT (41), reason conflict", "internal/api.ErrConflict", "internal/identity.ErrConflict"}},
 	{"unavailable", "DRB-CORE-203", "this server cannot do it now, or cannot say; nothing was changed",
-		[]string{"ACT_UNAVAILABLE (44), reason unavailable", "internal/api.ErrUnavailable"}},
+		[]string{"ACT_UNAVAILABLE (44), reason unavailable", "internal/api.ErrUnavailable", "internal/users.ErrUnread"}},
 	{NotFound, "DRB-CORE-204", "no such job or audit entry", []string{"internal/identity.ErrNotFound"}},
 	{"not_available", "DRB-CORE-205", "the verb is in the table, but the group that builds it has not landed",
 		[]string{"internal/identity.ErrNotBuilt"}},

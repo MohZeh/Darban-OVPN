@@ -8033,6 +8033,21 @@ test_commands_without_the_menu() {
     out=$(mgr user add-volume Lena 1152921504606846976); rc_is 'a sum above the largest volume is refused' 1 "$?"
     has 'nothing changed' $'\t1500\t30d\t36\tat\t' "$(users_of get --id "$lena")"
 
+    # #134: with a reference a command acts once.
+    for _ in 1 2; do
+        out=$(mgr user add-days Lena 1 --reference r-1); rc_is 'days with a reference' 0 "$?"
+        has 'are added once' 'duration is now 37' "$out"
+    done
+    out=$(cli_stdout user add-days Lena 2 --reference r-1 --json); rc_is 'other days with it are refused' 1 "$?"
+    [[ $(json_at 'd["reason"]' <<<"$out") == reference_used ]]; rc_is 'by a reason of its own' 0 "$?"
+    out=$(mgr user create Refd --days 5 --reference r-2); rc_is 'a user is made with a reference' 0 "$?"
+    before=$(wc -l < "$PKI/index.txt")
+    out=$(mgr user create Refd --days 5 --reference r-2); rc_is 'the same command again succeeds' 0 "$?"
+    has 'and says so' 'done before with the same reference' "$out"
+    out=$(mgr user create Refd --days 6 --reference r-2); rc_is 'another one is refused' 1 "$?"
+    has 'for the reference' 'this reference was used before' "$out"
+    [[ $(wc -l < "$PKI/index.txt") == "$before" && $(user_id Refd | wc -l) == 1 ]]; rc_is 'one user and one certificate' 0 "$?"
+
     # Profiles.
     out=$(mgr profile add Kian tablet); rc_is 'a profile is added' 0 "$?"
     tablet=$(cn_of 'Kian tablet')
@@ -8187,7 +8202,7 @@ SH
     [[ $(json_at 'd["days"]' <<<"$out") == 36500 && $(json_at 'len(d["users"]) >= 1' <<<"$out") == True ]]; rc_is 'the same as JSON' 0 "$?"
 
     # A mistake in the command is exit 2, before anything is read.
-    for args in user 'user create' 'user rename Kian' 'user add-days Kian abc' 'user add-days Kian 0' 'user create A --bogus' 'user create A B' \
+    for args in user 'user create' 'user rename Kian' 'user add-days Kian abc' 'user add-days Kian 0' 'user create A --digest x' 'user rename Kian A --reference r' 'user create A --bogus' 'user create A B' \
         'profile add' 'profile revoke x' 'profile share x --protocol ftp' 'profile rename a' 'expiring --days x' 'expiring now' 'backup' 'backup set-key' 'backup set-key age1x' 'backup set-key AGE-SECRET-KEY-1X' "backup set-key $AGE_KEY --caller sales" \
         "user create A --caller telegram:$(printf '%032d' 0)" 'user create A --caller program:shop' "user addon A B --caller service:shop" "backup set-key $AGE_KEY --caller program:$(printf '%032d' 0)" "user create A --owner $(printf '%032d' 0)" \
         "backup set-key $AGE_KEY --user x" 'crl' 'crl fix now' 'crl fix --yes --days 1' 'update list now' 'update list --days 1' 'update lists' '--json user create A'; do

@@ -547,12 +547,19 @@ func TestAServiceReachesOnlyItsOwn(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("a program that is gone")
-	srv.set(srv.omid, func(u map[string]any) { delete(u, "owner") })
+	srv.set(srv.omid, func(u map[string]any) { delete(u, "program") })
 	check("the server")
 	if len(srv.asked) != 0 || len(srv.engine.ended) != 0 {
 		t.Errorf("darban was asked %v, sessions ended %v", srv.asked, srv.engine.ended)
 	}
+	if resp := srv.as(srv.mine, "users.assign", on("")); resp.Code != code(t, "program_not_allowed") {
+		t.Errorf("a service says whose a user is: %+v", resp)
+	}
 	var page v1.UsersPage
+	result(t, srv.as(srv.mine, "users.list", fmt.Sprintf(`{"program":%q}`, srv.theirs.id)), &page)
+	if page.Total != 0 || len(page.Users) != 0 {
+		t.Errorf("the users of another, by its ID: %+v", page)
+	}
 	result(t, srv.as(srv.mine, "users.list", `{}`), &page)
 	if page.Total != 1 || page.Pages != 1 || len(page.Users) != 1 || page.Users[0].ID != srv.sara {
 		t.Errorf("the users of the service: %+v", page)

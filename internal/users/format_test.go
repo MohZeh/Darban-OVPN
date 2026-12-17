@@ -73,6 +73,30 @@ func asFormat1(t *testing.T, s *Store) {
 	}
 }
 
+// #134: format 2, whose users named their program as owner, was only written by such builds too.
+func TestAUserOfFormat2IsRefused(t *testing.T) {
+	s := migrated(t).store
+	u := create(t, s, root, NewUser{Name: "a"})
+	data, err := os.ReadFile(s.userPath(u.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := strings.Replace(string(data), `"format":3`, `"format":2`, 1)
+	old = strings.Replace(old, `"status"`, `"owner":"`+mineID+`","status"`, 1)
+	if strings.Count(old, `"format":2`) != 1 || strings.Count(old, `"owner"`) != 1 {
+		t.Fatalf("the user's file: %s", data)
+	}
+	writeFile(t, s.userPath(u.ID), old)
+	_, err = s.Get(root, u.ID)
+	is(t, "users.get", err, ledger.ErrDamaged)
+	if err == nil || !strings.Contains(err.Error(), "it is of format 2") {
+		t.Errorf("the refusal does not name the format: %v", err)
+	}
+	if after, err := os.ReadFile(s.userPath(u.ID)); err != nil || string(after) != old {
+		t.Errorf("the file was written: %s, %v", after, err)
+	}
+}
+
 // #228: only builds between two releases wrote a store of format 1, so nothing converts one. Everything that needs the
 // users refuses it and says which format it is, and no byte of it changes (H6): no user is written next to the old ones.
 func TestAStoreOfFormat1IsRefused(t *testing.T) {

@@ -137,7 +137,8 @@ same ID acts once.
   anything longer is a job. So one still `pending` after `PendingLife` (10 minutes) stopped without an answer. Whether
   it acted is not known, so it is never run again under that ID: a retry is `request_pending` without `until`, and
   the caller looks at the state and sends a new ID.
-- **Life.** An ID is kept 24 hours after its request began (`RequestLife`), whatever its state.
+- **Life.** An ID is kept 24 hours after its request began (`RequestLife`), whatever its state. A `reference` is what makes
+  a user, or days or bytes of one, once for longer than that ([program-access.md](program-access.md)).
 - **Two caps**, both kept when the file is written, so a file the core wrote is always one it reads again:
   - **20,000 IDs.** When they are full, the oldest that ended go first. A `pending` one is never dropped to make room:
     whether it acted is not known, and a retry would run it again. With only pending ones left, a new request with a
@@ -254,7 +255,7 @@ An action has one path, whoever asks for it: the menu, the command line or a pro
 
 | Verbs | What answers them |
 | --- | --- |
-| `users.list`, `users.get`, `users.rename`, `users.set_*`, `profiles.rename`, `plans.*` | the store of users and plans (`internal/users`), which is the whole action |
+| `users.list`, `users.get`, `users.rename`, `users.set_*`, `users.assign`, `profiles.rename`, `plans.*` | the store of users and plans (`internal/users`), which is the whole action |
 | `persons.*` | the directory (`internal/identity`), as `darban persons` |
 | `account.*`, `auth.*` | `internal/auth` |
 | `programs.*` | the store of programs, as `darban-core programs` |
@@ -434,7 +435,8 @@ command (H1). The installer, its checksums and the way back are those of the men
 ## The last verbs of users and profiles
 
 - **`users.add_days` and `users.add_volume`** run `darban user add-days` and `add-volume`, with the bounds and refusals
-  of the group actions: a user with no limit has nothing to add to. The result is the user after the change.
+  of the group actions: a user with no limit has nothing to add to. The result is the user after the change. One whose
+  `reference` did it before is answered with the user, before `if_version` and the limits are looked at.
 - **`users.expiring`** is what `darban expiring --json` says, limited to what the caller reaches. `days` 0 is the
   server's own warning. A certificate names the user who holds it (`user`), since a profile is named together with its
   user; one that no user holds is shown only to a caller that reaches every user.

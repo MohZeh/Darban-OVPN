@@ -38,6 +38,8 @@ const (
 	FormatVersion = 1
 	// Max is how many programs a server holds.
 	Max = 100
+	// MaxUsers is the highest cap on the active users of a service.
+	MaxUsers = 1_000_000
 	// KeyPrefix begins every key, so one that went astray is known for what it is.
 	KeyPrefix = "drbp_"
 
@@ -47,14 +49,16 @@ const (
 
 // program is one program as the file keeps it: the SHA-256 of its key, never the key.
 type program struct {
-	ID       string           `json:"id"`
-	Name     string           `json:"name"`
-	Kind     identity.Kind    `json:"kind"`
-	Scopes   []identity.Scope `json:"scopes"`
-	Reach    identity.Reach   `json:"reach,omitempty"`
-	Disabled bool             `json:"disabled,omitempty"`
-	Created  int64            `json:"created"`
-	Key      string           `json:"key_sha256"`
+	ID     string           `json:"id"`
+	Name   string           `json:"name"`
+	Kind   identity.Kind    `json:"kind"`
+	Scopes []identity.Scope `json:"scopes"`
+	Reach  identity.Reach   `json:"reach,omitempty"`
+	// MaxUsers is the most active users a service may have: 0, or left out, is no cap.
+	MaxUsers int    `json:"max_users,omitempty"`
+	Disabled bool   `json:"disabled,omitempty"`
+	Created  int64  `json:"created"`
+	Key      string `json:"key_sha256"`
 }
 
 type programsFile struct {
@@ -84,7 +88,7 @@ func (f *programsFile) Validate() error {
 		case p.Created < 1:
 			return fmt.Errorf("program %d: no time of creation", i+1)
 		}
-		if err := access(p.Kind, p.Scopes, p.Reach); err != nil {
+		if err := access(p.Kind, p.Scopes, p.Reach, p.MaxUsers); err != nil {
 			return fmt.Errorf("program %d: %w", i+1, err)
 		}
 		ids[p.ID], keys[p.Key] = true, true
@@ -97,8 +101,8 @@ func named(list []program, name string) bool {
 	return slices.ContainsFunc(list, func(p program) bool { return strings.EqualFold(p.Name, name) })
 }
 
-// access is the rule of a kind with its scopes and its reach.
-func access(kind identity.Kind, scopes []identity.Scope, reach identity.Reach) error {
+// access is the rule of a kind with its scopes, its reach and its cap on active users.
+func access(kind identity.Kind, scopes []identity.Scope, reach identity.Reach, maxUsers int) error {
 	if kind != identity.Service && kind != identity.Console {
 		return fmt.Errorf("%w: a program is a service or a console", identity.ErrInvalid)
 	}
@@ -117,6 +121,10 @@ func access(kind identity.Kind, scopes []identity.Scope, reach identity.Reach) e
 		return fmt.Errorf("%w: a console has no reach: each person has their own role", identity.ErrInvalid)
 	case kind == identity.Service && reach != identity.ReachOwn && reach != identity.ReachAll:
 		return fmt.Errorf("%w: the reach of a service is own or all", identity.ErrInvalid)
+	case kind == identity.Console && maxUsers != 0:
+		return fmt.Errorf("%w: a console has no max_users: it has no users of its own", identity.ErrInvalid)
+	case maxUsers < 0 || maxUsers > MaxUsers:
+		return fmt.Errorf("%w: max_users is 0, for no cap, to %d", identity.ErrInvalid, MaxUsers)
 	}
 	return nil
 }
@@ -134,7 +142,7 @@ func ordered(scopes []identity.Scope) []identity.Scope {
 
 func (p *program) known() identity.Program {
 	return identity.Program{ID: p.ID, Name: p.Name, Kind: p.Kind, Scopes: slices.Clone(p.Scopes), Reach: p.Reach,
-		Disabled: p.Disabled, Created: p.Created, Stamp: hash("stamp\x00" + p.Key)}
+		Disabled: p.Disabled, MaxUsers: p.MaxUsers, Created: p.Created, Stamp: hash("stamp\x00" + p.Key)}
 }
 
 // Sessions ends the sessions opened through a console: internal/auth fills it.
@@ -216,6 +224,20 @@ func (s *Store) Find(id string) (identity.Program, error) {
 		return identity.Program{}, identity.ErrProgramRefused
 	}
 	return p.known(), nil
+}
+
+// IDs are the IDs of every program, disabled or not: whether the ID in a user's file is a program's still. One read
+// serves a whole page of users.
+func (s *Store) IDs() (map[string]bool, error) {
+	f, err := s.load()
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]bool{}
+	for _, p := range f.Programs {
+		out[p.ID] = true
+	}
+	return out, nil
 }
 
 // ByKey is the program whose key is key. The hash of every program is compared, each in a time that does not depend on
@@ -334,6 +356,8 @@ type New struct {
 	Kind   identity.Kind
 	Scopes []identity.Scope
 	Reach  identity.Reach
+	// MaxUsers is the cap on the active users of a service, 0 for none.
+	MaxUsers int
 }
 
 // Add is the verb programs.add. It returns the program and its key, which is shown here once and not kept.
@@ -345,7 +369,7 @@ func (s *Store) Add(req identity.Request, in New) (identity.Program, string, err
 		if err != nil {
 			return err
 		}
-		if err := access(in.Kind, in.Scopes, in.Reach); err != nil {
+		if err := access(in.Kind, in.Scopes, in.Reach, in.MaxUsers); err != nil {
 			return err
 		}
 		if len(f.Programs) >= Max {
@@ -362,7 +386,7 @@ func (s *Store) Add(req identity.Request, in New) (identity.Program, string, err
 		if err != nil {
 			return err
 		}
-		p := program{ID: id, Name: name, Kind: in.Kind, Scopes: ordered(in.Scopes), Reach: in.Reach,
+		p := program{ID: id, Name: name, Kind: in.Kind, Scopes: ordered(in.Scopes), Reach: in.Reach, MaxUsers: in.MaxUsers,
 			Created: s.now().Unix(), Key: sum}
 		f.Programs = append(f.Programs, p)
 		out, key = p.known(), made
@@ -389,14 +413,15 @@ func newID(f *programsFile) (string, error) {
 	return "", errors.New("no free ID could be made")
 }
 
-// SetAccess is the verb programs.set_access: the scopes and the reach, both whole. A request under way keeps what it was
-// admitted with; the next one has the new ones.
-func (s *Store) SetAccess(req identity.Request, id string, scopes []identity.Scope, reach identity.Reach) (identity.Program, error) {
+// SetAccess is the verb programs.set_access: the scopes, the reach and the cap on active users, each whole: 0 takes
+// the cap away. A request under way keeps what it was admitted with; the next one has the new ones. A cap lower than the
+// users the service has cuts nobody off: it refuses the next one.
+func (s *Store) SetAccess(req identity.Request, id string, scopes []identity.Scope, reach identity.Reach, maxUsers int) (identity.Program, error) {
 	return s.change(req, "programs.set_access", id, func(p *program) error {
-		if err := access(p.Kind, scopes, reach); err != nil {
+		if err := access(p.Kind, scopes, reach, maxUsers); err != nil {
 			return err
 		}
-		p.Scopes, p.Reach = ordered(scopes), reach
+		p.Scopes, p.Reach, p.MaxUsers = ordered(scopes), reach, maxUsers
 		return nil
 	})
 }

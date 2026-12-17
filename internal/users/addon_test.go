@@ -45,7 +45,7 @@ func TestAnAddonAddsToTheUser(t *testing.T) {
 	p := newPlanned(t)
 	s := p.store
 	u := p.user(t, p.base.ID)
-	got, err := s.Addon(byPerson(operatorID), u.ID, p.addon.ID, nil)
+	got, err := s.Addon(byPerson(operatorID), u.ID, p.addon.ID, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func TestAnAddonAddsToTheUser(t *testing.T) {
 	if _, err := s.SetVolume(root, u.ID, 7); err != nil {
 		t.Fatal(err)
 	}
-	if got, err = s.Addon(root, u.ID, p.addon.ID, nil); err != nil || got.Volume != 12 {
+	if got, err = s.Addon(root, u.ID, p.addon.ID, nil, ""); err != nil || got.Volume != 12 {
 		t.Errorf("the add-on again: %+v, %v", got, err)
 	}
 }
@@ -66,17 +66,17 @@ func TestAnAddonWithProfiles(t *testing.T) {
 	s := p.store
 	devices := p.plan(t, PlanValues{Name: "Two more devices", Kind: Addon, Duration: 7, Profiles: 2})
 	u := p.user(t, p.base.ID)
-	names, err := s.AddonCheck(byPerson(operatorID), u.ID, devices.ID)
+	names, _, err := s.AddonCheck(byPerson(operatorID), u.ID, devices.ID, "")
 	if err != nil || !slices.Equal(names, []string{"P2", "P3"}) {
 		t.Fatalf("addon-check: %q %v", names, err)
 	}
 	// As many certificates as the add-on gives, no other number.
 	one := []NewProfile{{ID: cn(t), Name: names[0]}}
-	if _, err := s.Addon(byPerson(operatorID), u.ID, devices.ID, one); !errors.Is(err, identity.ErrInvalid) {
+	if _, err := s.Addon(byPerson(operatorID), u.ID, devices.ID, one, ""); !errors.Is(err, identity.ErrInvalid) {
 		t.Errorf("one certificate for two: %v", err)
 	}
 	two := append(one, NewProfile{ID: cn(t), Name: names[1]})
-	got, err := s.Addon(byPerson(operatorID), u.ID, devices.ID, two)
+	got, err := s.Addon(byPerson(operatorID), u.ID, devices.ID, two, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestAnAddonWithProfiles(t *testing.T) {
 	if _, err := s.Suspend(root, u.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.AddonCheck(root, u.ID, devices.ID); !errors.Is(err, ErrNotServable) {
+	if _, _, err := s.AddonCheck(root, u.ID, devices.ID, ""); !errors.Is(err, ErrNotServable) {
 		t.Errorf("profiles for a suspended user: %v", err)
 	}
 }
@@ -126,10 +126,10 @@ func TestARefusedAddonChangesNothing(t *testing.T) {
 	} {
 		user, _ := os.ReadFile(s.userPath(c.user))
 		index, _ := os.ReadFile(s.indexPath())
-		if _, err := s.AddonCheck(c.req, c.user, c.plan); !errors.Is(err, c.check) {
+		if _, _, err := s.AddonCheck(c.req, c.user, c.plan, ""); !errors.Is(err, c.check) {
 			t.Errorf("%s: addon-check said %v, not %v", c.name, err, c.check)
 		}
-		if _, err := s.Addon(c.req, c.user, c.plan, c.profiles); !errors.Is(err, c.want) {
+		if _, err := s.Addon(c.req, c.user, c.plan, c.profiles, ""); !errors.Is(err, c.want) {
 			t.Errorf("%s: addon said %v, not %v", c.name, err, c.want)
 		}
 		userAfter, _ := os.ReadFile(s.userPath(c.user))

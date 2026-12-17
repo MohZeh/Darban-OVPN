@@ -28,8 +28,8 @@ func TestDaysAndVolumeAreAddedToOneUser(t *testing.T) {
 		verb, field string
 		command     []string
 	}{
-		{"users.add_days", `"days":10`, []string{"user", "add-days", "--json", "--", srv.sara, "10"}},
-		{"users.add_volume", `"volume":500`, []string{"user", "add-volume", "--json", "--", srv.sara, "500"}},
+		{"users.add_days", `"days":10`, []string{"user", "add-days", "--json", "--caller", "program:" + srv.mine.id, "--", srv.sara, "10"}},
+		{"users.add_volume", `"volume":500`, []string{"user", "add-volume", "--json", "--caller", "program:" + srv.mine.id, "--", srv.sara, "500"}},
 	} {
 		params := fmt.Sprintf(`{"user":%q,%s}`, srv.sara, c.field)
 		srv.answer = doc(c.command[0]+" "+c.command[1], "ok", 0, "null", "")
