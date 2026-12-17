@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -599,6 +600,51 @@ func TestPlans(t *testing.T) {
 	}
 }
 
+// plans.update with only the values to change, and a version: of many who saw the same version, one wins.
+func TestAChangeAtAVersion(t *testing.T) {
+	s := migrated(t).store
+	plan, err := s.CreatePlan(root, PlanValues{Name: "Monthly", Kind: Base, Volume: 5, Duration: 30, Reset: ResetNever,
+		Start: StartFirst, Profiles: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	days, none := 60, 0
+	got, err := s.At(1).ChangePlan(root, plan.ID, PlanChange{Duration: &days})
+	want := plan
+	want.Duration, want.Version = 60, 2
+	if err != nil || got != want {
+		t.Errorf("one value: %+v, %v, want %+v", got, err, want)
+	}
+	_, err = s.ChangePlan(root, plan.ID, PlanChange{})
+	is(t, "no value", err, identity.ErrInvalid)
+	_, err = s.ChangePlan(root, plan.ID, PlanChange{Profiles: &none})
+	is(t, "a base plan without profiles", err, identity.ErrInvalid)
+	_, err = s.At(1).ChangePlan(root, plan.ID, PlanChange{Duration: &days})
+	is(t, "a plan at an old version", err, identity.ErrConflict)
+	is(t, "removing it at an old version", s.At(1).RemovePlan(root, plan.ID), identity.ErrConflict)
+
+	u := create(t, s, root, NewUser{Name: "raced", Profiles: []NewProfile{{ID: cn(t)}}})
+	results := make(chan error)
+	const callers = 8
+	for i := range callers {
+		go func() {
+			_, err := s.At(u.Version).Rename(root, u.ID, fmt.Sprintf("caller %d", i))
+			results <- err
+		}()
+	}
+	won := 0
+	for range callers {
+		if err := <-results; err == nil {
+			won++
+		} else {
+			is(t, "one who lost", err, identity.ErrConflict)
+		}
+	}
+	if now, err := s.Get(root, u.ID); won != 1 || err != nil || now.Version != u.Version+1 {
+		t.Errorf("%d callers won, the user is %+v, %v", won, now, err)
+	}
+}
+
 func TestListSearchAndPages(t *testing.T) {
 	f := migrated(t)
 	s := f.store
@@ -616,6 +662,9 @@ func TestListSearchAndPages(t *testing.T) {
 	}
 	if page, _ := s.List(root, Query{Page: 4, PerPage: 3}); len(page.Users) != 0 || page.Total != 8 {
 		t.Errorf("a page after the last: %+v", page)
+	}
+	if page, err := s.List(root, Query{Page: math.MaxInt, PerPage: MaxPerPage}); err != nil || len(page.Users) != 0 || page.Total != 8 {
+		t.Errorf("a page far after the last: %+v, %v", page, err)
 	}
 	for search, want := range map[string]string{
 		"USER 5":                          made[5].ID,

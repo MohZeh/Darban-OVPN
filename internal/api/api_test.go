@@ -211,6 +211,29 @@ func readExample(t *testing.T, verb string) example {
 	return e
 }
 
+// A verb is marked built in internal/identity exactly when the frame has a handler for it: one that is built and has none
+// would be not_available to every caller, and one with a handler that is not built is refused to all.
+func TestEveryBuiltVerbHasAHandler(t *testing.T) {
+	var missing, extra []string
+	for _, name := range identity.Verbs() {
+		if identity.Built(name) && handlers[name] == nil {
+			missing = append(missing, name)
+		}
+	}
+	for name := range handlers {
+		if !identity.Built(name) {
+			extra = append(extra, name)
+		}
+	}
+	slices.Sort(extra)
+	if len(missing) > 0 {
+		t.Errorf("built in internal/identity, and without a handler: %s", strings.Join(missing, ", "))
+	}
+	if len(extra) > 0 {
+		t.Errorf("with a handler, and not built in internal/identity: %s", strings.Join(extra, ", "))
+	}
+}
+
 // The table of who asks × verb (G8b, G24): every verb of the table, asked by root, by each role through a console of every
 // scope and through one without the scope admin, by a service of each reach, and by a service without each scope, with the
 // params of its example, is answered as the one check of internal/identity says (its tests say what that is for every verb),
@@ -218,18 +241,13 @@ func readExample(t *testing.T, verb string) example {
 func TestEveryRoleChannelAndVerb(t *testing.T) {
 	f := newFixture(t)
 	generous(t)
-	// Every verb the core has built gets a handler, the frame's own and those G8c answers, so that root, whose
-	// verbs are the persons', the programs' and the users' only (internal/identity), is in the table too.
+	// Every verb the core has built gets a handler that only counts: TestEveryBuiltVerbHasAHandler checks that it has a
+	// real one. A verb that is not built is refused by the check itself.
 	calls := map[string]int{}
 	f.Handlers = map[string]Handler{}
 	for _, name := range identity.Verbs() {
 		if identity.Built(name) {
 			f.Handlers[name] = stub(calls)
-		}
-	}
-	for name := range handlers {
-		if f.Handlers[name] == nil {
-			t.Fatalf("%s has a handler but is not built in internal/identity", name)
 		}
 	}
 
@@ -276,8 +294,6 @@ func TestEveryRoleChannelAndVerb(t *testing.T) {
 			want := ""
 			if _, err := f.Identity.Check(c.req, verb); err != nil {
 				want = failure(err, v.Area, "").Code
-			} else if f.Handlers[verb] == nil {
-				want = code(t, "not_available")
 			}
 			before := calls[verb]
 			var resp v1.Response

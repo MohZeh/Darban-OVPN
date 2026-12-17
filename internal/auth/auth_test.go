@@ -455,6 +455,68 @@ func TestRecheck(t *testing.T) {
 	}
 }
 
+// What Recheck returned changes the account, and nothing else does: not a session alone, not a request that says it was
+// checked, and not a check of credentials that root has reset since.
+func TestOnlyARecheckChangesTheAccount(t *testing.T) {
+	f := newFixture(t)
+	g := f.owner(t)
+	const next = "amber lantern 7 field"
+	steps := map[string]func(cur Current) error{
+		"password": func(cur Current) error { return f.PasswordRechecked(cur, next) },
+		"enroll":   func(cur Current) error { _, err := f.TOTPEnrollRechecked(cur); return err },
+		"disable":  func(cur Current) error { return f.TOTPDisableRechecked(cur) },
+	}
+	checked, err := f.Recheck(Recheck{Use: use(g, Local, home), Password: password})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Identity.ResetPassword(root, g.Person, password); err != nil {
+		t.Fatal(err)
+	}
+	g, err = f.Login(Login{Person: g.Person, Password: password, Channel: Local, Address: home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := f.Session(use(g, Local, home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	said := plain
+	said.Request.Rechecked = true
+	before, err := os.ReadFile(f.Identity.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, step := range steps {
+		if err := step(plain); !errors.Is(err, identity.ErrRecheck) {
+			t.Errorf("%s with a session: %v", name, err)
+		}
+		if err := step(said); !errors.Is(err, identity.ErrRecheck) {
+			t.Errorf("%s with a request that says it was checked: %v", name, err)
+		}
+		if err := step(checked); !errors.Is(err, ErrSession) {
+			t.Errorf("%s with a check from before a reset: %v", name, err)
+		}
+	}
+	if after, _ := os.ReadFile(f.Identity.Path); !bytes.Equal(before, after) {
+		t.Error("a refused change was written")
+	}
+	// Saved, and the other sessions not ended: an error of its own, never "nothing was changed".
+	cur, err := f.Recheck(Recheck{Use: use(g, Local, home), Password: password})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.Dir, SessionsFile), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.PasswordRechecked(cur, next); !errors.Is(err, identity.ErrSessions) {
+		t.Errorf("a change without its sessions: %v", err)
+	}
+	if after, _ := os.ReadFile(f.Identity.Path); bytes.Equal(before, after) {
+		t.Error("the new password was not saved")
+	}
+}
+
 // Wrong attempts never lock an account: they slow it down per channel, ban an address for a while, and the
 // internet never touches the local channel.
 func TestWrongAttempts(t *testing.T) {

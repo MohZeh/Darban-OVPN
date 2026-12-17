@@ -314,3 +314,22 @@ the contract only grows (README.md).
     when the program was not known. The `actor` of a job may be `program:ID`.
   - `persons.add` and `persons.add_owner` take `setup_code`, where the name was `setup_link`: the core gives a one-time code,
     and knows no page it could link to. The answer has `setup`, as before.
+
+## 2026-12-17
+
+- Every verb marked built has a handler now. These were in the contract and answered `not_available`: `users.list`,
+  `users.get`, `users.rename`, `users.set_volume`, `users.set_duration`, `users.set_start`, `users.set_reset`,
+  `profiles.rename`, `profiles.remove`, `plans.create`, `plans.update`, `plans.remove`, the nine `persons.*`, and the six
+  `account.*`. `hello` and `whoami` list them. No type and no field changes.
+  - `if_version` that is not the version now is `conflict` (DRB-CORE-202). The text of `UserRef` said `version_conflict`,
+    which no verb ever answered. That row (DRB-USER-202) stays reserved.
+  - The first sign-in code of `persons.add` and `persons.add_owner` is in the answer only, and is not kept for a retry: a
+    retry with the same `request_id` is `request_id_used`.
+  - `plans.create` of a base plan takes `reset` `never` and `start` `first` when they are left out. `plans.update` with no
+    value to change is `invalid`.
+  - `users.set_start` also takes `created`: the duration starts when the user was made. The user then shows `at`, with the time.
+  - `profiles.remove` may be `partial` with a new value of `what`, `profile`: it is revoked and still listed, and the same
+    verb again finishes it. `persons.*` and `account.*` may be `partial` with `session`.
+  - `account.sessions_end` takes either `session` or `others`. Both, or neither, is `invalid`.
+  - The password and the code of `recheck` are checked once, before the `request_id`. So a retry of a verb that needs them
+    needs a new code when TOTP is on, and after `account.password` the new password.

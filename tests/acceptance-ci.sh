@@ -1657,6 +1657,35 @@ for request in "{\"verb\":\"users.add_days\",\"params\":{\"user\":\"$dl_user\",\
     out=$(api_send "$request" "$shop_key")
     [[ $(api_field error <<<"$out") == not_found ]] || { echo "FAIL: the service reaches a user it did not make, ${request%%,*}: $out"; exit 1; }
 done
+# Its list holds its own user and counts no other; another's is not there for it. The owner sees both.
+out=$(api_send '{"verb":"users.list","params":{}}' "$shop_key")
+[[ $(api_field status <<<"$out") == ok && $(api_field result.total <<<"$out") == 1 && $out == *"$shop_user"* && $out != *"$dl_user"* ]] \
+    || { echo "FAIL: the service does not list its own user only: $out"; exit 1; }
+out=$(api_send "{\"verb\":\"users.get\",\"params\":{\"user\":\"$shop_user\"}}" "$shop_key")
+[[ $(api_field result.name <<<"$out") == apishop ]] || { echo "FAIL: the service does not read its own user: $out"; exit 1; }
+out=$(api_send "{\"verb\":\"users.get\",\"params\":{\"user\":\"$dl_user\"}}" "$shop_key")
+[[ $(api_field error <<<"$out") == not_found ]] || { echo "FAIL: the service reads a user it did not make: $out"; exit 1; }
+out=$(api_send "{\"verb\":\"users.list\",\"session\":$api_session,\"params\":{\"per_page\":500}}")
+[[ $(api_field status <<<"$out") == ok && $out == *"$shop_user"* && $out == *"$dl_user"* ]] \
+    || { echo "FAIL: the owner does not list both users: $out"; exit 1; }
+# A person added through the console signs in with the one-time code; a viewer lists the users and changes none.
+out=$(api_send "{\"verb\":\"persons.add\",\"session\":$api_session,\"recheck\":{\"password\":\"$api_password\"},\"params\":{\"name\":\"CI viewer\",\"role\":\"viewer\",\"setup_code\":true}}")
+viewer_code=$(api_field result.setup.code <<<"$out") || { echo "FAIL: persons.add gave no code: $(api_field error <<<"$out")"; exit 1; }
+viewer=$(api_field result.person.id <<<"$out")
+viewer_password=$(openssl rand -hex 16)
+out=$(api_send "{\"verb\":\"auth.setup\",\"params\":{\"code\":\"$viewer_code\",\"password\":\"$viewer_password\",\"channel\":\"local\",\"address\":\"127.0.0.1\"}}")
+viewer_token=$(api_field result.token <<<"$out") || { echo "FAIL: the code of a new person opened no session: $(api_field error <<<"$out")"; exit 1; }
+viewer_session="{\"token\":\"$viewer_token\",\"channel\":\"local\",\"address\":\"127.0.0.1\"}"
+out=$(api_send "{\"verb\":\"users.list\",\"session\":$viewer_session,\"params\":{\"per_page\":500}}")
+[[ $(api_field status <<<"$out") == ok && $out == *"$shop_user"* ]] || { echo "FAIL: the viewer does not list the users: $out"; exit 1; }
+out=$(api_send "{\"verb\":\"users.rename\",\"session\":$viewer_session,\"params\":{\"user\":\"$shop_user\",\"name\":\"renamed\"}}")
+[[ $(api_field error <<<"$out") == role_forbidden ]] || { echo "FAIL: the viewer was not refused a change: $out"; exit 1; }
+out=$(api_send "{\"verb\":\"persons.remove\",\"session\":$api_session,\"recheck\":{\"password\":\"$api_password\"},\"params\":{\"person\":\"$viewer\"}}")
+[[ $(api_field status <<<"$out") == ok ]] || { echo "FAIL: the viewer was not removed: $out"; exit 1; }
+out=$(api_send "{\"verb\":\"whoami\",\"session\":$viewer_session,\"params\":{}}")
+[[ $(api_field error <<<"$out") == session_expired ]] || { echo "FAIL: the session of a removed person: $out"; exit 1; }
+if grep -rqF -e "$viewer_code" -e "$viewer_password" /var/lib/darban /etc/darban; then echo 'FAIL: a code or a password of a person is in a file.'; exit 1; fi
+echo 'PASS: a service lists only its own user, and a person added through a console signs in with a code and changes nothing as a viewer.'
 # The owner reaches the user of the service, through the console.
 for verb in suspend resume; do
     out=$(api_send "{\"verb\":\"users.$verb\",\"session\":$api_session,\"params\":{\"user\":\"$shop_user\"}}")

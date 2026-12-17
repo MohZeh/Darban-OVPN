@@ -72,6 +72,9 @@ The table of verbs (`internal/identity/policy.go`) marks these verbs `recheck`, 
 through a console with `recheck_required` unless the request went through `auth.Recheck` in that same request. G18 calls
 it for the backup key. A wrong password there counts as a wrong sign-in.
 
+It is called once for a request, and returns what it checked. The change of a password and of TOTP takes that value, and
+never checks the password or the code a second time: a code is taken once, and a wrong password is one wrong attempt.
+
 ## Wrong attempts
 
 Wrong attempts never lock an account.
