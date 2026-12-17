@@ -57,11 +57,13 @@ const (
 	stateWithheld = "withheld"
 )
 
-// shownOnce are the verbs whose result holds a secret shown only once: a session token, a TOTP secret, a link, a
-// program's key, a file or a part of one. Their response is not kept, so a retry of one with the same ID is refused instead of answered again.
+// shownOnce are the verbs whose result holds a secret shown only once: a session token, a first sign-in code, a TOTP
+// secret, a link, a program's key, a file or a part of one. Their response is not kept, so a retry of one with the same ID
+// is refused instead of answered again.
 var shownOnce = map[string]bool{"auth.login": true, "auth.setup": true, "account.totp_enroll": true,
 	"shares.create": true, "profiles.download": true, "backup.download": true,
-	"backup.download_part": true, "programs.add": true, "programs.new_key": true}
+	"backup.download_part": true, "programs.add": true, "programs.new_key": true,
+	"persons.add": true, "persons.add_owner": true}
 
 // secretKeys are the keys of params whose values are secrets, in any letter case: never part of a digest.
 var secretKeys = map[string]bool{"password": true, "new_password": true, "code": true, "token": true, "secret": true}

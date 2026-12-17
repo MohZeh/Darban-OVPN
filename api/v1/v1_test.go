@@ -332,6 +332,7 @@ func TestTheRefusalsOfTheCoreAreInTheTable(t *testing.T) {
 		"internal/identity.ErrLastOwner":         identity.ErrLastOwner,
 		"internal/identity.ErrPassword":          identity.ErrPassword,
 		"internal/identity.ErrRecheck":           identity.ErrRecheck,
+		"internal/identity.ErrConflict":          identity.ErrConflict,
 		"internal/identity.ErrProgramRefused":    identity.ErrProgramRefused,
 		"internal/identity.ErrProgramNotAllowed": identity.ErrProgramNotAllowed,
 		"internal/auth.ErrSignIn":                auth.ErrSignIn,

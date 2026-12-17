@@ -68,6 +68,7 @@ var names = []struct {
 	{auth.ErrSlowDown, "slow_down"},
 	{jobs.ErrBusy, "busy"},
 	{ErrConflict, "conflict"},
+	{identity.ErrConflict, "conflict"},
 	{ErrUnavailable, "unavailable"},
 	{ErrPlanStale, "plan_stale"},
 	{ErrConfirmExpired, "confirm_expired"},
