@@ -1673,7 +1673,8 @@ out=$(api_send '{"verb":"users.list","params":{}}')
 "$CORE" programs remove --id "$shop"
 out=$(api_send '{"verb":"users.list","params":{}}' "$shop_key")
 [[ $(api_field error <<<"$out") == program_refused ]] || { echo "FAIL: the key of a removed program: $out"; exit 1; }
-"$CORE" users get --id "$shop_user" >/dev/null || { echo 'FAIL: the user of a removed service is gone.'; exit 1; }
+"$CORE" users get --dir /var/lib/darban/users --identity /var/lib/darban/identity.json --id "$shop_user" >/dev/null \
+    || { echo 'FAIL: the user of a removed service is gone.'; exit 1; }
 "$CORE" programs remove --id "$api_console"
 out=$(api_send "{\"verb\":\"whoami\",\"session\":$api_session,\"params\":{}}")
 [[ $(api_field error <<<"$out") == program_refused ]] || { echo "FAIL: a session through a removed console: $out"; exit 1; }
