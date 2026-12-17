@@ -58,7 +58,7 @@ var profiles = []v1.Profile{
 
 var user = v1.User{ID: userID, Name: "Sara", Status: v1.UserActive,
 	Version: 7, Created: now - 86400*20, Plan: planID, Volume: 50 * gib, Reset: v1.ResetNever, Duration: 30,
-	Start: v1.StartFirst, Started: now - 86400*19, Profiles: profiles}
+	Start: v1.StartFirst, Started: now - 86400*19, Program: serviceID, Profiles: profiles}
 
 func userWith(change func(*v1.User)) v1.User {
 	u := user
@@ -78,7 +78,7 @@ var console = v1.Program{ID: consoleID, Name: "Web", Kind: v1.ProgramConsole,
 	Created: now - 86400*80}
 
 var service = v1.Program{ID: serviceID, Name: "Shop", Kind: v1.ProgramService,
-	Scopes: []string{v1.ScopeRead, v1.ScopeManage}, Reach: v1.ReachOwn, Created: now - 86400*30}
+	Scopes: []string{v1.ScopeRead, v1.ScopeManage}, Reach: v1.ReachOwn, MaxUsers: 200, Created: now - 86400*30}
 
 func serviceWith(change func(*v1.Program)) v1.Program {
 	p := service
@@ -106,7 +106,7 @@ var examples = map[string]ex{
 	"users.expiring": {v1.UsersExpiringParams{Days: 7}, v1.Expiring{Days: 7,
 		Certificates: []v1.CertificateEnd{{ID: profile1, Name: "P1", User: userID, Expires: now + 86400*3, DaysLeft: 3}},
 		Users:        []v1.UserEnd{{ID: userID, Name: "Sara", Duration: 30, Ends: now + 86400*11, DaysLeft: 11}}}},
-	"users.add_days":   {v1.UsersAddDaysParams{UserRef: v1.UserRef{User: userID, IfVersion: 7}, Days: 10}, userWith(func(u *v1.User) { u.Version, u.Duration = 8, 40 })},
+	"users.add_days":   {v1.UsersAddDaysParams{UserRef: v1.UserRef{User: userID, IfVersion: 7}, Days: 10, Reference: "request-1028"}, userWith(func(u *v1.User) { u.Version, u.Duration = 8, 40 })},
 	"users.add_volume": {v1.UsersAddVolumeParams{UserRef: v1.UserRef{User: userID}, Volume: 10 * gib}, userWith(func(u *v1.User) { u.Version, u.Volume = 8, 60*gib })},
 
 	"hello": {v1.NoParams{}, v1.Hello{API: "v1", Version: "1.1.0", Verbs: []string{"hello", "users.create", "users.list", "whoami"},
@@ -202,12 +202,12 @@ var examples = map[string]ex{
 
 	"whoami":        {v1.NoParams{}, v1.Me{Person: &person, Program: &console, Role: v1.RoleOperator, Verbs: []string{"users.get", "users.list", "whoami"}}},
 	"programs.list": {v1.NoParams{}, v1.Programs{Programs: []v1.Program{service, console}}},
-	"programs.get":  {v1.ProgramRef{Program: serviceID}, service},
-	"programs.add": {v1.ProgramsAddParams{Name: "Shop", Kind: v1.ProgramService, Scopes: service.Scopes, Reach: v1.ReachOwn},
+	"programs.get":  {v1.ProgramRef{Program: serviceID}, serviceWith(func(p *v1.Program) { p.ActiveUsers = ptr(37) })},
+	"programs.add": {v1.ProgramsAddParams{Name: "Shop", Kind: v1.ProgramService, Scopes: service.Scopes, Reach: v1.ReachOwn, MaxUsers: 200},
 		v1.ProgramKeyed{Program: service, Key: programKey}},
 	"programs.set_access": {v1.ProgramsSetAccessParams{ProgramRef: v1.ProgramRef{Program: serviceID},
 		Scopes: []string{v1.ScopeRead}, Reach: v1.ReachAll},
-		serviceWith(func(p *v1.Program) { p.Scopes, p.Reach = []string{v1.ScopeRead}, v1.ReachAll })},
+		serviceWith(func(p *v1.Program) { p.Scopes, p.Reach, p.MaxUsers = []string{v1.ScopeRead}, v1.ReachAll, 0 })},
 	"programs.new_key": {v1.ProgramRef{Program: serviceID}, v1.ProgramKeyed{Program: service, Key: programKey}},
 	"programs.disable": {v1.ProgramRef{Program: serviceID}, serviceWith(func(p *v1.Program) { p.Disabled = true })},
 	"programs.enable":  {v1.ProgramRef{Program: serviceID}, service},
@@ -244,8 +244,9 @@ var examples = map[string]ex{
 	"users.list": {v1.UsersListParams{Search: "sara", Status: v1.UserActive, Page: 1, PerPage: 50},
 		v1.UsersPage{Users: []v1.User{user}, Total: 1, Page: 1, Pages: 1}},
 	"users.get": {v1.UserRef{User: userID}, user},
-	"users.create": {v1.UsersCreateParams{Name: "Sara", Plan: planID, Profiles: []v1.NewProfile{{}, {Name: "Phone"}}},
-		userWith(func(u *v1.User) { u.Version, u.Started, u.Created = 1, 0, now })},
+	"users.create": {v1.UsersCreateParams{Name: "Sara", Plan: planID, Profiles: []v1.NewProfile{{}, {Name: "Phone"}}, Reference: "request-1027"},
+		userWith(func(u *v1.User) { u.Version, u.Started, u.Created, u.Program = 1, 0, now, "" })},
+	"users.assign":       {v1.UsersAssignParams{UserRef: v1.UserRef{User: userID, IfVersion: 7}, Program: serviceID}, userWith(func(u *v1.User) { u.Version, u.Program = 8, serviceID })},
 	"users.rename":       {v1.UsersRenameParams{UserRef: v1.UserRef{User: userID, IfVersion: 7}, Name: "Sara M."}, userWith(func(u *v1.User) { u.Version, u.Name = 8, "Sara M." })},
 	"users.set_volume":   {v1.UsersSetVolumeParams{UserRef: v1.UserRef{User: userID}, Volume: 100 * gib}, userWith(func(u *v1.User) { u.Version, u.Volume = 8, 100*gib })},
 	"users.set_duration": {v1.UsersSetDurationParams{UserRef: v1.UserRef{User: userID}, Duration: 60}, userWith(func(u *v1.User) { u.Version, u.Duration = 8, 60 })},

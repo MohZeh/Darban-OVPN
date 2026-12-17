@@ -19,6 +19,7 @@ import (
 func init() {
 	handlers["users.list"] = usersList
 	handlers["users.get"] = usersGet
+	handlers["users.assign"] = usersAssign
 	handlers["users.rename"] = usersRename
 	handlers["users.set_volume"] = usersSetVolume
 	handlers["users.set_duration"] = usersSetDuration
@@ -45,7 +46,7 @@ func (s *Service) toChange() (*Host, error) {
 
 // userOutcome is the answer of a verb of the store on the user id. A user's file that cannot be read is not told to a
 // caller that does not reach every user (unreadable).
-func userOutcome(c *Call, id string, u users.UserView, err error) (Outcome, error) {
+func (h *Host) userOutcome(c *Call, id string, u users.UserView, err error) (Outcome, error) {
 	if errors.Is(err, ledger.ErrDamaged) {
 		err = unreadable(c, err)
 	}
@@ -54,7 +55,7 @@ func userOutcome(c *Call, id string, u users.UserView, err error) (Outcome, erro
 	}
 	// A user that cannot be shown leaves the result empty, and run answers by what the verb did: failed for one that only
 	// read, partial for one that changed the user.
-	out, _ := apiUser(u)
+	out, _ := h.apiUser(u)
 	return Outcome{Result: out, Target: id}, nil
 }
 
@@ -65,7 +66,7 @@ func usersList(s *Service, c *Call) (Outcome, error) {
 		return Outcome{}, err
 	}
 	p := c.Params.(*v1.UsersListParams)
-	q := users.Query{Search: p.Search, Status: p.Status, Page: p.Page, PerPage: p.PerPage}
+	q := users.Query{Search: p.Search, Status: p.Status, Program: p.Program, Page: p.Page, PerPage: p.PerPage}
 	if q.Page == 0 {
 		q.Page = 1
 	}
@@ -77,8 +78,9 @@ func usersList(s *Service, c *Call) (Outcome, error) {
 		return Outcome{}, err
 	}
 	out := v1.UsersPage{Users: []v1.User{}, Total: page.Total, Page: page.Page, Pages: page.Pages, Damaged: page.Damaged}
+	h.withoutGone(page.Users)
 	for _, u := range page.Users {
-		shown, err := apiUser(u)
+		shown, err := userShown(u)
 		if err != nil {
 			return Outcome{}, err
 		}
@@ -94,7 +96,18 @@ func usersGet(s *Service, c *Call) (Outcome, error) {
 	}
 	p := c.Params.(*v1.UserRef)
 	u, err := h.Users.At(p.IfVersion).Get(c.Request, p.User)
-	return userOutcome(c, p.User, u, err)
+	return h.userOutcome(c, p.User, u, err)
+}
+
+// usersAssign is the verb users.assign: the owner, or root, gives the user to a service, or to the server.
+func usersAssign(s *Service, c *Call) (Outcome, error) {
+	h, err := s.toChange()
+	if err != nil {
+		return Outcome{}, err
+	}
+	p := c.Params.(*v1.UsersAssignParams)
+	u, err := h.Users.At(p.IfVersion).Assign(c.Request, p.User, p.Program)
+	return h.userOutcome(c, p.User, u, err)
 }
 
 func usersRename(s *Service, c *Call) (Outcome, error) {
@@ -104,7 +117,7 @@ func usersRename(s *Service, c *Call) (Outcome, error) {
 	}
 	p := c.Params.(*v1.UsersRenameParams)
 	u, err := h.Users.At(p.IfVersion).Rename(c.Request, p.User, p.Name)
-	return userOutcome(c, p.User, u, err)
+	return h.userOutcome(c, p.User, u, err)
 }
 
 func usersSetVolume(s *Service, c *Call) (Outcome, error) {
@@ -114,7 +127,7 @@ func usersSetVolume(s *Service, c *Call) (Outcome, error) {
 	}
 	p := c.Params.(*v1.UsersSetVolumeParams)
 	u, err := h.Users.At(p.IfVersion).SetVolume(c.Request, p.User, p.Volume)
-	return userOutcome(c, p.User, u, err)
+	return h.userOutcome(c, p.User, u, err)
 }
 
 func usersSetDuration(s *Service, c *Call) (Outcome, error) {
@@ -124,7 +137,7 @@ func usersSetDuration(s *Service, c *Call) (Outcome, error) {
 	}
 	p := c.Params.(*v1.UsersSetDurationParams)
 	u, err := h.Users.At(p.IfVersion).SetDuration(c.Request, p.User, p.Duration)
-	return userOutcome(c, p.User, u, err)
+	return h.userOutcome(c, p.User, u, err)
 }
 
 func usersSetStart(s *Service, c *Call) (Outcome, error) {
@@ -134,7 +147,7 @@ func usersSetStart(s *Service, c *Call) (Outcome, error) {
 	}
 	p := c.Params.(*v1.UsersSetStartParams)
 	u, err := h.Users.At(p.IfVersion).SetStart(c.Request, p.User, p.Start, p.At)
-	return userOutcome(c, p.User, u, err)
+	return h.userOutcome(c, p.User, u, err)
 }
 
 func usersSetReset(s *Service, c *Call) (Outcome, error) {
@@ -144,7 +157,7 @@ func usersSetReset(s *Service, c *Call) (Outcome, error) {
 	}
 	p := c.Params.(*v1.UsersSetResetParams)
 	u, err := h.Users.At(p.IfVersion).SetReset(c.Request, p.User, p.Reset)
-	return userOutcome(c, p.User, u, err)
+	return h.userOutcome(c, p.User, u, err)
 }
 
 // profilesRename is the verb profiles.rename. The store finds a profile by its ID alone when no user is named; here the
@@ -159,5 +172,5 @@ func profilesRename(s *Service, c *Call) (Outcome, error) {
 		return Outcome{Target: p.Profile}, identity.ErrNotFound
 	}
 	u, err := h.Users.RenameProfile(c.Request, p.User, p.Profile, p.Name)
-	return userOutcome(c, p.Profile, u, err)
+	return h.userOutcome(c, p.Profile, u, err)
 }

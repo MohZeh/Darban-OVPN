@@ -41,8 +41,17 @@ func TestTheUsersRoundTrip(t *testing.T) {
 	o := fakeServer(t)
 	live := usersOf(t, &o)
 	root := identity.Request{Channel: identity.Root}
+	// #134: whose a user is, and the references, are in the user's file: a retry after a restore acts once too.
+	days, program := 30, strings.Repeat("ab", 16)
+	sara, err := live.Create(root, users.NewUser{Name: "Sara", Duration: &days, Reference: "r-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	saraFile := filepath.Join(o.Users, sara.ID+".json")
+	data, _ := os.ReadFile(saraFile)
+	write(t, saraFile, strings.Replace(string(data), `"status"`, `"program":"`+program+`","status"`, 1))
 	before, err := live.List(root, users.Query{Page: 1})
-	if err != nil || before.Total != 2 {
+	if err != nil || before.Total != 3 {
 		t.Fatalf("list: %+v, %v", before, err)
 	}
 	good, inner, _ := packed(t, o)
@@ -57,14 +66,14 @@ func TestTheUsersRoundTrip(t *testing.T) {
 		}
 	}
 	slices.Sort(names)
-	if len(names) != 3 || names[2] != "users/plans.json" {
+	if len(names) != 4 || names[3] != "users/plans.json" {
 		t.Fatalf("the members of the users: %v", names)
 	}
 	facts, stage, err := check(t, good)
 	if err != nil {
 		t.Fatalf("check: %v", err)
 	}
-	if !strings.Contains(facts, "\nusers=2\n") {
+	if !strings.Contains(facts, "\nusers=3\n") {
 		t.Errorf("the plans are counted as a user, or a user is not: %s", facts)
 	}
 	for _, name := range names {
@@ -77,14 +86,20 @@ func TestTheUsersRoundTrip(t *testing.T) {
 	// Restored: the stage's users folder in place of the store, without the index, which is made again.
 	restored := &users.Store{Dir: filepath.Join(stage, "users"), Identity: live.Identity}
 	after, err := restored.List(root, users.Query{Page: 1})
-	if err != nil || len(after.Users) != 2 {
+	if err != nil || len(after.Users) != 3 {
 		t.Fatalf("the users restored: %+v, %v", after, err)
 	}
 	for i := range before.Users {
 		if before.Users[i].ID != after.Users[i].ID || before.Users[i].Name != after.Users[i].Name ||
-			len(after.Users[i].Profiles) != 1 || !reflect.DeepEqual(after.Users[i].Profiles[0], before.Users[i].Profiles[0]) {
+			after.Users[i].Program != before.Users[i].Program || !reflect.DeepEqual(after.Users[i].Profiles, before.Users[i].Profiles) {
 			t.Errorf("user %d: %+v, then %+v", i, before.Users[i], after.Users[i])
 		}
+	}
+	if page, err := restored.List(root, users.Query{Page: 1, Program: program}); err != nil || page.Total != 1 || page.Users[0].ID != sara.ID {
+		t.Errorf("the users of the program: %+v, %v", page, err)
+	}
+	if again, err := restored.Create(root, users.NewUser{Name: "Sara", Duration: &days, Reference: "r-1"}); err != nil || again.ID != sara.ID {
+		t.Errorf("a retry after the restore: %+v, %v", again, err)
 	}
 	if plans, err := restored.Plans(root); err != nil || len(plans) != 1 || plans[0].Name != "ماهانه" {
 		t.Errorf("the plans restored: %+v, %v", plans, err)
@@ -105,15 +120,17 @@ func TestTheUsersRoundTrip(t *testing.T) {
 	if _, _, err := check(t, without); err == nil || !strings.Contains(err.Error(), "do not agree on the users") {
 		t.Errorf("a manifest naming users the archive lacks: %v", err)
 	}
+	withProfile := before.Users[slices.IndexFunc(before.Users, func(u users.UserView) bool { return len(u.Profiles) == 1 })]
+	member := "users/" + withProfile.ID + ".json"
 	damaged := changed(t, good, false, func(ms []tarMember) []tarMember {
 		for i := range ms {
-			if ms[i].hdr.Name == names[0] {
+			if ms[i].hdr.Name == member {
 				ms[i].data = []byte(strings.Replace(string(ms[i].data), `"engine":"openvpn"`, `"engine":"wireguard"`, 1))
 			}
 		}
 		return ms
 	})
-	if _, _, err := check(t, damaged); err == nil || !strings.Contains(err.Error(), names[0]+" is not valid data") {
+	if _, _, err := check(t, damaged); err == nil || !strings.Contains(err.Error(), member+" is not valid data") {
 		t.Errorf("a user that is not valid: %v", err)
 	}
 	// A server without users makes a backup without them, which says so.

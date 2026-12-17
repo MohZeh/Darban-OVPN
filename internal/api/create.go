@@ -32,7 +32,8 @@ func callerOf(r identity.Request) (string, error) {
 }
 
 // usersCreate is the verb users.create. The user is made with its first profile; each further one is darban profile
-// add, as profiles.add does, and one that could not be added is partial.
+// add, as profiles.add does, and one that could not be added is partial. With a reference that made a user before, darban
+// makes nothing, and neither does this: the user is that one, as they are now, with the profiles they have.
 func usersCreate(s *Service, c *Call) (Outcome, error) {
 	h, err := s.host()
 	if err != nil {
@@ -50,14 +51,32 @@ func usersCreate(s *Service, c *Call) (Outcome, error) {
 	if err != nil {
 		return Outcome{}, err
 	}
+	if p.Reference != "" {
+		if err := users.CheckReference(p.Reference); err != nil {
+			return Outcome{}, err
+		}
+		names := make([]string, len(profiles))
+		for i, one := range profiles {
+			names[i] = one.Name
+		}
+		opts = append(opts, "--reference", p.Reference, "--digest", users.CreateDigest(users.NewUser{Name: p.Name,
+			Plan: p.Plan, Volume: p.Volume, Duration: p.Duration, Reset: p.Reset, Start: p.Start}, names))
+	}
 	partial, records, err := h.darban("user", "create", opts, p.Name)
 	if err != nil {
 		return Outcome{}, err
 	}
 	id := ""
 	for _, r := range records {
-		if r.Kind == "user" && r.Fields["id"] != nil && r.Fields["event"] != nil && *r.Fields["event"] == "created" {
+		if r.Kind != "user" || r.Fields["id"] == nil || r.Fields["event"] == nil {
+			continue
+		}
+		switch *r.Fields["event"] {
+		case "created":
 			id = *r.Fields["id"]
+		case "again":
+			now, partial := h.userAfter(c, *r.Fields["id"], partial)
+			return Outcome{Result: now, Partial: partial, Target: *r.Fields["id"]}, nil
 		}
 	}
 	if id == "" {
@@ -73,7 +92,7 @@ func usersCreate(s *Service, c *Call) (Outcome, error) {
 		if more.Name != "" {
 			args = append(args, more.Name)
 		}
-		left, _, err := h.darban("profile", "add", nil, args...)
+		left, _, err := h.darban("profile", "add", opts[:2], args...)
 		if err != nil {
 			left = []v1.Partial{{What: "profile", ID: id, Detail: fmt.Sprintf("the user is made, but profile %d of %d "+
 				"could not be added (%v): add it with profiles.add", i+2, len(profiles), err)}}
@@ -84,7 +103,7 @@ func usersCreate(s *Service, c *Call) (Outcome, error) {
 	return Outcome{Result: now, Partial: partial, Target: id}, nil
 }
 
-// createOptions are the options of darban user create for p: the caller, then what the request gives. A value darban
+// createOptions are the options of darban user create for p: the caller, which are the first two, then what the request gives. A value darban
 // would refuse as a usage error is invalid here, before anything is run.
 func createOptions(c *Call, p *v1.UsersCreateParams, first v1.NewProfile) ([]string, error) {
 	caller, err := callerOf(c.Request)
@@ -134,7 +153,7 @@ func createOptions(c *Call, p *v1.UsersCreateParams, first v1.NewProfile) ([]str
 // usersAddon is the verb users.addon: darban user addon, for the caller, under the CA lock. The add-on's volume and days
 // are added to the user's as they are under the users' lock, and each profile it gives is a new certificate. if_version
 // is checked before anything is run; the add-on adds to the values as they are when it is written. A certificate issued
-// for an add-on that could not be put on the user is partial.
+// for an add-on that could not be put on the user is partial. A reference is looked for before if_version.
 func usersAddon(s *Service, c *Call) (Outcome, error) {
 	h, err := s.host()
 	if err != nil {
@@ -148,6 +167,13 @@ func usersAddon(s *Service, c *Call) (Outcome, error) {
 	if err != nil {
 		return Outcome{Target: p.User}, err
 	}
+	opts := []string{}
+	if p.Reference != "" {
+		if out, done, err := h.again(c, u.ID, users.NamedAddon(p.Reference, p.Plan)); err != nil || done {
+			return out, err
+		}
+		opts = []string{"--reference", p.Reference}
+	}
 	if p.IfVersion != 0 && p.IfVersion != u.Version {
 		return Outcome{Target: p.User}, fmt.Errorf("%w: the user is at version %d", ErrConflict, u.Version)
 	}
@@ -155,10 +181,21 @@ func usersAddon(s *Service, c *Call) (Outcome, error) {
 	if err != nil {
 		return Outcome{}, err
 	}
-	partial, _, err := h.darban("user", "addon", []string{"--caller", caller}, u.ID, p.Plan)
+	partial, _, err := h.darban("user", "addon", append([]string{"--caller", caller}, opts...), u.ID, p.Plan)
 	if err != nil {
 		return Outcome{Target: u.ID}, err
 	}
 	now, partial := h.userAfter(c, u.ID, partial)
 	return Outcome{Result: now, Partial: partial, Target: u.ID}, nil
+}
+
+// again is the answer of a request with a reference that was done on the user id before: the user as they are now, and
+// nothing is changed. Without done the request goes on, and darban looks for the reference again under the users' lock.
+func (h *Host) again(c *Call, id string, n users.Named) (Outcome, bool, error) {
+	done, _, err := h.Users.Done(c.Request, id, n)
+	if err != nil || !done {
+		return Outcome{Target: id}, false, err
+	}
+	now, partial := h.userAfter(c, id, nil)
+	return Outcome{Result: now, Partial: partial, Target: id}, true, nil
 }

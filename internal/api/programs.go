@@ -76,12 +76,27 @@ func (s *Service) program(c *Call, req *v1.Request, entry *v1.AuditEntry) error 
 }
 
 func apiProgram(p identity.Program) v1.Program {
-	out := v1.Program{ID: p.ID, Name: p.Name, Kind: string(p.Kind), Scopes: []string{}, Reach: string(p.Reach),
+	out := v1.Program{ID: p.ID, Name: p.Name, Kind: string(p.Kind), Scopes: []string{}, Reach: string(p.Reach), MaxUsers: p.MaxUsers,
 		Disabled: p.Disabled, Created: p.Created}
 	for _, sc := range p.Scopes {
 		out.Scopes = append(out.Scopes, string(sc))
 	}
 	return out
+}
+
+// activeUsers puts how many active users a service has on it, as the users' store has them now. Left out means nobody can
+// tell: a user's file that cannot be read may be one of the service's.
+func (s *Service) activeUsers(p *v1.Program) {
+	if p == nil || p.Kind != v1.ProgramService {
+		return
+	}
+	h, err := s.host()
+	if err != nil {
+		return
+	}
+	if n, err := h.Users.Active(p.ID); err == nil {
+		p.ActiveUsers = &n
+	}
 }
 
 func scopesOf(names []string) []identity.Scope {
@@ -126,6 +141,7 @@ func programsGet(s *Service, c *Call) (Outcome, error) {
 		return Outcome{Target: id}, err
 	}
 	out := apiProgram(p)
+	s.activeUsers(&out)
 	return Outcome{Result: &out, Target: id}, nil
 }
 
@@ -133,7 +149,7 @@ func programsGet(s *Service, c *Call) (Outcome, error) {
 func programsAdd(s *Service, c *Call) (Outcome, error) {
 	in := c.Params.(*v1.ProgramsAddParams)
 	p, key, err := s.Auth.Programs.Add(c.Request, programs.New{Name: in.Name, Kind: identity.Kind(in.Kind),
-		Scopes: scopesOf(in.Scopes), Reach: identity.Reach(in.Reach)})
+		Scopes: scopesOf(in.Scopes), Reach: identity.Reach(in.Reach), MaxUsers: in.MaxUsers})
 	if err != nil {
 		return Outcome{}, err
 	}
@@ -142,7 +158,7 @@ func programsAdd(s *Service, c *Call) (Outcome, error) {
 
 func programsSetAccess(s *Service, c *Call) (Outcome, error) {
 	in := c.Params.(*v1.ProgramsSetAccessParams)
-	p, err := s.Auth.Programs.SetAccess(c.Request, in.Program, scopesOf(in.Scopes), identity.Reach(in.Reach))
+	p, err := s.Auth.Programs.SetAccess(c.Request, in.Program, scopesOf(in.Scopes), identity.Reach(in.Reach), in.MaxUsers)
 	out := apiProgram(p)
 	return afterProgram(in.Program, &out, err)
 }

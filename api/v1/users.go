@@ -21,6 +21,9 @@ const (
 
 // User is one user. Volume is in bytes and Duration in days, 0 for no limit. A user has no engine: each profile has its
 // own, and those of one user may differ.
+//
+// Program is the ID of the service whose user it is. It is left out for the server's own users, and those of a program
+// that was removed are the server's own.
 type User struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
@@ -34,6 +37,7 @@ type User struct {
 	Start    string `json:"start"`
 	// Started is the start of the duration, once known, in seconds since the epoch.
 	Started  int64     `json:"started,omitempty"`
+	Program  string    `json:"program,omitempty"`
 	Profiles []Profile `json:"profiles"`
 }
 
@@ -73,10 +77,12 @@ type UserRef struct {
 }
 
 // UsersListParams are users.list's: a search (a user's ID, part of a name in any case, a profile's ID or a share's
-// ID), a status, and a page from 1; PerPage 0 is 50, at most 500.
+// ID), a status, the program whose users they are, by its ID, and a page from 1; PerPage 0 is 50, at most 500. The users of a
+// program that was removed are still found by its ID. A caller finds only the users it reaches, whatever it asks.
 type UsersListParams struct {
 	Search  string `json:"search,omitempty"`
 	Status  string `json:"status,omitempty"`
+	Program string `json:"program,omitempty"`
 	Page    int    `json:"page,omitempty"`
 	PerPage int    `json:"per_page,omitempty"`
 }
@@ -99,6 +105,12 @@ type NewProfile struct {
 
 // UsersCreateParams are users.create's. Plan is "" or a base plan whose values the user starts with; a value given
 // here wins over the plan's.
+//
+// Reference, here and in users.add_days, users.add_volume and users.addon, is a text of the caller's own that makes the
+// request act once, however late it is asked again: 1 to 64 letters, digits and . _ : -. It belongs to the program that
+// sent it; the persons and root share one set. The same request again changes nothing, and is answered with the user as
+// they are now. Any other request with it is reference_used. Unlike request_id it has no end: a user's file keeps the
+// last 1,000. Both may be sent. It is not shown by any verb.
 type UsersCreateParams struct {
 	Name     string       `json:"name"`
 	Plan     string       `json:"plan,omitempty"`
@@ -107,6 +119,15 @@ type UsersCreateParams struct {
 	Duration *int         `json:"duration,omitempty"`
 	Reset    string       `json:"reset,omitempty"`
 	Start    string       `json:"start,omitempty"`
+
+	Reference string `json:"reference,omitempty"`
+}
+
+// UsersAssignParams are users.assign's: the user belongs to the service Program from now on, or to the server when it is
+// left out. No session ends and no profile changes.
+type UsersAssignParams struct {
+	UserRef
+	Program string `json:"program,omitempty"`
 }
 
 // UsersRenameParams are users.rename's.
@@ -144,13 +165,15 @@ type UsersSetResetParams struct {
 // UsersAddDaysParams are users.add_days's.
 type UsersAddDaysParams struct {
 	UserRef
-	Days int `json:"days"`
+	Days      int    `json:"days"`
+	Reference string `json:"reference,omitempty"`
 }
 
 // UsersAddVolumeParams are users.add_volume's: bytes added to the volume.
 type UsersAddVolumeParams struct {
 	UserRef
-	Volume uint64 `json:"volume"`
+	Volume    uint64 `json:"volume"`
+	Reference string `json:"reference,omitempty"`
 }
 
 // UsersRenewParams are users.renew's (G10): from a base plan, or with values; a renewal resets the volume counter.
@@ -336,5 +359,6 @@ type GroupItem struct {
 // added to the user's.
 type UsersAddonParams struct {
 	UserRef
-	Plan string `json:"plan"`
+	Plan      string `json:"plan"`
+	Reference string `json:"reference,omitempty"`
 }

@@ -10,7 +10,7 @@ const (
 
 // The reach of a service.
 const (
-	ReachOwn = "own" // the users it made
+	ReachOwn = "own" // its own users
 	ReachAll = "all"
 )
 
@@ -28,15 +28,22 @@ type ProgramKey struct {
 	Key string `json:"key"`
 }
 
-// Program is one program: never its key, nor a hash of it. A console has no reach.
+// Program is one program: never its key, nor a hash of it. A console has no reach and no
+// MaxUsers.
+//
+// MaxUsers is the most active users a service may have, left out for no cap. ActiveUsers is how many it has now: a user
+// whose time has not ended, with a profile that is not revoked, suspended or not. Only programs.get, and whoami of the
+// service itself, give it, and it is left out when the core cannot tell.
 type Program struct {
-	ID       string   `json:"id"`
-	Name     string   `json:"name"`
-	Kind     string   `json:"kind"`
-	Scopes   []string `json:"scopes"`
-	Reach    string   `json:"reach,omitempty"`
-	Disabled bool     `json:"disabled"`
-	Created  int64    `json:"created"`
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Kind        string   `json:"kind"`
+	Scopes      []string `json:"scopes"`
+	Reach       string   `json:"reach,omitempty"`
+	MaxUsers    int      `json:"max_users,omitempty"`
+	ActiveUsers *int     `json:"active_users,omitempty"`
+	Disabled    bool     `json:"disabled"`
+	Created     int64    `json:"created"`
 }
 
 // Programs is programs.list's result, in the order of the names.
@@ -50,19 +57,22 @@ type ProgramRef struct {
 }
 
 // ProgramsAddParams are programs.add's. The kind never changes afterwards. A service has a reach; a console has none, and
-// has the scope read, which signing in needs.
+// has the scope read, which signing in needs. MaxUsers is a service's alone, 0 or left out for no cap.
 type ProgramsAddParams struct {
-	Name   string   `json:"name"`
-	Kind   string   `json:"kind"`
-	Scopes []string `json:"scopes"`
-	Reach  string   `json:"reach,omitempty"`
+	Name     string   `json:"name"`
+	Kind     string   `json:"kind"`
+	Scopes   []string `json:"scopes"`
+	Reach    string   `json:"reach,omitempty"`
+	MaxUsers int      `json:"max_users,omitempty"`
 }
 
-// ProgramsSetAccessParams are programs.set_access's: the scopes and the reach, each whole.
+// ProgramsSetAccessParams are programs.set_access's: the scopes, the reach and the cap, each whole: left out, MaxUsers is
+// no cap. A cap lower than the users the service has cuts nobody off.
 type ProgramsSetAccessParams struct {
 	ProgramRef
-	Scopes []string `json:"scopes"`
-	Reach  string   `json:"reach,omitempty"`
+	Scopes   []string `json:"scopes"`
+	Reach    string   `json:"reach,omitempty"`
+	MaxUsers int      `json:"max_users,omitempty"`
 }
 
 // ProgramKeyed is the result of programs.add and programs.new_key: the program, and its key, shown this once and not

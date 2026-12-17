@@ -75,28 +75,31 @@ func TestABackupOfFormat3IsRefused(t *testing.T) {
 	}
 }
 
-// #228: data format 4 was only ever written by builds between two releases too. A backup of it is refused by the version of
+// #228 and #134: data formats 4 and 5 were only ever written by builds between two releases too. A backup of it is refused by the version of
 // its users, before anything is written into the stage; a manifest that hides the version does not help it.
-func TestABackupOfFormat4IsRefused(t *testing.T) {
+func TestABackupOfFormat4Or5IsRefused(t *testing.T) {
 	o := fakeServer(t)
 	usersOf(t, &o)
 	good, _, _ := packed(t, o)
 	if _, _, err := check(t, good); err != nil {
 		t.Fatalf("the backup it is made of: %v", err)
 	}
-	now, old := fmt.Sprintf(`"users": %d`, users.FormatVersion), fmt.Sprintf(`"users": %d`, formats[4]["users"])
-	members := readTar(t, good)
-	manifest := string(members[0].data)
-	if strings.Count(manifest, now) != 1 || now == old {
-		t.Fatalf("the manifest does not name the users of this version once: %s", manifest)
-	}
-	members[0].data = []byte(strings.Replace(manifest, now, old, 1))
-	_, stage, err := check(t, writeTar(t, members))
-	if err == nil || !strings.Contains(err.Error(), "users of version 1, which this version cannot restore") {
-		t.Errorf("a backup of format 4: %v", err)
-	}
-	if left, err := os.ReadDir(stage); err != nil || len(left) != 0 {
-		t.Errorf("the refused backup left %v in the stage, %v", left, err)
+	// So was format 5 (#134).
+	for format, version := range map[int]int{4: 1, 5: 2} {
+		now, old := fmt.Sprintf(`"users": %d`, users.FormatVersion), fmt.Sprintf(`"users": %d`, formats[format]["users"])
+		members := readTar(t, good)
+		manifest := string(members[0].data)
+		if strings.Count(manifest, now) != 1 || now == old {
+			t.Fatalf("the manifest does not name the users of this version once: %s", manifest)
+		}
+		members[0].data = []byte(strings.Replace(manifest, now, old, 1))
+		_, stage, err := check(t, writeTar(t, members))
+		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("users of version %d, which this version cannot restore", version)) {
+			t.Errorf("a backup of format %d: %v", format, err)
+		}
+		if left, err := os.ReadDir(stage); err != nil || len(left) != 0 {
+			t.Errorf("the refused backup left %v in the stage, %v", left, err)
+		}
 	}
 	hidden := changed(t, good, false, func(ms []tarMember) []tarMember {
 		for i := range ms {

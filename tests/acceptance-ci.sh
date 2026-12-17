@@ -1643,13 +1643,21 @@ connect "$LOG/api-download.ovpn" "$LOG/api-download-client.log" \
 disconnect
 echo 'PASS: the file from profiles.download connects.'
 # G24 (#134): a service that reaches only the users it made. It makes one, changes that one and no other, and is refused a
-# setting, a session and a sign-in; its user stays when the service is removed.
-api_made=$("$CORE" programs add --name 'CI shop' --kind service --scopes read,manage,settings --reach own)
+# setting, a session and a sign-in; its user stays when the service is removed. Asked twice with one reference it makes one
+# user and one certificate, and past its max_users it is refused before a certificate is issued.
+api_made=$("$CORE" programs add --name 'CI shop' --kind service --scopes read,manage,settings --reach own --max-users 1)
 shop_key=$(awk -F '\t' '$1 == "key" {print $2}' <<<"$api_made")
 shop=$(awk -F '\t' '$1 == "program" {print $2}' <<<"$api_made")
-out=$(api_send '{"verb":"users.create","request_id":"acc-shop-1","params":{"name":"apishop","duration":30}}' "$shop_key")
+out=$(api_send '{"verb":"users.create","request_id":"acc-shop-1","params":{"name":"apishop","duration":30,"reference":"acc-1"}}' "$shop_key")
 shop_user=$(api_field result.id <<<"$out") || { echo "FAIL: the service made no user: $out"; exit 1; }
 [[ $(api_field status <<<"$out") == ok ]] || { echo "FAIL: users.create of the service: $out"; exit 1; }
+shop_certs=$(wc -l < /root/pki/index.txt)
+out=$(api_send '{"verb":"users.create","request_id":"acc-shop-2","params":{"name":"apishop","duration":30,"reference":"acc-1"}}' "$shop_key")
+[[ $(api_field status <<<"$out") == ok && $(api_field result.id <<<"$out") == "$shop_user" ]] \
+    || { echo "FAIL: the same reference was not answered with its user: $out"; exit 1; }
+out=$(api_send '{"verb":"users.create","params":{"name":"apishop2","duration":30,"reference":"acc-2"}}' "$shop_key")
+[[ $(api_field error <<<"$out") == user_limit_reached ]] || { echo "FAIL: a user past max_users: $out"; exit 1; }
+[[ $(wc -l < /root/pki/index.txt) == "$shop_certs" ]] || { echo 'FAIL: a retry, or a refused user, was given a certificate.'; exit 1; }
 out=$(api_send "{\"verb\":\"users.add_days\",\"params\":{\"user\":\"$shop_user\",\"days\":5}}" "$shop_key")
 [[ $(api_field status <<<"$out") == ok && $(api_field result.duration <<<"$out") == 35 ]] || { echo "FAIL: the service does not change its own user: $out"; exit 1; }
 for request in "{\"verb\":\"users.add_days\",\"params\":{\"user\":\"$dl_user\",\"days\":5}}" \
@@ -1704,11 +1712,20 @@ out=$(api_send '{"verb":"users.list","params":{}}' "$shop_key")
 [[ $(api_field error <<<"$out") == program_refused ]] || { echo "FAIL: the key of a removed program: $out"; exit 1; }
 "$CORE" users get --dir /var/lib/darban/users --identity /var/lib/darban/identity.json --id "$shop_user" >/dev/null \
     || { echo 'FAIL: the user of a removed service is gone.'; exit 1; }
+# The owner gives the user of the removed service to another, which then finds it.
+api_made=$("$CORE" programs add --name 'CI shop 2' --kind service --scopes read --reach own)
+shop2_key=$(awk -F '\t' '$1 == "key" {print $2}' <<<"$api_made")
+shop2=$(awk -F '\t' '$1 == "program" {print $2}' <<<"$api_made")
+out=$(api_send "{\"verb\":\"users.assign\",\"session\":$api_session,\"params\":{\"user\":\"$shop_user\",\"program\":\"$shop2\"}}")
+[[ $(api_field status <<<"$out") == ok && $(api_field result.program <<<"$out") == "$shop2" ]] || { echo "FAIL: users.assign: $out"; exit 1; }
+out=$(api_send '{"verb":"users.list","params":{}}' "$shop2_key")
+[[ $(api_field result.total <<<"$out") == 1 && $out == *"$shop_user"* ]] || { echo "FAIL: the service does not find the user it was given: $out"; exit 1; }
+"$CORE" programs remove --id "$shop2"
 "$CORE" programs remove --id "$api_console"
 out=$(api_send "{\"verb\":\"whoami\",\"session\":$api_session,\"params\":{}}")
 [[ $(api_field error <<<"$out") == program_refused ]] || { echo "FAIL: a session through a removed console: $out"; exit 1; }
-if grep -rqF -e "${shop_key#drbp_}" -e "${api_key#drbp_}" /var/lib/darban /etc/darban; then echo 'FAIL: the key of a program is in a file.'; exit 1; fi
-echo 'PASS: a person signs in through a console, and a service makes a user, reaches only that one, and is refused a setting and a sign-in.'
+if grep -rqF -e "${shop_key#drbp_}" -e "${shop2_key#drbp_}" -e "${api_key#drbp_}" /var/lib/darban /etc/darban; then echo 'FAIL: the key of a program is in a file.'; exit 1; fi
+echo 'PASS: a person signs in through a console, and a service makes one user for one reference, none past its cap, reaches only that one, and is refused a setting and a sign-in.'
 darban settings set 'blocked_addresses=' >>"$LOG/api-block.log"
 systemctl stop darban-api.socket
 # A response that is "failed" leaves its connection's service failed.

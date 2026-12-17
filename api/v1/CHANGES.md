@@ -333,3 +333,14 @@ the contract only grows (README.md).
   - `account.sessions_end` takes either `session` or `others`. Both, or neither, is `invalid`.
   - The password and the code of `recheck` are checked once, before the `request_id`. So a retry of a verb that needs them
     needs a new code when TOTP is on, and after `account.password` the new password.
+- The users of each program, a cap on them, and requests that act once (#134, part 2):
+  - `User` has `program`, the ID of the service the user belongs to. It is left out for the server's own user and for one
+    whose program was removed. `users.list` takes `program`, an ID, as a filter.
+  - A new verb, `users.assign`: the owner gives a user to a service or, without `program`, to the server.
+  - `programs.add` and `programs.set_access` take `max_users`, the most active users of a service; 0 or left out is no cap, and
+    a console has none. `Program` shows it. `whoami` of a service and `programs.get` also give `active_users`, which is left out
+    when it cannot be told.
+  - `users.create`, `users.add_days`, `users.add_volume` and `users.addon` take `reference`, 1 to 64 letters, digits and
+    `. _ : -`. The same request again with it changes nothing and is `ok`, however late.
+  - Two codes are added: `user_limit_reached` (DRB-USER-302), a service at its `max_users`, and `reference_used`
+    (DRB-USER-207), a reference that named another request before.

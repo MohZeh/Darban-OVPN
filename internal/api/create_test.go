@@ -40,7 +40,7 @@ func TestUsersCreateThroughTheInterface(t *testing.T) {
 	n := len(srv.asked)
 	if n < 2 || !slices.Equal(srv.asked[n-2], []string{"user", "create", "--json", "--caller", "person:" + operator.id,
 		"--plan", plan.ID, "--profile-name", "Phone", "--", "Sara"}) ||
-		!slices.Equal(srv.asked[n-1], []string{"profile", "add", "--json", "--", srv.sara, "Laptop"}) {
+		!slices.Equal(srv.asked[n-1], []string{"profile", "add", "--json", "--caller", "person:" + operator.id, "--", srv.sara, "Laptop"}) {
 		t.Errorf("what darban was asked: %q", srv.asked[max(n-2, 0):])
 	}
 	// The values of the request, and no profile named: one is made.
@@ -71,7 +71,7 @@ func TestUsersCreateThroughTheInterface(t *testing.T) {
 	}
 
 	// What the store refuses under the lock keeps its code, and failed means nothing was issued.
-	for _, reason := range []string{"not_found", "invalid", "conflict"} {
+	for _, reason := range []string{"not_found", "invalid", "conflict", "user_limit_reached", "reference_used", "unavailable"} {
 		srv.answer = doc("user create", "failed", 1, reason, "")
 		if resp := srv.as(operator, "users.create", fmt.Sprintf(`{"name":"B","plan":%q}`, plan.ID)); resp.Status != v1.StatusFailed || resp.Error != reason {
 			t.Errorf("%s: %+v", reason, resp)

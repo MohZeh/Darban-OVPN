@@ -119,7 +119,7 @@ type mark string
 const (
 	// markNone: never, whatever the service is given.
 	markNone mark = ""
-	// markOwn: for both reaches; with the reach own, only the objects of the users the service made.
+	// markOwn: for both reaches; with the reach own, only the objects of the service's own users.
 	markOwn mark = "own"
 	// markWhole: it reads or changes the whole server, so only with the reach all.
 	markWhole mark = "whole"
@@ -246,6 +246,8 @@ var table = []verb{
 	// G20: users and profiles. Root reaches them over SSH (darban-core users), as the menu does.
 	v("users.list", "G20", ScopeRead, readers, "root", "own"),
 	v("users.get", "G20", ScopeRead, readers, "root", "own"),
+	// #134: whose user it is. No service may say it, not even of its own users.
+	v("users.assign", "G24", ScopeAdmin, "owner", "root"),
 	v("users.create", "G20", ScopeManage, staff, "root", "own"),
 	v("users.rename", "G20", ScopeManage, staff, "root", "own"),
 	v("users.set_volume", "G20", ScopeManage, staff, "root", "own"),
@@ -309,6 +311,7 @@ var built = map[string]bool{
 	// G24: the programs.
 	"programs.list": true, "programs.get": true, "programs.add": true, "programs.set_access": true,
 	"programs.new_key": true, "programs.disable": true, "programs.enable": true, "programs.remove": true,
+	"users.assign": true,
 }
 
 var byName = func() map[string]*verb {

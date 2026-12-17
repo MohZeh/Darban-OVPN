@@ -7,8 +7,9 @@ is `internal/programs` (the store and the keys), `internal/identity` (the table 
 admission).
 
 No program exists until the owner makes one (H7). Issue [#134](https://github.com/MohZeh/Darban-VPN/issues/134) comes in
-four parts, and this is the first: who a program is. Later parts add a cap on its users, the socket's units and an SSH account
-installed by the core, the menu, and the backup of `programs.json`.
+four parts. The first says who a program is; the second says which users are its own, how many it may have, and how a request
+acts once. Later parts add the socket's units and an SSH account installed by the core, the menu, and the backup of
+`programs.json`.
 
 ## What a program has
 
@@ -18,7 +19,8 @@ installed by the core, the menu, and the backup of `programs.json`.
 | `name` | By the rules of a person's name. No two programs have the same one, in any letter case. |
 | `kind` | `service` or `console`. It never changes. |
 | `scopes` | One or more of `read`, `manage`, `settings`, `network` and `admin`. |
-| `reach` | Of a service only: `own`, the users it made, or `all`. |
+| `reach` | Of a service only: `own`, the users that belong to it, or `all`. |
+| `max_users` | Of a service only: the most active users it may have, up to 1,000,000. 0, or left out, is no cap. |
 | `disabled` | Its key is refused while this is true. |
 | `created` | When it was made. |
 
@@ -74,16 +76,103 @@ until someone decides, and a test lists every verb with its mark.
 
 | Mark | Which services | Verbs |
 | --- | --- | --- |
-| `own` | Both reaches. With `own`, only what the service made. | `hello`, `whoami`, `plans.list`, `plans.get`, `users.*`, `profiles.*`, `shares.*`, `sessions.list`, `sessions.end`, `events.since`, `usage.user` |
+| `own` | Both reaches. With `own`, only what belongs to the service. | `hello`, `whoami`, `plans.list`, `plans.get`, `users.*`, `profiles.*`, `shares.*`, `sessions.list`, `sessions.end`, `events.since`, `usage.user` |
 | `whole` | Only the reach `all`. | `status`, `jobs.*`, `settings.*`, `cert.get`, `dns.*`, `geo.refresh`, `plans.create`, `plans.update`, `plans.remove`, `audit.*`, `backup.now`, `backup.list`, `update.*`, `crl.fix`, `usage.server`, `overview.*` |
-| none | Never. | `auth.*`, `account.*`, `persons.*`, `programs.*`, `groups.*`, `backup.set_key`, `backup.download`, `backup.download_part`, `restore.*` |
+| none | Never. | `auth.*`, `account.*`, `persons.*`, `programs.*`, `groups.*`, `users.assign`, `backup.set_key`, `backup.download`, `backup.download_part`, `restore.*` |
 
 With the reach `own`:
 
-- A user belongs to the service that made it, with its profiles, links, connections, events and usage.
+- A user belongs to the service that made it, or that the owner gave it to, with its profiles, links, connections, events and
+  usage.
 - Any other object is `not_found`, as one that does not exist, and no list shows it (H5).
 - A user a person or root made is the server's own, and so is one whose program was removed. No service with the reach `own`
   finds it, also a later one with the same name.
+
+## Whose each user is
+
+The user's file holds the ID of its service in `program`. Nothing there means the server's own: a user a person or root made.
+
+- **The owner sees it.** Every answer with a user has `program`. It is left out for the server's own, and for a user whose
+  program was removed. `users.list` takes `program`, an ID, and finds the users of that one, also of a program that was
+  removed. A service with the reach `own` gains nothing by the filter: the ID of another finds nothing.
+- **When `programs.json` cannot be read**, nobody can tell whether a program is still there. Every program is refused then,
+  so no person gets in either. Root still does, and sees the ID as the user's file has it. It is never left out then, because
+  that would say the user is the server's own.
+- **`users.assign`** gives one user to a service or, with no program, to the server. It is the owner's, with the scope `admin`,
+  and no service may ask it. A program that is not there is `not_found`, and a console is `invalid`. It ends no session and
+  changes no profile, and the cap of the service does not hold it up.
+- **After a program was removed**, its users stay and go on connecting. Root finds them and gives them away on the server:
+
+```sh
+core=/usr/local/lib/darban/darban-core
+at="--dir /var/lib/darban/users --identity /var/lib/darban/identity.json"
+sudo $core users list $at --program OLD_PROGRAM_ID
+sudo $core users assign $at --id USER_ID --program PROGRAM_ID
+```
+
+  A line `program USER PROGRAM` follows the line of each user that has one.
+
+## The cap
+
+`max_users` is compared with the service's active users. A user is active while one of their profiles is neither revoked nor
+removed and their days have not ended, suspended or not.
+
+- **What it binds.** Whatever the service asks for that makes one more user active: `users.create`, `profiles.add`,
+  `users.add_days`, `users.set_duration`, `users.set_start` and `users.addon`. Past the cap it is `user_limit_reached`. One
+  place in the store decides, for every verb: it looks at whether the user counted before the change and counts after it.
+- **What it does not bind.** A change that leaves the number the same or lower, also above a cap that was lowered. The owner,
+  operators and root. A service with the reach `all` that changes a user of another: its own number does not grow.
+- **When.** Under the CA lock before a certificate is issued, and again under the users' lock when the user is written. So a
+  refused request leaves no certificate, and two at once do not both take the last place.
+- **Lowering it cuts nobody off.** The users stay, and the service makes no new one until it is below.
+- **A user's file that cannot be read** may be one of the service's. A change that needs the number is `unavailable` then, and
+  does not say which file it is.
+- **Who sees it.** The service sees its `max_users` and `active_users` in `whoami`, and the owner sees both in `programs.get`.
+  `active_users` is left out when it cannot be told.
+- `programs.set_access` sets the cap together with the scopes and the reach. Left out there, it means no cap.
+
+## A request that acts once: `reference`
+
+A program asks for a user, and the connection is lost before the answer. It cannot know whether the user was made. With a
+`reference`, a text of its own, it just asks again: a day or a month later, the core makes no second user.
+
+`users.create`, `users.add_days`, `users.add_volume` and `users.addon` take one: 1 to 64 letters, digits and `. _ : -`, and
+nothing that looks like a program's key.
+
+| Asked again with the same reference | Answer |
+| --- | --- |
+| The same verb and the same params | `ok`, with the user as they are now. Nothing is changed and no certificate is issued. |
+| Other params, or another verb | `reference_used`. Nothing is changed. |
+| A `users.create` whose user the caller no longer reaches | `reference_used`, and nothing is told of the user. No second one is made. |
+
+- **Where it is kept.** In the user's own file, in the same write as the change, with the verb, the program that asked, a
+  SHA-256 digest of the params and the time. So there is never one without the other, and a backup holds both.
+- **What is compared.** The params without `reference` and `if_version`. The reference is looked for before `if_version`, the
+  cap and the limits of the verb, because the change it names may be what moved them.
+- **Where it is looked for.** For `users.create`, in all users. For the others, only in the user the request names.
+- **Whose it is.** The program's that asked, also after `users.assign`. Two programs may use the same text. Persons and root
+  share the server's own.
+- **How long.** Each user keeps the last 1,000. The oldest then goes, and a request that names that one acts again.
+- **Not a `request_id`.** That one gives back the same answer for 24 hours, for any verb. A request may carry both. One whose
+  `request_id` is `request_pending`, because the core stopped, is sent again with a new `request_id` and the same `reference`.
+- **Not shown.** No verb lists references. The core does not know what the text stands for, so put nothing private in it.
+
+### When the core stops in the middle
+
+`users.create` issues the certificate first and writes the user after it.
+
+- **Before the certificate is signed:** nothing was made. The retry makes the user.
+- **After the user is written:** the retry is answered with that user. If the request asked for more profiles and the stop came
+  between them, the user has fewer; add the rest with `profiles.add`.
+- **Between the two:** there is a valid certificate that belongs to no user yet. The retry is `conflict`, because the name is
+  in use, and it stays so: no second user and no second certificate are made. The owner has two ways out:
+  - Revoke the certificate, from menu 4. That frees the name, and the next retry makes the user.
+  - Open the menu. It makes a user of every certificate that has none. This one is the server's own, with no limits and no
+    reference, so the owner sets its limits and gives it to the service with `users.assign`. The service then finds it in
+    `users.list`; the retry itself stays `conflict`.
+
+  An add-on that gives profiles is the same: a stop in between leaves a certificate that is no user's, nothing of the add-on is
+  on the user, and the retry is `conflict` until that certificate is revoked. Then it puts the whole add-on on.
 
 ## Sessions belong to a console
 
@@ -101,7 +190,7 @@ scope `admin`. `add`, `set_access`, `new_key` and `remove` need the password aga
 
 ```sh
 sudo /usr/local/lib/darban/darban-core programs add --name "Web panel" --kind console --scopes read,manage,settings,network,admin
-sudo /usr/local/lib/darban/darban-core programs add --name "Shop" --kind service --scopes read,manage --reach own
+sudo /usr/local/lib/darban/darban-core programs add --name "Shop" --kind service --scopes read,manage --reach own --max-users 500
 sudo /usr/local/lib/darban/darban-core programs list
 ```
 
@@ -121,7 +210,8 @@ What an attacker gains, and what still limits them.
 The attacker has its key, and so everything the service may do.
 
 - **What they can do.** With the reach `own`: read, change, suspend and make users of that service, and take their profiles.
-  With `all`: the same for every user, and the server's settings and updates when the scopes allow them.
+  With `all`: the same for every user, and the server's settings and updates when the scopes allow them. A `max_users` limits
+  how many users they can make.
 - **What they cannot do.** Try a password: they are refused before the attempts, so they cannot get an address banned or
   an account slowed down either. Manage persons, programs or the backup key, or take a backup or restore one. With `own`,
   read or change a user of another.
@@ -129,7 +219,7 @@ The attacker has its key, and so everything the service may do.
   valid certificate is `conflict`. Nothing else of that user is told.
 - **What the owner does.** `programs.disable` at once, then a look at `audit.list` filtered by that program. Suspend the users
   it should not have made. After the service is clean, `programs.new_key` and `programs.enable`.
-- **What to do before.** Give a service the fewest scopes, and the reach `own`.
+- **What to do before.** Give a service the fewest scopes, the reach `own`, and a `max_users`.
 
 ### A console is taken over
 

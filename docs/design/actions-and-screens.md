@@ -38,10 +38,12 @@ at its end.
 | 41 | `ACT_CONFLICT` | What the action acts on changed since it was read, as another session can. Nothing changed. |
 | 42 | `ACT_NOT_FOUND` | What it acts on is not there any more. |
 | 43 | `ACT_PARTIAL` | The main step is done; a later one is not, and the action said what is left. |
-| 44 | `ACT_UNAVAILABLE` | This server cannot do it. |
+| 44 | `ACT_UNAVAILABLE` | This server cannot do it, or a user's file it needs cannot be read. |
+| 47 | `ACT_LIMIT` | The service that asked has as many active users as it may (`max_users`). Nothing changed. |
+| 48 | `ACT_REFERENCE` | The reference was used before, for another request. Nothing changed. |
 
 A number never changes and is never reused. 45 and 46 are retired: they stood for a sale the core refused, in builds
-between two releases, and the core sells nothing (#227). They get no new meaning. `run_action` reports 40 to 44 as 1, as the menu and the commands did
+between two releases, and the core sells nothing (#227). They get no new meaning. `run_action` reports 40 to 48 as 1, as the menu and the commands did
 before there were actions.
 
 ## Going back to the previous version

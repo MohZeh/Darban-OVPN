@@ -129,6 +129,9 @@ func TestWhatAProgramMayBe(t *testing.T) {
 		"a service with no reach":  {Name: "A", Kind: identity.Service, Scopes: read},
 		"another reach":            {Name: "A", Kind: identity.Service, Scopes: read, Reach: "some"},
 		"a console with a reach":   {Name: "A", Kind: identity.Console, Scopes: all, Reach: identity.ReachAll},
+		"a console with a cap":     {Name: "A", Kind: identity.Console, Scopes: all, MaxUsers: 5},
+		"a cap below none":         {Name: "A", Kind: identity.Service, Scopes: read, Reach: identity.ReachOwn, MaxUsers: -1},
+		"a cap above the highest":  {Name: "A", Kind: identity.Service, Scopes: read, Reach: identity.ReachOwn, MaxUsers: MaxUsers + 1},
 		"a console without read":   {Name: "A", Kind: identity.Console, Scopes: []identity.Scope{identity.ScopeAdmin}},
 	} {
 		_, key, err := s.Add(root, in)
@@ -138,10 +141,12 @@ func TestWhatAProgramMayBe(t *testing.T) {
 		}
 	}
 	p, _ := add(t, s, console("فروشگاه"))
-	_, err := s.SetAccess(root, p.ID, read, identity.ReachOwn)
+	_, err := s.SetAccess(root, p.ID, read, identity.ReachOwn, 0)
 	is(t, "a reach given to a console", err, identity.ErrInvalid)
-	_, err = s.SetAccess(root, p.ID, []identity.Scope{identity.ScopeManage}, "")
+	_, err = s.SetAccess(root, p.ID, []identity.Scope{identity.ScopeManage}, "", 0)
 	is(t, "read taken from a console", err, identity.ErrInvalid)
+	_, err = s.SetAccess(root, p.ID, read, "", 5)
+	is(t, "a cap given to a console", err, identity.ErrInvalid)
 	if list, err := s.List(root); err != nil || len(list) != 2 {
 		t.Errorf("list: %+v, %v", list, err)
 	}
@@ -159,12 +164,13 @@ func TestTheLifeOfAProgram(t *testing.T) {
 	if !slices.Equal(p.Scopes, []identity.Scope{identity.ScopeRead, identity.ScopeManage}) {
 		t.Errorf("the scopes are not in their order: %v", p.Scopes)
 	}
-	got, err := s.SetAccess(root, p.ID, []identity.Scope{identity.ScopeRead}, identity.ReachAll)
-	if err != nil || got.Reach != identity.ReachAll || len(got.Scopes) != 1 || got.Stamp != p.Stamp || len(e.ids) != 0 {
+	got, err := s.SetAccess(root, p.ID, []identity.Scope{identity.ScopeRead}, identity.ReachAll, 7)
+	if err != nil || got.MaxUsers != 7 || got.Reach != identity.ReachAll || len(got.Scopes) != 1 || got.Stamp != p.Stamp || len(e.ids) != 0 {
 		t.Errorf("set-access: %+v, %v, sessions ended of %v", got, err, e.ids)
 	}
+	// A new key keeps the cap.
 	got, next, err := s.NewKey(root, p.ID)
-	if err != nil || next == key || got.Stamp == p.Stamp || len(e.ids) != 1 {
+	if err != nil || got.MaxUsers != 7 || next == key || got.Stamp == p.Stamp || len(e.ids) != 1 {
 		t.Errorf("new-key: %+v, %v, sessions ended of %v", got, err, e.ids)
 	}
 	_, err = s.ByKey(key)
@@ -187,7 +193,7 @@ func TestTheLifeOfAProgram(t *testing.T) {
 	is(t, "the key of a removed program", err, identity.ErrProgramRefused)
 	for what, f := range map[string]func() error{
 		"get":        func() error { _, err := s.Get(root, p.ID); return err },
-		"set-access": func() error { _, err := s.SetAccess(root, p.ID, identity.Scopes, identity.ReachOwn); return err },
+		"set-access": func() error { _, err := s.SetAccess(root, p.ID, identity.Scopes, identity.ReachOwn, 0); return err },
 		"new-key":    func() error { _, _, err := s.NewKey(root, p.ID); return err },
 		"disable":    func() error { _, err := s.Disable(root, p.ID); return err },
 		"enable":     func() error { _, err := s.Enable(root, p.ID); return err },
@@ -312,7 +318,7 @@ func TestTheCommand(t *testing.T) {
 		t.Fatalf("add: %d %q %q", rc, out, errText)
 	}
 	fields := strings.Split(lines[0], "\t")
-	want := []string{"program", fields[1], "service", "active", "read,manage", "own", "1800000000", "My shop"}
+	want := []string{"program", fields[1], "service", "active", "read,manage", "own", "-", "1800000000", "My shop"}
 	if !slices.Equal(fields, want) || !identity.ValidID(fields[1]) {
 		t.Errorf("add: %q", fields)
 	}
@@ -326,6 +332,15 @@ func TestTheCommand(t *testing.T) {
 	}
 	if rc, out, _ := call("set-access", "--id", id, "--scopes", "read", "--reach", "all"); rc != 0 || !strings.Contains(out, "\tread\tall\t") {
 		t.Errorf("set-access: %d %q", rc, out)
+	}
+	if rc, out, _ := call("set-access", "--id", id, "--scopes", "read", "--reach", "own", "--max-users", "20"); rc != 0 || !strings.Contains(out, "\tread\town\t20\t") {
+		t.Errorf("set-access with a cap: %d %q", rc, out)
+	}
+	if rc, out, _ := call("set-access", "--id", id, "--scopes", "read", "--reach", "own"); rc != 0 || !strings.Contains(out, "\tread\town\t-\t") {
+		t.Errorf("set-access without one: %d %q", rc, out)
+	}
+	if rc, _, errText := call("set-access", "--id", id, "--scopes", "read", "--reach", "own", "--max-users", "many"); rc != 4 || !strings.Contains(errText, "REFUSED: invalid") {
+		t.Errorf("a cap that is no number: %d %q", rc, errText)
 	}
 	if rc, out, _ := call("new-key", "--id", id); rc != 0 || !strings.Contains(out, "\nkey\tdrbp_") || strings.Contains(out, key) {
 		t.Errorf("new-key: %d %q", rc, out)

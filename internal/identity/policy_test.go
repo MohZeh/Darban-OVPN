@@ -19,9 +19,9 @@ var classes = map[string][]string{
 		"backup.download_part", "backup.set_key",
 		"restore.upload_part", "restore.upload", "restore.preview", "restore.run", "restore.resume", "restore.rollback", "update.run",
 		"update.rollback"},
-	// Owners only, and root: the programs.
+	// Owners only, and root: the programs, and whose a user is.
 	"owner-root": {"programs.list", "programs.get", "programs.add", "programs.set_access", "programs.new_key", "programs.disable",
-		"programs.enable", "programs.remove"},
+		"programs.enable", "programs.remove", "users.assign"},
 	// Owners and operators only, always: the volume, duration, start and reset setters and the group actions among them.
 	"staff": {"users.add_days", "users.add_volume", "audit.list", "audit.get", "users.renew", "users.suspend",
 		"users.resume", "groups.suspend", "groups.resume", "groups.add_days", "groups.add_volume", "settings.plan",
@@ -42,7 +42,7 @@ var classes = map[string][]string{
 
 // rootUsers are the verbs of users, profiles and plans that root uses over SSH (G20, G23):
 // darban-core users, as the menu does. profiles.download is not one: it hands out a file, and comes with G7 and G8.
-var rootUsers = map[string]bool{"users.addon": true, "users.suspend": true, "users.resume": true, "users.list": true, "users.get": true, "users.create": true, "users.rename": true,
+var rootUsers = map[string]bool{"users.assign": true, "users.addon": true, "users.suspend": true, "users.resume": true, "users.list": true, "users.get": true, "users.create": true, "users.rename": true,
 	"users.set_volume": true, "users.set_duration": true, "users.set_start": true, "users.set_reset": true,
 	"profiles.rename": true, "profiles.add": true, "profiles.revoke": true, "profiles.remove": true,
 	"plans.list": true, "plans.get": true, "plans.create": true, "plans.update": true, "plans.remove": true}
@@ -67,7 +67,7 @@ var marks = map[mark][]string{
 		"account.totp_enroll", "account.totp_confirm", "account.totp_disable", "persons.list", "persons.get", "persons.add",
 		"persons.set_role", "persons.disable", "persons.remove", "persons.add_owner", "persons.reset_password",
 		"persons.reset_2fa", "programs.list", "programs.get", "programs.add", "programs.set_access", "programs.new_key",
-		"programs.disable", "programs.enable", "programs.remove", "groups.suspend", "groups.resume", "groups.add_days",
+		"programs.disable", "programs.enable", "programs.remove", "users.assign", "groups.suspend", "groups.resume", "groups.add_days",
 		"groups.add_volume", "backup.set_key", "backup.download", "backup.download_part", "restore.upload_part",
 		"restore.upload", "restore.preview", "restore.run", "restore.resume", "restore.rollback"},
 }
@@ -214,7 +214,7 @@ func TestRulesOfTheTable(t *testing.T) {
 			if role == Viewer && row.scope != ScopeRead && !self(row.name) {
 				t.Errorf("a viewer only reads, and %s is of the scope %s", row.name, row.scope)
 			}
-			if role != Owner && strings.HasPrefix(row.name, "programs.") {
+			if role != Owner && (strings.HasPrefix(row.name, "programs.") || row.name == "users.assign") {
 				t.Errorf("only an owner manages programs, not %s through %s", role, row.name)
 			}
 			if role != Owner && strings.HasPrefix(row.name, "persons.") && row.scope != ScopeRead {

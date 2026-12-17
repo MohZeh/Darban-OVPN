@@ -1,6 +1,7 @@
 package users
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -51,12 +52,21 @@ func (s *Store) write(req identity.Request, verb string, fn func(identity.Decisi
 	return fn(d)
 }
 
-// reaches reports whether the decision reaches u: every user, or only those that the service that asks made.
-func reaches(d identity.Decision, u *User) bool { return d.Reaches(u.Owner) }
+// reaches reports whether the decision reaches u: every user, or only those of the service that asks.
+func reaches(d identity.Decision, u *User) bool { return d.Reaches(u.Program) }
 
 // user reads the user id for the decision. One it does not reach is not_found, as one that is not there (H5): the
 // answer is the same whatever the ID, so no rule relies on an ID being hard to guess.
 func (s *Store) user(d identity.Decision, id string) (*User, error) {
+	u, err := s.reached(d, id)
+	if err != nil {
+		return nil, err
+	}
+	return u, s.wanted("user", u.Version)
+}
+
+// reached is user, whatever version the caller asked for.
+func (s *Store) reached(d identity.Decision, id string) (*User, error) {
 	u, err := s.readUser(id)
 	if err != nil {
 		return nil, err
@@ -64,7 +74,7 @@ func (s *Store) user(d identity.Decision, id string) (*User, error) {
 	if !reaches(d, u) {
 		return nil, identity.ErrNotFound
 	}
-	return u, s.wanted("user", u.Version)
+	return u, nil
 }
 
 // Allowed is the check of verb for req, and, for a user, whether the caller reaches them, without writing anything.
@@ -80,8 +90,9 @@ func (s *Store) Allowed(req identity.Request, verb, user string) error {
 	})
 }
 
-// UserView is a user as the verbs show them: without their removed profiles, and without their owner, which only the
-// store's own checks read.
+// UserView is a user as the verbs show them: without their removed profiles, and without their references, which only the
+// store's own checks read. Program is the ID in the user's file, also when that program is gone: the machine interface
+// leaves such a one out.
 type UserView struct {
 	ID       string    `json:"id"`
 	Name     string    `json:"name"`
@@ -94,13 +105,14 @@ type UserView struct {
 	Duration int       `json:"duration"`
 	Start    string    `json:"start"`
 	Started  int64     `json:"started,omitempty"`
+	Program  string    `json:"program,omitempty"`
 	Profiles []Profile `json:"profiles"`
 }
 
 func (u *User) view() UserView {
 	v := UserView{ID: u.ID, Name: u.Name, Status: u.Status, Version: u.Version,
 		Created: u.Created, Plan: u.Plan, Volume: u.Volume, Reset: u.Reset, Duration: u.Duration, Start: u.Start,
-		Started: u.Started, Profiles: []Profile{}}
+		Started: u.Started, Program: u.Program, Profiles: []Profile{}}
 	for _, p := range u.Profiles {
 		if p.Status != ProfileRemoved {
 			v.Profiles = append(v.Profiles, p)
@@ -115,6 +127,9 @@ type Query struct {
 	Search string
 	// Status is Active or Suspended; "" is both.
 	Status string
+	// Program is the ID of the program whose users are asked for, "" for every one. A program that is gone has its ID in
+	// its users' files still, so they are found by it.
+	Program string
 	// Page counts from 1; PerPage is at most MaxPerPage, and 0 is DefaultPerPage.
 	Page, PerPage int
 }
@@ -141,6 +156,9 @@ type Page struct {
 func (s *Store) List(req identity.Request, q Query) (Page, error) {
 	if q.Status != "" && q.Status != Active && q.Status != Suspended {
 		return Page{}, fmt.Errorf("%w: %q is not a state of a user", identity.ErrInvalid, q.Status)
+	}
+	if q.Program != "" && !identity.ValidID(q.Program) {
+		return Page{}, fmt.Errorf("%w: not a program's ID", identity.ErrInvalid)
 	}
 	if q.PerPage == 0 {
 		q.PerPage = DefaultPerPage
@@ -173,7 +191,7 @@ func (s *Store) list(d identity.Decision, q Query) (Page, error) {
 	}
 	var found []UserView
 	for _, u := range users {
-		if reaches(d, u) && (q.Status == "" || u.Status == q.Status) && match(u) {
+		if reaches(d, u) && (q.Status == "" || u.Status == q.Status) && (q.Program == "" || u.Program == q.Program) && match(u) {
 			found = append(found, u.view())
 		}
 	}
@@ -262,10 +280,15 @@ type NewUser struct {
 	Volume       *uint64
 	Duration     *int
 	Reset, Start string
+	// Reference makes the request act once (reference.go), "" for none. Digest is the digest of the whole request when it
+	// asks for more than is here (CreateDigest), "" to take it from what is here; ProfileName is then the name asked for
+	// the first profile, while its certificate is not issued yet (CheckCreate).
+	Reference, Digest, ProfileName string
 }
 
 // Create is the verb users.create: a user with its profiles, each the certificate of one device. One that a service
 // makes belongs to it; any other is the server's own.
+// With a reference that made a user before, nothing is written, and the user is that one, as they are now.
 func (s *Store) Create(req identity.Request, in NewUser) (UserView, error) {
 	var out UserView
 	name, err := cleanName(in.Name)
@@ -274,12 +297,15 @@ func (s *Store) Create(req identity.Request, in NewUser) (UserView, error) {
 	}
 	err = s.write(req, "users.create", func(d identity.Decision) error {
 		now := s.now()
-		u, err := s.newUser(name, in, now)
-		if err != nil {
+		if made, err := s.created(d, in.named()); err != nil || made != nil {
+			if made != nil {
+				out = made.view()
+			}
 			return err
 		}
-		if d.Person == nil && d.Program != nil {
-			u.Owner = d.Program.ID
+		u, err := s.newUser(d, name, in, now)
+		if err != nil {
+			return err
 		}
 		ix, _, err := s.loadIndex()
 		if err != nil {
@@ -296,6 +322,10 @@ func (s *Store) Create(req identity.Request, in NewUser) (UserView, error) {
 				return err
 			}
 		}
+		if err := s.room(d, u, false, now); err != nil {
+			return err
+		}
+		in.named().keep(d, u, now)
 		// The index first, then the user's file: the index never lacks a profile a user holds.
 		if err := s.saveIndex(ix); err != nil {
 			return err
@@ -311,8 +341,9 @@ func (s *Store) Create(req identity.Request, in NewUser) (UserView, error) {
 
 // newUser is the user Create writes, without its ID and profiles, after every check: the plan, and the limits given by
 // value. It writes nothing.
-func (s *Store) newUser(name string, in NewUser, now int64) (*User, error) {
-	u := &User{Format: FormatVersion, Name: name, Status: Active, Version: 1, Created: now, Reset: ResetNever, Start: StartFirst, Profiles: []Profile{}}
+func (s *Store) newUser(d identity.Decision, name string, in NewUser, now int64) (*User, error) {
+	u := &User{Format: FormatVersion, Name: name, Status: Active, Version: 1, Created: now, Reset: ResetNever, Start: StartFirst,
+		Program: askedBy(d), Profiles: []Profile{}}
 	if in.Plan != "" {
 		plan, err := s.plan(in.Plan)
 		if err != nil {
@@ -334,16 +365,30 @@ func (s *Store) newUser(name string, in NewUser, now int64) (*User, error) {
 
 // CheckCreate runs every check of Create, under the store's lock, and writes nothing: a caller that issues a
 // certificate before it makes the user asks it first, so a plan or a limit the store refuses stops it before anything is
-// issued. Create checks them again.
-func (s *Store) CheckCreate(req identity.Request, in NewUser) error {
+// issued. So does the cap of a service, and a reference that was used. Create checks them again. When the reference made a
+// user before, again is their ID, and nothing is to be issued.
+func (s *Store) CheckCreate(req identity.Request, in NewUser) (again string, err error) {
 	name, err := cleanName(in.Name)
 	if err != nil {
-		return err
+		return "", err
 	}
-	return s.write(req, "users.create", func(identity.Decision) error {
-		_, err := s.newUser(name, in, s.now())
-		return err
+	err = s.write(req, "users.create", func(d identity.Decision) error {
+		made, err := s.created(d, in.named())
+		if err != nil {
+			return err
+		}
+		if made != nil {
+			again = made.ID
+			return nil
+		}
+		now := s.now()
+		u, err := s.newUser(d, name, in, now)
+		if err != nil {
+			return err
+		}
+		return s.room(d, with(u, 1), false, now)
 	})
+	return again, err
 }
 
 // applyLimits puts the limits given by value on a new user, after those of its plan. Each is checked as the verb that
@@ -428,17 +473,20 @@ func (u *User) newProfileName(name string) (string, error) {
 }
 
 // ProfileName is the name AddProfile would give one more profile of the user now, name or the next of P1, P2..., or
-// why it would refuse it, without writing anything. A caller that issues the certificate first asks this before, so a
-// name that cannot be used issues nothing; AddProfile checks again under the lock.
+// why it would refuse it, the cap of a service included, under the lock and without writing anything. A caller that
+// issues the certificate first asks this before, so what is refused issues nothing; AddProfile checks again.
 func (s *Store) ProfileName(req identity.Request, user, name string) (string, error) {
 	var out string
-	err := s.read(req, "profiles.add", func(d identity.Decision) error {
+	err := s.write(req, "profiles.add", func(d identity.Decision) error {
 		u, err := s.user(d, user)
 		if err != nil {
 			return err
 		}
-		out, err = u.newProfileName(name)
-		return err
+		if out, err = u.newProfileName(name); err != nil {
+			return err
+		}
+		now := s.now()
+		return s.room(d, with(u, 1), counts(u, now), now)
 	})
 	return out, err
 }
@@ -464,23 +512,58 @@ func (u *User) profileNamed(name string) *Profile {
 
 // change is a verb that changes one user, under the lock: fn changes it, and the user is written with a new version.
 func (s *Store) change(req identity.Request, verb, id string, fn func(*User) error) (UserView, error) {
+	return s.changeNamed(req, verb, id, Named{}, fn)
+}
+
+// changeNamed is change for a verb that takes a reference. It is looked for once the caller is known to reach the user,
+// and before anything else is compared: when the request was done before, nothing is written, and the user is as they are
+// now.
+func (s *Store) changeNamed(req identity.Request, verb, id string, n Named, fn func(*User) error) (UserView, error) {
 	var out UserView
 	err := s.write(req, verb, func(d identity.Decision) error {
-		u, err := s.user(d, id)
+		u, err := s.reached(d, id)
 		if err != nil {
 			return err
 		}
-		if err := fn(u); err != nil {
+		done, err := n.done(d, u)
+		if err != nil {
 			return err
 		}
-		changed(u)
-		if err := s.writeUser(u); err != nil {
-			return err
+		if !done {
+			if err := s.wanted("user", u.Version); err != nil {
+				return err
+			}
+			if err := s.alter(d, u, n, func() (index, error) { return nil, fn(u) }); err != nil {
+				return err
+			}
 		}
 		out = u.view()
 		return nil
 	})
 	return out, err
+}
+
+// alter is the one way a user who is there is changed and written: fn changes u, the cap of the service that asks is
+// compared with u before and after (room), the reference is kept, and u is written with a new version. When fn gives an
+// index it is written first: the index never lacks a profile a user holds.
+func (s *Store) alter(d identity.Decision, u *User, n Named, fn func() (index, error)) error {
+	now := s.now()
+	counted := counts(u, now)
+	ix, err := fn()
+	if err != nil {
+		return err
+	}
+	if err := s.room(d, u, counted, now); err != nil {
+		return err
+	}
+	n.keep(d, u, now)
+	changed(u)
+	if ix != nil {
+		if err := s.saveIndex(ix); err != nil {
+			return err
+		}
+	}
+	return s.writeUser(u)
 }
 
 // Rename is the verb users.rename.
@@ -520,12 +603,12 @@ func (s *Store) SetDuration(req identity.Request, id string, days int) (UserView
 
 // AddDays is the verb users.set_duration, as an addition: days more, on top of the user's days as they are under the
 // lock, never as the caller last saw them. A user with no time limit has none to add to, and the sum stays within
-// MaxDays; either is refused, and nothing is written.
-func (s *Store) AddDays(req identity.Request, id string, days int) (UserView, error) {
+// MaxDays; either is refused, and nothing is written. With a reference it acts once.
+func (s *Store) AddDays(req identity.Request, id string, days int, reference string) (UserView, error) {
 	if days < 1 || days > MaxDays {
 		return UserView{}, fmt.Errorf("%w: days to add are 1 to %d", identity.ErrInvalid, MaxDays)
 	}
-	return s.change(req, "users.set_duration", id, func(u *User) error {
+	return s.changeNamed(req, "users.set_duration", id, NamedDays(reference, days), func(u *User) error {
 		if u.Duration == 0 {
 			return fmt.Errorf("%w: this user has no time limit, so there is nothing to add days to", identity.ErrInvalid)
 		}
@@ -538,12 +621,13 @@ func (s *Store) AddDays(req identity.Request, id string, days int) (UserView, er
 }
 
 // AddVolume is the verb users.set_volume, as an addition: bytes more, on top of the volume under the lock. As with
-// AddDays, a user with no volume limit has none to add to, and the sum stays within MaxVolume.
-func (s *Store) AddVolume(req identity.Request, id string, bytes uint64) (UserView, error) {
+// AddDays, a user with no volume limit has none to add to, the sum stays within MaxVolume, and a reference makes it act
+// once.
+func (s *Store) AddVolume(req identity.Request, id string, bytes uint64, reference string) (UserView, error) {
 	if bytes < 1 || bytes > MaxVolume {
 		return UserView{}, fmt.Errorf("%w: bytes to add are 1 to %d", identity.ErrInvalid, uint64(MaxVolume))
 	}
-	return s.change(req, "users.set_volume", id, func(u *User) error {
+	return s.changeNamed(req, "users.set_volume", id, NamedVolume(reference, bytes), func(u *User) error {
 		if u.Volume == 0 {
 			return fmt.Errorf("%w: this user has no volume limit, so there is nothing to add bytes to", identity.ErrInvalid)
 		}
@@ -577,9 +661,43 @@ func (s *Store) setStatus(req identity.Request, verb, id, status string) (UserVi
 			return err
 		}
 		if u.Status != status {
-			u.Status = status
-			changed(u)
-			if err := s.writeUser(u); err != nil {
+			if err := s.alter(d, u, Named{}, func() (index, error) { u.Status = status; return nil, nil }); err != nil {
+				return err
+			}
+		}
+		out = u.view()
+		return nil
+	})
+	return out, err
+}
+
+// Assign is the verb users.assign: the user belongs to the service program from now on, or to the server for "". The
+// service must be there; a console has no users. Its cap does not bind the owner. No session ends and no profile changes,
+// and the references stay those of the programs that asked. Giving a user to the one they belong to changes nothing.
+func (s *Store) Assign(req identity.Request, id, program string) (UserView, error) {
+	var out UserView
+	err := s.write(req, "users.assign", func(d identity.Decision) error {
+		u, err := s.user(d, id)
+		if err != nil {
+			return err
+		}
+		if program != "" {
+			if !identity.ValidID(program) || s.Identity.Programs == nil {
+				return fmt.Errorf("%w: no such program", identity.ErrNotFound)
+			}
+			p, err := s.Identity.Programs.Find(program)
+			if errors.Is(err, identity.ErrProgramRefused) {
+				return fmt.Errorf("%w: no such program", identity.ErrNotFound)
+			}
+			if err != nil {
+				return err
+			}
+			if p.Kind != identity.Service {
+				return fmt.Errorf("%w: only a service has users, and the program is a %s", identity.ErrInvalid, p.Kind)
+			}
+		}
+		if u.Program != program {
+			if err := s.alter(d, u, Named{}, func() (index, error) { u.Program = program; return nil, nil }); err != nil {
 				return err
 			}
 		}
@@ -676,14 +794,7 @@ func (s *Store) AddProfile(req identity.Request, user string, p NewProfile) (Use
 		if err != nil {
 			return err
 		}
-		if err := s.addProfile(ix, u, p, s.now()); err != nil {
-			return err
-		}
-		changed(u)
-		if err := s.saveIndex(ix); err != nil {
-			return err
-		}
-		if err := s.writeUser(u); err != nil {
+		if err := s.alter(d, u, Named{}, func() (index, error) { return ix, s.addProfile(ix, u, p, s.now()) }); err != nil {
 			return err
 		}
 		out = u.view()
@@ -719,11 +830,7 @@ func (s *Store) profileVerb(req identity.Request, verb, user, profile string, fn
 		if p == nil || p.Status == ProfileRemoved {
 			return identity.ErrNotFound
 		}
-		if err := fn(u, p); err != nil {
-			return err
-		}
-		changed(u)
-		if err := s.writeUser(u); err != nil {
+		if err := s.alter(d, u, Named{}, func() (index, error) { return nil, fn(u, p) }); err != nil {
 			return err
 		}
 		out = u.view()

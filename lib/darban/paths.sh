@@ -246,6 +246,9 @@ ACT_NOT_FOUND=42
 ACT_PARTIAL=43
 ACT_UNAVAILABLE=44
 # 45 and 46 were used between two releases and are retired: no other meaning is given to them.
+# The service that asks has as many active users as it may, and a reference it used for another request (#134).
+ACT_LIMIT=47
+ACT_REFERENCE=48
 ACTION_RC=0
 ACTION_RAW_RC=0
 # What darban user create gives the new user: the options of darban-core users create (a plan, or limits), which
@@ -255,7 +258,10 @@ CREATE_USER_OPTIONS=()
 CREATE_USER_STRICT=0
 # G23: act_user_addon. ADDON_CALLER is who asked (darban-core users --caller), "" for root; ADDON_DEFER, set by it
 # for act_client_create, issues an add-on's profile without giving it to its user, and keeps the CA lock.
+# ADDON_REFERENCE makes the add-on act once, "" for none. PROFILE_CALLER is who asked for act_profile_add.
 ADDON_CALLER=''
+ADDON_REFERENCE=''
+PROFILE_CALLER=''
 ADDON_DEFER=0
 USER_MADE=''
 # What revoke_preconditions read: the serial of the certificate file and the one the CA database lists.

@@ -24,39 +24,50 @@ this server. DIR is the users' folder, FILE the identity directory. "-" stands f
   merge-check --backup DIR
            prints "clash PROFILE USER OTHER" for each profile that a restore of the users in DIR would leave held by
            two users: USER holds it here (or came first in DIR), OTHER is the user of DIR that holds it too. Writes nothing
-  list [--search TEXT] [--status active|suspended] [--page N] [--per-page N] [--shares DIR]
-           prints "user ID STATUS PROFILES NAME" for each user of the page, then "page N PAGES TOTAL", then
+  list [--search TEXT] [--status active|suspended] [--program ID] [--page N] [--per-page N] [--shares DIR]
+           prints "user ID STATUS PROFILES NAME" for each user of the page, and after it "program USER PROGRAM" when the
+           user belongs to a service, also one that was removed; then "page N PAGES TOTAL", then
            "damaged ID" for each user whose file cannot be read; TEXT is a user's ID, part of a name, a profile's
            ID, or the ID of a share of the files kept in DIR
   get --id USER
            prints "user ID STATUS PLAN VOLUME RESET DURATION START STARTED VERSION NAME", then
+           "program USER PROGRAM" when the user belongs to a service, then
            "profile ID STATUS CA_ID NAME" for each profile that is not removed
   create --name NAME [--plan PLAN] [--bytes N] [--days N] [--reset R] [--start S] [--profile CN --ledger DIR]
-         [--profile-name NAME] [--caller CALLER]
+         [--profile-name NAME] [--caller CALLER] [--reference TEXT [--digest HEX]]
            a user, with the profile of a certificate issued already, whose CA its record names; prints "user ID".
            --bytes, --days, --reset (never|30d) and --start (first|created) win over the plan's values. CALLER is
            who asked, checked again here as the machine interface checked them: root (the default), person:ID
-           or program:ID
+           or program:ID. TEXT makes the request act once: asked again with the same values it prints "again USER"
+           and makes nothing, and with other values, or by another request, it is refused. HEX is the digest of the
+           whole request, for the machine interface, which adds the further profiles with commands of their own
   rename --id USER --name NAME
   set-volume --id USER --bytes N             0 is no limit
   set-duration --id USER --days N            0 is no limit
   create-check --name NAME [the options of create but --profile and --ledger]
-           runs every check of create, and writes nothing: a refusal as create would give it, or no output
-  add-volume --id USER --bytes N             N more bytes, on the volume as it is when the store is locked
-  add-days --id USER --days N                N more days; both refuse a user with no limit to add to
-           each prints "user ID VERSION", then "limit volume|duration NEW"
-  addon-check --id USER --plan PLAN [--caller CALLER]
-           runs every check of addon, and writes nothing: prints "name NAME" for each profile the add-on gives
-  addon --id USER --plan PLAN [--caller CALLER] [--certs CN,CN... --names NAME,NAME... --ledger DIR]
+           runs every check of create, and writes nothing: a refusal as create would give it, no output, or
+           "again USER" when the reference made that user before
+  add-volume --id USER --bytes N [--reference TEXT] [--caller CALLER]
+                                             N more bytes, on the volume as it is when the store is locked
+  add-days --id USER --days N [--reference TEXT] [--caller CALLER]
+                                             N more days; both refuse a user with no limit to add to
+           each prints "user ID VERSION", then "limit volume|duration NEW", also when the reference was used for it
+           before, and nothing is added then
+  addon-check --id USER --plan PLAN [--reference TEXT] [--caller CALLER]
+           runs every check of addon, and writes nothing: prints "name NAME" for each profile the add-on gives, or
+           "again USER" when the reference was used for it before
+  addon --id USER --plan PLAN [--reference TEXT] [--caller CALLER] [--certs CN,CN... --names NAME,NAME... --ledger DIR]
            the add-on plan on the user: its volume and days added to the user's, and its profiles, the certificates
            issued for it, as many as it gives, with the names addon-check gave; prints "user ID VERSION", "limit volume
            BYTES" and "limit duration DAYS"
   set-start --id USER --start first|created|EPOCH
   set-reset --id USER --reset never|30d
-  profile-name --id USER [--name NAME]
+  assign --id USER [--program ID]
+           gives the user to the service ID, or without one to the server; prints "user ID VERSION"
+  profile-name --id USER [--name NAME] [--caller CALLER]
            prints "name NAME": the name profile-add would give one more profile now, NAME or the next of P1, P2...,
            or refuses as it would; asked before the certificate is issued
-  profile-add --id USER --profile CN --ledger DIR [--name NAME]
+  profile-add --id USER --profile CN --ledger DIR [--name NAME] [--caller CALLER]
   profile-rename [--id USER] --profile CN --name NAME
   profile-revoke [--id USER] --profile CN    after the engine revoked its certificate
   profile-remove [--id USER] --profile CN
@@ -102,7 +113,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 
 func refusal(err error) bool {
 	for _, e := range []error{identity.ErrForbidden, identity.ErrNotFound, identity.ErrInvalid, identity.ErrNotBuilt,
-		identity.ErrUnknownVerb, identity.ErrProgramRefused, identity.ErrProgramNotAllowed, ErrInUse, ErrNoStore, ErrNotServable, ErrEnded} {
+		identity.ErrUnknownVerb, identity.ErrProgramRefused, identity.ErrProgramNotAllowed, ErrInUse, ErrNoStore, ErrNotServable, ErrEnded,
+		ErrUserLimit, ErrReferenceUsed, ErrUnread} {
 		if errors.Is(err, e) {
 			return true
 		}
@@ -114,21 +126,22 @@ func refusal(err error) bool {
 var commands = map[string][2][]string{
 	"migrate":        {{"pki", "ledger", "server-serial"}, nil},
 	"merge-check":    {{"backup"}, nil},
-	"list":           {nil, {"search", "status", "page", "per-page", "shares"}},
+	"list":           {nil, {"search", "status", "program", "page", "per-page", "shares"}},
 	"get":            {{"id"}, nil},
-	"create":         {{"name"}, {"plan", "profile", "ledger", "bytes", "days", "reset", "start", "profile-name", "caller"}},
-	"create-check":   {{"name"}, {"plan", "bytes", "days", "reset", "start", "profile-name", "caller"}},
-	"add-volume":     {{"id", "bytes"}, nil},
-	"addon-check":    {{"id", "plan"}, {"caller"}},
-	"addon":          {{"id", "plan"}, {"caller", "certs", "names", "ledger"}},
-	"add-days":       {{"id", "days"}, nil},
+	"create":         {{"name"}, {"plan", "profile", "ledger", "bytes", "days", "reset", "start", "profile-name", "caller", "reference", "digest"}},
+	"create-check":   {{"name"}, {"plan", "bytes", "days", "reset", "start", "profile-name", "caller", "reference", "digest"}},
+	"add-volume":     {{"id", "bytes"}, {"caller", "reference"}},
+	"addon-check":    {{"id", "plan"}, {"caller", "reference"}},
+	"addon":          {{"id", "plan"}, {"caller", "reference", "certs", "names", "ledger"}},
+	"add-days":       {{"id", "days"}, {"caller", "reference"}},
+	"assign":         {{"id"}, {"program"}},
 	"rename":         {{"id", "name"}, nil},
 	"set-volume":     {{"id", "bytes"}, nil},
 	"set-duration":   {{"id", "days"}, nil},
 	"set-start":      {{"id", "start"}, nil},
 	"set-reset":      {{"id", "reset"}, nil},
-	"profile-name":   {{"id"}, {"name"}},
-	"profile-add":    {{"id", "profile", "ledger"}, {"name"}},
+	"profile-name":   {{"id"}, {"name", "caller"}},
+	"profile-add":    {{"id", "profile", "ledger"}, {"name", "caller"}},
 	"profile-rename": {{"profile", "name"}, {"id"}},
 	"profile-revoke": {{"profile"}, {"id"}},
 	"profile-remove": {{"profile"}, {"id"}},
@@ -145,7 +158,7 @@ var commands = map[string][2][]string{
 
 var optionNames = []string{"dir", "identity", "backup", "pki", "ledger", "server-serial", "search", "status", "page", "per-page",
 	"shares", "id", "name", "plan", "profile", "bytes", "days", "start", "reset", "kind", "profiles",
-	"profile-name", "caller", "certs", "names"}
+	"profile-name", "caller", "certs", "names", "program", "reference", "digest"}
 
 func run(args []string, stdout io.Writer) error {
 	if len(args) == 0 {
@@ -185,12 +198,28 @@ func run(args []string, stdout io.Writer) error {
 	// The programs are kept beside the identity directory: --caller program:ID is one of them.
 	programs.Open(store.Identity)
 	root := identity.Request{Channel: identity.Root}
+	// A reference that came out empty is no request without one.
+	if given["reference"] && o("reference") == "" {
+		return errUsage
+	}
+	by := root
+	if given["caller"] {
+		var err error
+		if by, err = caller(o("caller")); err != nil {
+			return err
+		}
+	}
 	w := records.NewWriter(stdout)
 	changedUser := func(u UserView, err error) error {
 		if err == nil {
 			w.Write("user", u.ID, strconv.FormatUint(u.Version, 10))
 		}
 		return err
+	}
+	belongs := func(u UserView) {
+		if u.Program != "" {
+			w.Write("program", u.ID, u.Program)
+		}
 	}
 	var err error
 	switch args[0] {
@@ -220,7 +249,7 @@ func run(args []string, stdout io.Writer) error {
 			w.Write("clash", c.Profile, c.Live, c.Backup)
 		}
 	case "list":
-		q := Query{Search: o("search"), Status: o("status"), Page: 1}
+		q := Query{Search: o("search"), Status: o("status"), Program: o("program"), Page: 1}
 		if given["page"] {
 			if q.Page, err = number(o("page")); err != nil {
 				return err
@@ -237,6 +266,7 @@ func run(args []string, stdout io.Writer) error {
 		}
 		for _, u := range page.Users {
 			w.Write("user", u.ID, u.Status, strconv.Itoa(len(u.Profiles)), u.Name)
+			belongs(u)
 		}
 		w.Write("page", strconv.Itoa(page.Page), strconv.Itoa(page.Pages), strconv.Itoa(page.Total))
 		for _, id := range page.Damaged {
@@ -249,11 +279,16 @@ func run(args []string, stdout io.Writer) error {
 		}
 		w.Write("user", u.ID, u.Status, dash(u.Plan), strconv.FormatUint(u.Volume, 10), u.Reset,
 			strconv.Itoa(u.Duration), u.Start, strconv.FormatInt(u.Started, 10), strconv.FormatUint(u.Version, 10), u.Name)
+		belongs(u)
 		for _, p := range u.Profiles {
 			w.Write("profile", p.ID, p.Status, dash(p.CAID()), p.Name)
 		}
 	case "create", "create-check":
-		in := NewUser{Name: o("name"), Plan: o("plan"), Reset: o("reset"), Start: o("start")}
+		in := NewUser{Name: o("name"), Plan: o("plan"), Reset: o("reset"), Start: o("start"), Reference: o("reference"),
+			Digest: o("digest"), ProfileName: o("profile-name")}
+		if given["digest"] && (!given["reference"] || !digestText.MatchString(o("digest"))) {
+			return errUsage
+		}
 		if given["bytes"] {
 			bytes, err := strconv.ParseUint(o("bytes"), 10, 64)
 			if err != nil {
@@ -271,12 +306,6 @@ func run(args []string, stdout io.Writer) error {
 		if given["profile"] != given["ledger"] {
 			return errUsage
 		}
-		by := root
-		if given["caller"] {
-			if by, err = caller(o("caller")); err != nil {
-				return err
-			}
-		}
 		if given["profile-name"] && !ValidName(o("profile-name")) {
 			return fmt.Errorf("%w: not a name for a profile", identity.ErrInvalid)
 		}
@@ -288,7 +317,10 @@ func run(args []string, stdout io.Writer) error {
 			in.Profiles = []NewProfile{p}
 		}
 		if args[0] == "create-check" {
-			err = store.CheckCreate(by, in)
+			var again string
+			if again, err = store.CheckCreate(by, in); err == nil && again != "" {
+				w.Write("again", again)
+			}
 			break
 		}
 		var u UserView
@@ -310,22 +342,20 @@ func run(args []string, stdout io.Writer) error {
 			return fmt.Errorf("%w: not a number of bytes: %q", identity.ErrInvalid, o("bytes"))
 		}
 		var u UserView
-		if u, err = store.AddVolume(root, o("id"), bytes); err != nil {
+		if u, err = store.AddVolume(by, o("id"), bytes, o("reference")); err != nil {
 			return err
 		}
 		w.Write("user", u.ID, strconv.FormatUint(u.Version, 10))
 		w.Write("limit", "volume", strconv.FormatUint(u.Volume, 10))
 	case "addon-check", "addon":
-		by := root
-		if given["caller"] {
-			if by, err = caller(o("caller")); err != nil {
-				return err
-			}
-		}
 		if args[0] == "addon-check" {
 			var names []string
-			if names, err = store.AddonCheck(by, o("id"), o("plan")); err != nil {
+			var again bool
+			if names, again, err = store.AddonCheck(by, o("id"), o("plan"), o("reference")); err != nil {
 				return err
+			}
+			if again {
+				w.Write("again", o("id"))
 			}
 			for _, n := range names {
 				w.Write("name", n)
@@ -347,7 +377,7 @@ func run(args []string, stdout io.Writer) error {
 			}
 		}
 		var u UserView
-		if u, err = store.Addon(by, o("id"), o("plan"), profiles); err != nil {
+		if u, err = store.Addon(by, o("id"), o("plan"), profiles, o("reference")); err != nil {
 			return err
 		}
 		w.Write("user", u.ID, strconv.FormatUint(u.Version, 10))
@@ -359,7 +389,7 @@ func run(args []string, stdout io.Writer) error {
 			return err
 		}
 		var u UserView
-		if u, err = store.AddDays(root, o("id"), days); err != nil {
+		if u, err = store.AddDays(by, o("id"), days, o("reference")); err != nil {
 			return err
 		}
 		w.Write("user", u.ID, strconv.FormatUint(u.Version, 10))
@@ -381,9 +411,11 @@ func run(args []string, stdout io.Writer) error {
 		err = changedUser(store.SetStart(root, o("id"), start, at))
 	case "set-reset":
 		err = changedUser(store.SetReset(root, o("id"), o("reset")))
+	case "assign":
+		err = changedUser(store.Assign(root, o("id"), o("program")))
 	case "profile-name":
 		var name string
-		if name, err = store.ProfileName(root, o("id"), o("name")); err != nil {
+		if name, err = store.ProfileName(by, o("id"), o("name")); err != nil {
 			return err
 		}
 		w.Write("name", name)
@@ -392,7 +424,7 @@ func run(args []string, stdout io.Writer) error {
 		if err != nil {
 			return err
 		}
-		err = changedUser(store.AddProfile(root, o("id"), p))
+		err = changedUser(store.AddProfile(by, o("id"), p))
 		if err != nil {
 			return err
 		}
