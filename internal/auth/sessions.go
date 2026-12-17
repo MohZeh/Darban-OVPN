@@ -345,24 +345,31 @@ func (s *Service) End(in Use, id string) (err error) {
 	})
 }
 
-// EndOthers is the verb account.sessions_end for every session of the caller's but the one asking.
-func (s *Service) EndOthers(in Use) (err error) {
+// EndOthers is the verb account.sessions_end for every session of the caller's but the one asking. It returns how many ended.
+func (s *Service) EndOthers(in Use) (ended int, err error) {
 	var cur Current
 	defer func() { s.note("account.sessions_end", in.Channel, in.Address, cur.Person, cur.Session, err) }()
 	if cur, err = s.checked(in, "account.sessions_end"); err != nil {
-		return err
+		return 0, err
 	}
-	return s.endOthers(cur)
-}
-
-func (s *Service) endOthers(cur Current) error {
-	return s.sessions().end(func(x *session) bool { return x.Person == cur.Person && x.ID != cur.Session })
+	err = s.sessions().end(func(x *session) bool {
+		other := x.Person == cur.Person && x.ID != cur.Session
+		if other {
+			ended++
+		}
+		return other
+	})
+	if err != nil {
+		return 0, err
+	}
+	return ended, nil
 }
 
 // keepOnly ends every session of the caller's but the one asking, which now keeps seen, the stamp of the credentials
-// the caller has just changed: their own change ends their other sessions, never the one that made it.
+// the caller has just changed: their own change ends their other sessions, never the one that made it. The change is saved
+// already, so a failure is identity.ErrSessions: the sessions then keep the old stamp, and each is refused at its next use.
 func (s *Service) keepOnly(cur Current, seen string) error {
-	return s.sessions().change(func(f *sessionFile, _ time.Time) error {
+	err := s.sessions().change(func(f *sessionFile, _ time.Time) error {
 		kept := f.Sessions[:0]
 		for _, x := range f.Sessions {
 			if x.Person == cur.Person && x.ID == cur.Session {
@@ -375,4 +382,8 @@ func (s *Service) keepOnly(cur Current, seen string) error {
 		f.Sessions = kept
 		return nil
 	})
+	if err != nil {
+		return fmt.Errorf("%w: %w", identity.ErrSessions, err)
+	}
+	return nil
 }

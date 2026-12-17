@@ -358,6 +358,10 @@ type Current struct {
 	Session string           `json:"session"`
 	Person  string           `json:"person"`
 	Request identity.Request `json:"-"`
+	// use is the request the session was used with, and proof the stamp of the credentials Recheck checked in it, "" when it
+	// did not. No other package can set them, so no caller can say that a password was checked.
+	use   Use
+	proof string
 }
 
 // Session is the session of a request, after these checks: the address is not banned on the channel, the token is
@@ -408,16 +412,19 @@ type Recheck struct {
 // Recheck checks the password again, with the current code when the person's TOTP is on, for a verb that needs it
 // (identity.NeedsRecheck): changing the password, turning TOTP on or off or enrolling it again, adding or removing a
 // person, changing the backup key (G18). A wrong try counts as a wrong sign-in. The request it returns is the one
-// to check that verb with, and passes its recheck.
+// to check that verb with, and passes its recheck. It is called once for a request: a code is taken once, so a second
+// check of the same code would refuse it. The verbs of the person's own account take what it returns (PasswordRechecked,
+// TOTPEnrollRechecked, TOTPDisableRechecked).
 func (s *Service) Recheck(in Recheck) (Current, error) {
 	cur, err := s.Session(in.Use)
 	if err != nil {
 		return Current{}, err
 	}
 	addr, _ := ParseAddress(in.Address)
-	if _, err := s.verify(in.Channel, addr, cur.Person, in.Program, in.Password, in.Code); err != nil {
+	seen, err := s.verify(in.Channel, addr, cur.Person, in.Program, in.Password, in.Code)
+	if err != nil {
 		return Current{}, err
 	}
-	cur.Request.Rechecked = true
+	cur.Request.Rechecked, cur.use, cur.proof = true, in.Use, seen
 	return cur, nil
 }

@@ -223,7 +223,8 @@ func TestChangesOfAPersonEndTheirSessions(t *testing.T) {
 			sessions := SessionsFor(f.Identity.Path).(*Sessions)
 			sessions.Now = f.Now
 			s := &identity.Store{Path: f.Identity.Path, Sessions: sessions, Now: f.Now}
-			return s.Reset2FA(root, id)
+			_, err := s.Reset2FA(root, id)
+			return err
 		},
 	}
 	for name, step := range steps {
@@ -582,8 +583,8 @@ func TestSessionsOfAPerson(t *testing.T) {
 	if _, err := f.Session(use(second, VPN, "10.8.0.2")); !errors.Is(err, ErrSession) {
 		t.Errorf("an ended session: %v", err)
 	}
-	if err := f.EndOthers(use(g, Local, home)); err != nil {
-		t.Fatal(err)
+	if ended, err := f.EndOthers(use(g, Local, home)); err != nil || ended != 1 {
+		t.Fatalf("the others: %d, %v", ended, err)
 	}
 	if _, err := f.Session(use(third, Internet, far)); !errors.Is(err, ErrSession) {
 		t.Errorf("another session after ending the others: %v", err)

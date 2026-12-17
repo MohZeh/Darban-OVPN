@@ -119,7 +119,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) error {
 			list, err = s.List(in)
 			out = map[string]any{"sessions": list}
 		default:
-			err = s.EndOthers(in)
+			_, err = s.EndOthers(in)
 		}
 	case "sessions-end":
 		var in struct {

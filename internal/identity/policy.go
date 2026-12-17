@@ -95,6 +95,8 @@ var (
 	ErrLastOwner   = errors.New("last_owner")
 	ErrPassword    = errors.New("weak_password")
 	ErrRecheck     = errors.New("recheck_required")
+	// ErrConflict is a change of an object that is no longer at the version the caller named (Store.At).
+	ErrConflict = errors.New("conflict")
 )
 
 // verb is one row of the table.

@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"sort"
 )
 
@@ -70,9 +71,9 @@ func (s *Store) List(req Request) ([]View, error) {
 func (s *Store) Get(req Request, id string) (View, error) {
 	var out View
 	err := s.read(req, "persons.get", func(dir *directory, _ Decision) error {
-		p := dir.find(id)
-		if p == nil {
-			return ErrNotFound
+		p, err := s.person(dir, id)
+		if err != nil {
+			return err
 		}
 		out = p.view()
 		return nil
@@ -158,10 +159,10 @@ func SetupHash(code string) string {
 func (s *Store) SetRole(req Request, id string, role Role) (View, error) {
 	var out View
 	err := s.write(req, "persons.set_role", func(dir *directory, d Decision) error {
-		p := dir.find(id)
+		p, err := s.person(dir, id)
 		switch {
-		case p == nil:
-			return ErrNotFound
+		case err != nil:
+			return err
 		case d.Person == nil || d.Person.ID == p.ID:
 			return ErrSelfRole
 		case !IsPersonRole(role):
@@ -187,10 +188,10 @@ func (s *Store) SetRole(req Request, id string, role Role) (View, error) {
 func (s *Store) Disable(req Request, id string) (View, error) {
 	var out View
 	err := s.write(req, "persons.disable", func(dir *directory, _ Decision) error {
-		p := dir.find(id)
+		p, err := s.person(dir, id)
 		switch {
-		case p == nil:
-			return ErrNotFound
+		case err != nil:
+			return err
 		case p.Disabled:
 			out = p.view()
 			return nil
@@ -211,17 +212,15 @@ func (s *Store) Disable(req Request, id string) (View, error) {
 // Remove is the verb persons.remove. The last owner is never removed.
 func (s *Store) Remove(req Request, id string) error {
 	err := s.write(req, "persons.remove", func(dir *directory, _ Decision) error {
-		for i, p := range dir.Persons {
-			if p.ID != id {
-				continue
-			}
-			if p.Role == Owner && !p.Disabled && dir.owners() == 1 {
-				return ErrLastOwner
-			}
-			dir.Persons = append(dir.Persons[:i], dir.Persons[i+1:]...)
-			return nil
+		p, err := s.person(dir, id)
+		if err != nil {
+			return err
 		}
-		return ErrNotFound
+		if p.Role == Owner && !p.Disabled && dir.owners() == 1 {
+			return ErrLastOwner
+		}
+		dir.Persons = slices.DeleteFunc(dir.Persons, func(p Person) bool { return p.ID == id })
+		return nil
 	})
 	if err == nil {
 		err = s.revoke(id)
@@ -285,18 +284,20 @@ func (s *Store) ResetPassword(req Request, id, password string) error {
 }
 
 // Reset2FA is root's darban persons reset-2fa: the person's TOTP is gone, and their sessions end.
-func (s *Store) Reset2FA(req Request, id string) error {
+func (s *Store) Reset2FA(req Request, id string) (View, error) {
+	var out View
 	err := s.write(req, "persons.reset_2fa", func(dir *directory, _ Decision) error {
-		p := dir.find(id)
-		if p == nil {
-			return ErrNotFound
+		p, err := s.person(dir, id)
+		if err != nil {
+			return err
 		}
 		p.TOTP = nil
 		changed(p)
+		out = p.view()
 		return nil
 	})
 	if err == nil {
 		err = s.revoke(id)
 	}
-	return err
+	return out, err
 }

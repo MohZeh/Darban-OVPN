@@ -290,6 +290,25 @@ type Store struct {
 	// (internal/ledger, share); "" searches none.
 	Shares string
 	Now    func() time.Time
+	// at is the version the user or the plan a verb names must be at, 0 for any (At).
+	at uint64
+}
+
+// At is the store for one verb on a user or a plan that must be at version, as if_version of the machine interface asks; 0 is
+// any version. The verb compares it under the lock it writes under, so of two callers who saw the same version one wins, and
+// the other gets identity.ErrConflict with nothing changed. It is compared only once the caller is known to reach the object.
+func (s *Store) At(version uint64) *Store {
+	c := *s
+	c.at = version
+	return &c
+}
+
+// wanted is the precondition of At, for an object (a user, a plan) that is at version now.
+func (s *Store) wanted(what string, now uint64) error {
+	if s.at != 0 && s.at != now {
+		return fmt.Errorf("%w: the %s is at version %d", identity.ErrConflict, what, now)
+	}
+	return nil
 }
 
 func (s *Store) now() int64 {
