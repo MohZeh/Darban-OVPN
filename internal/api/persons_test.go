@@ -77,16 +77,22 @@ func TestTheVerbsOfPersons(t *testing.T) {
 	if g.Person != reza.ID {
 		t.Errorf("the code signed in %s, not %s", g.Person, reza.ID)
 	}
-	refused(t, "persons.list of an operator", f.as(signed, "persons.list", `{}`), "role_forbidden")
 
-	var list v1.Persons
-	shaped(t, "persons.list", f.as(f.owner, "persons.list", `{}`), &list)
-	if len(list.Persons) != 2 {
-		t.Errorf("persons.list: %+v", list)
+	for who, m := range map[string]member{"the owner": f.owner, "an operator": signed} {
+		var list v1.Persons
+		shaped(t, "persons.list", f.as(m, "persons.list", `{}`), &list)
+		if len(list.Persons) != 2 {
+			t.Errorf("persons.list of %s: %+v", who, list)
+		}
 	}
 	ref := func(id string, version uint64, rest string) string {
 		return fmt.Sprintf(`{"person":%q,"if_version":%d%s}`, id, version, rest)
 	}
+	// An operator reads the persons and changes none; a viewer does not read them.
+	refused(t, "persons.disable of an operator", f.as(signed, "persons.disable", ref(f.owner.id, 0, "")), "role_forbidden")
+	viewer := f.add(identity.Viewer)
+	refused(t, "persons.list of a viewer", f.as(viewer, "persons.list", `{}`), "role_forbidden")
+	refused(t, "persons.get of a viewer", f.as(viewer, "persons.get", ref(reza.ID, 0, "")), "role_forbidden")
 	var now, next v1.Person
 	shaped(t, "persons.get", f.as(f.owner, "persons.get", ref(reza.ID, 0, "")), &now)
 	if !now.HasPassword || now.ID != reza.ID {
