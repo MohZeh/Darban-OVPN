@@ -186,8 +186,13 @@ restore_stage_trees() {
     sync 2>/dev/null || true
 }
 restore_kept_path() {
-    # restore_kept_path <config|domain|identity>: where that file of the backup's darban folder lives on this server.
-    case $1 in identity) printf '%s' "$IDENTITY_FILE" ;; *) printf '%s' "$CONFIG_DIR/$1" ;; esac
+    # restore_kept_path <config|domain|identity|programs>: where that file of the backup's darban folder lives on this
+    # server.
+    case $1 in
+        identity) printf '%s' "$IDENTITY_FILE" ;;
+        programs) printf '%s' "$(programs_file)" ;;
+        *) printf '%s' "$CONFIG_DIR/$1" ;;
+    esac
 }
 restore_locked() {
     # restore_locked <lock file> <command...>: runs it holding the lock a store of darban-core takes around each of its
@@ -204,6 +209,15 @@ restore_locked() {
 }
 # The identity directory's lock (internal/identity), and the users' (internal/users).
 restore_identity_locked() { restore_locked "$IDENTITY_FILE.lock" "$@"; }
+# The lock of the programs (internal/programs), which a change of a program and authorized_keys take too.
+restore_programs_locked() { restore_locked "$(programs_file).lock" "$@"; }
+restore_programs_keys() {
+    # #134: authorized_keys of darban-api written again from the programs a restore put in place, or put back, while the
+    # access is remote: no SSH key of a program that is not there any more, or is disabled, signs in. Off or local, there
+    # is no such file.
+    [[ $(access_state) == remote ]] || return 0
+    access_keys_sync >/dev/null 2>&1
+}
 restore_end_sessions() {
     # B4-04: the sessions of persons (internal/auth) are never in a backup. An identity directory a restore puts in place,
     # or puts back, ends them all, under their own lock, so no session outlives a change of its person.
@@ -272,9 +286,9 @@ restore_commit() {
     # Forward only: a resume from "starting" does not write an earlier state.
     if (( $(journal_state_rank "$(journal_value state)") < 3 )); then journal_write state=swapped || return 1; fi
     restore_point swapped
-    # The settings, the address and the identity directory of the backup replace this server's. A backup without one
-    # leaves this server's as it is.
-    for file in config domain identity; do
+    # The settings, the address, the identity directory and the programs of the backup replace this server's. A backup
+    # without one leaves this server's as it is: one made before the programs were in backups leaves them (#134).
+    for file in config domain identity programs; do
         [[ -f $stage/files/darban/$file ]] || continue
         live=$(restore_kept_path "$file")
         if [[ -z $(journal_value "saved_$file") ]]; then
@@ -286,6 +300,11 @@ restore_commit() {
         fi
         if [[ $file == identity ]]; then
             restore_identity_locked restore_put_file "$stage/files/darban/$file" "$live" && restore_end_sessions || return 1
+        elif [[ $file == programs ]]; then
+            # In the same step as the identity: the sessions opened through a console end, as those of persons do, and
+            # the SSH keys are those of the programs restored.
+            restore_programs_locked restore_put_file "$stage/files/darban/$file" "$live" && restore_end_sessions || return 1
+            restore_programs_keys || { RESTORE_WHY="the SSH keys of the restored programs could not be written to $(access_keys_file)"; return 1; }
         else
             restore_put_file "$stage/files/darban/$file" "$live" || return 1
         fi
@@ -399,7 +418,7 @@ restore_cleanup() {
         if [[ -e $dest/$tree ]]; then rm -rf -- "$live.pre-restore"; fi
         rm -f -- "$live/.restore-$id"
     done
-    for file in config domain identity; do
+    for file in config domain identity programs; do
         [[ $(journal_value "kept_$file") != yes ]] || continue
         live=$(restore_kept_path "$file")
         if [[ $(journal_value "saved_$file") == copy && -e $live.pre-restore ]]; then
@@ -517,11 +536,17 @@ act_restore_rollback() {
             critical_end; urgent "The restore could not be undone: look at $live, $live.pre-restore and $live.restore-$id. The journal stays."; return "$ACT_PARTIAL"
         fi
     done
-    for file in config domain identity; do
+    for file in config domain identity programs; do
         live=$(restore_kept_path "$file")
         if [[ $file == identity ]]; then
             restore_identity_locked restore_put_back "$file" "$live" || true
             restore_end_sessions || true
+        elif [[ $file == programs ]]; then
+            # The programs as they were, the sessions through a console ended, and their SSH keys written again.
+            [[ -n $(journal_value saved_programs) ]] || continue
+            restore_programs_locked restore_put_back "$file" "$live" || true
+            restore_end_sessions || true
+            restore_programs_keys || failed+="${failed:+, }the SSH keys of the programs in $(access_keys_file)"
         else
             restore_put_back "$file" "$live"
         fi
@@ -739,6 +764,7 @@ restore_drill() {
     # Sets DRILL_* to what it read and RESTORE_WHY when it fails. 0: it would restore; 1: it would not.
     local tar=$1 want=${2:-} work rc=0
     DRILL_CREATED='' DRILL_HOST='' DRILL_VERSION='' DRILL_VALID='' DRILL_REVOKED='' DRILL_CA='' DRILL_CRL='' DRILL_USERS=0 DRILL_PERSONS=0
+    DRILL_PROGRAMS=0
     work=$(mktemp -d "$3/.drill.XXXXXXXX") || { RESTORE_WHY='there is no room for the drill'; return 1; }
     darban_tmp_register_dir "$work"
     if chmod 700 "$work" && mkdir -m 700 "$work/files"; then
@@ -757,6 +783,7 @@ restore_drill_in() {
     DRILL_VERSION=$(sed -n 's/^version=//p' <<<"$facts"); DRILL_VALID=$(sed -n 's/^valid=//p' <<<"$facts")
     DRILL_REVOKED=$(sed -n 's/^revoked=//p' <<<"$facts"); DRILL_CA=$got
     DRILL_USERS=$(sed -n 's/^users=//p' <<<"$facts"); DRILL_PERSONS=$(sed -n 's/^persons=//p' <<<"$facts")
+    DRILL_PROGRAMS=$(sed -n 's/^programs=//p' <<<"$facts")
     if [[ -n $want && $got != "$want" ]]; then
         RESTORE_WHY='the CA in the backup is not the CA you named. A backup of another CA, or one changed by someone, is never restored.'; return 1
     fi
@@ -809,7 +836,7 @@ act_restore_preview() {
         return "$ACT_INVALID"
     fi
     if [[ $RESTORE_HISTORY == unknown ]]; then unverified=yes; fi
-    record restore_preview "$(restore_epoch "$DRILL_CREATED")" "$DRILL_VERSION" "$PREVIEW_CA" "$DRILL_VALID" "$DRILL_USERS" "$DRILL_PERSONS" "$unverified"
+    record restore_preview "$(restore_epoch "$DRILL_CREATED")" "$DRILL_VERSION" "$PREVIEW_CA" "$DRILL_VALID" "$DRILL_USERS" "$DRILL_PERSONS" "$unverified" "${DRILL_PROGRAMS:-0}"
     for clash in $RESTORE_CLASHES; do record clash "$clash"; done
 }
 restore_sweep() {
@@ -853,6 +880,7 @@ restore_check_command() {
     kv Version "${DRILL_VERSION:-unknown}"
     kv 'CA fingerprint' "$DRILL_CA"
     kv Clients "$DRILL_VALID valid $S_SEP $DRILL_REVOKED revoked"
+    kv Programs "${DRILL_PROGRAMS:-0}"
     info 'Checked: every file of the archive and its checksum; the CA key belongs to its CA; the server certificate is of that CA and matches its key; the CA index is whole and names no certificate twice; the CRL is signed by the CA; server.conf holds only lines a restore writes; no profile is held by two users.'
     if [[ -n $RESTORE_ANCHOR ]]; then info 'The CA is the one you named.'; else info 'No CA was named, so the CA was not compared with one from outside the backup: add --ca-fingerprint or --ca-from.'; fi
     if [[ -n $DRILL_CRL ]]; then info "$DRILL_CRL"; fi
@@ -870,7 +898,7 @@ scr_restore_from() {
     # so the one who started it has said yes to the restore, and to an unverified one with --accept-unverified. The
     # checks, the journal and the steps are these. Nothing else takes them.
     local file='' want='' from='' check=0 stage id facts got created host version valid revoked crl_state='' unverified=no confirmed=0 accepted=0
-    local line tree history restored_host mine
+    local line tree history restored_host mine programs
     local -a stale=()
     while (( $# )); do
         case $1 in
@@ -912,6 +940,7 @@ scr_restore_from() {
     got=$(sed -n 's/^ca_fingerprint=//p' <<<"$facts")
     created=$(sed -n 's/^created=//p' <<<"$facts"); host=$(sed -n 's/^host=//p' <<<"$facts"); version=$(sed -n 's/^version=//p' <<<"$facts")
     valid=$(sed -n 's/^valid=//p' <<<"$facts"); revoked=$(sed -n 's/^revoked=//p' <<<"$facts")
+    programs=$(sed -n 's/^programs=//p' <<<"$facts")
     [[ $got == "$want" ]] || { restore_refuse 'the CA in the backup is not the CA you named. A backup of another CA, or one changed by someone, is never restored.'; return 1; }
     local files=$stage/files
     restore_preflight "$files" "$stage/server.conf" "$stage/conf.notes" || { restore_refuse "$RESTORE_WHY"; return 1; }
@@ -933,6 +962,12 @@ scr_restore_from() {
     kv Version "${version:-unknown}"
     kv 'CA fingerprint' "$(ca_fingerprint_label "$files/pki/ca.crt")"
     kv Clients "$valid valid $S_SEP $revoked revoked"
+    if [[ -f $files/darban/programs ]]; then
+        kv Programs "${programs:-?}"
+        info 'The programs of the backup replace those of this server, with the hashes of their keys and their SSH keys: each connects with the key it had then. Everyone signed in through a console is signed out.'
+    else
+        info 'The backup holds no programs: those of this server stay as they are.'
+    fi
     restored_host=$(head -n 1 "$files/darban/domain" 2>/dev/null || true)
     if valid_domain "$restored_host"; then kv Address "$restored_host"; fi
     if [[ -n $crl_state ]]; then info "$crl_state"; fi

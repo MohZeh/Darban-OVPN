@@ -59,6 +59,39 @@ sed -e 's/^proto udp4$/proto tcp4/' -e 's/^remote 127.0.0.1 1194$/remote 127.0.0
 grep -qx 'remote 127.0.0.1 4443' "$LOG/a1-tcp.ovpn"
 connect "$LOG/a1-tcp.ovpn" "$LOG/a1-tcp-before.log"; disconnect
 
+# #134: two programs go into the backup: a service with a user it made, through the example of the guides, and an SSH
+# key, and a console, through which the owner signs in. Access is remote, so authorized_keys of darban-api holds the key.
+darban programs access remote >/dev/null
+useradd --system --no-create-home --shell /usr/sbin/nologin --groups darban-api darban-restore-ci
+example=$(mktemp --suffix=.py)
+install -m 0644 docs/examples/darban_program.py "$example"
+program_made() {
+    # program_made <name> [<option>...]: makes a program with darban programs add --json; prints its ID and its key.
+    darban programs add "$@" --json | python3 -I -c 'import json, sys
+records = json.load(sys.stdin)["records"]
+print(next(r["fields"]["id"] for r in records if r["kind"] == "program"),
+      next(r["fields"]["key"] for r in records if r["kind"] == "program_key"))'
+}
+program_send() {
+    # program_send <key> <request without its program>: one request on the socket, as a program of this server.
+    printf '{"program":{"key":"%s"},%s' "$1" "${2#\{}" | runuser -u darban-restore-ci -- python3 -I -c '
+import socket, sys
+c = socket.socket(socket.AF_UNIX)
+c.settimeout(30)
+c.connect("/run/darban/api.sock")
+c.sendall(sys.stdin.buffer.read())
+c.shutdown(socket.SHUT_WR)
+sys.stdout.buffer.write(b"".join(iter(lambda: c.recv(65536), b"")))'
+}
+read -r shop shop_key < <(program_made Shop)
+read -r desk desk_key < <(program_made Desk --kind console)
+ssh-keygen -q -t ed25519 -N '' -C 'ci@restore' -f "$LOG/shop-ssh"
+darban programs ssh-add Shop <"$LOG/shop-ssh.pub" >/dev/null
+ssh_body=$(cut -d' ' -f2 "$LOG/shop-ssh.pub")
+grep -qF "$ssh_body" /var/lib/darban-api/.ssh/authorized_keys
+shopper=$(runuser -u darban-restore-ci -- env DARBAN_PROGRAM_KEY="$shop_key" python3 -I "$example" --name shopper --reference r-1 | awk '$1 == "user" {print $2}')
+[[ -n $shopper ]] || { echo 'FAIL: the example of the guides made no user before the backup.'; exit 1; }
+
 # D5: Backup now with the owner's public key. The server encrypts it, and only the owner's key opens it.
 printf '8\n4\n%s\n0\n0\n' "$recipient" | darban | tee "$LOG/backup.log"
 grep 'Backup made:' "$LOG/backup.log" >/dev/null
@@ -72,7 +105,8 @@ age -d -i "$LOG/owner.key" -o "$LOG/backup.tar" "$archive"
 tar -tf "$LOG/backup.tar" | tee "$LOG/members.log"
 grep -qx 'pki/private/ca.key' "$LOG/members.log"
 if grep -q 'nat.nft\|backup.conf\|\.ovpn$' "$LOG/members.log"; then echo 'FAIL: the backup holds a file outside its list.'; exit 1; fi
-python3 -c 'import json, sys; m = json.load(open(sys.argv[1])); assert m["schema"] == 1 and m["clients"] == {"valid": 2, "revoked": 1}, m' "${archive%.tar.age}.manifest.json"
+# a1, and shopper, the user the example of the guides made for the service above; b1 is revoked.
+python3 -c 'import json, sys; m = json.load(open(sys.argv[1])); assert m["schema"] == 1 and m["clients"] == {"valid": 3, "revoked": 1}, m' "${archive%.tar.age}.manifest.json"
 echo 'PASS: Backup now makes an archive only the owner can open, with the closed list and a manifest.'
 
 # R18-11 and C.16.3: the daily backup comes after the CRL job. Starting darban-crl.service runs darban-backup.service
@@ -110,6 +144,36 @@ daily_backup_after_crl_job
 [[ $(backups) == $((count + 1)) ]]
 rm -f /var/lib/darban/clients/zz-ci
 echo 'PASS: a successful CRL job runs the daily backup, which makes one only when something changed.'
+
+# #134: the backup holds the programs and no key of one. It is restored here, after the daily backups above, whose
+# check needs nothing changed since. Restored on this same server, after the service was removed,
+# it brings back both programs, the service's user as its own, and its SSH key in authorized_keys; a session opened
+# through the console before the restore ends.
+grep -qx 'darban/programs' "$LOG/members.log"
+if grep -qaF -e "${shop_key#drbp_}" -e "${desk_key#drbp_}" "$LOG/backup.tar"; then echo 'FAIL: the key of a program is in the backup.'; exit 1; fi
+owner_password=$(openssl rand -hex 16)
+out=$(printf 'Restore CI\n%s\n%s\n' "$owner_password" "$owner_password" | darban persons add-owner)
+owner=$(sed -n 's/.*with the ID \([0-9a-f]\{32\}\).*/\1/p' <<<"$out")
+out=$(program_send "$desk_key" "{\"verb\":\"auth.login\",\"params\":{\"person\":\"$owner\",\"password\":\"$owner_password\",\"channel\":\"local\",\"address\":\"127.0.0.1\"}}")
+token=$(python3 -I -c 'import json, sys; print(json.load(sys.stdin)["result"]["token"])' <<<"$out") || { echo "FAIL: no session through the console: $out"; exit 1; }
+session="{\"token\":\"$token\",\"channel\":\"local\",\"address\":\"127.0.0.1\"}"
+[[ $(program_send "$desk_key" "{\"verb\":\"whoami\",\"session\":$session,\"params\":{}}") == *'"status":"ok"'* ]]
+darban programs remove Shop --yes >/dev/null
+if grep -qF "$ssh_body" /var/lib/darban-api/.ssh/authorized_keys; then echo 'FAIL: the SSH key of a removed program stayed.'; exit 1; fi
+printf '2\n' | darban restore "$LOG/backup.tar" --ca-fingerprint "$fp" 2>&1 | tee "$LOG/programs-restore.log"
+grep 'The programs of the backup replace those of this server' "$LOG/programs-restore.log" >/dev/null
+darban programs list >"$LOG/programs.log"
+grep -qF "($shop)" "$LOG/programs.log" && grep -qF "($desk)" "$LOG/programs.log" || { echo 'FAIL: the restore did not bring back both programs.'; cat "$LOG/programs.log"; exit 1; }
+grep -qF "$ssh_body" /var/lib/darban-api/.ssh/authorized_keys || { echo 'FAIL: the SSH key of the program is not back in authorized_keys.'; exit 1; }
+out=$(program_send "$shop_key" '{"verb":"users.list","params":{}}')
+[[ $out == *'"status":"ok"'* && $out == *"$shopper"* && $out == *'"total":1'* ]] || { echo "FAIL: the service does not find its user after the restore: $out"; exit 1; }
+out=$(runuser -u darban-restore-ci -- env DARBAN_PROGRAM_KEY="$shop_key" python3 -I "$example" --name shopper --reference r-1)
+[[ $out == *"user $shopper "* ]] || { echo "FAIL: the reference of before gave another user after the restore: $out"; exit 1; }
+out=$(program_send "$desk_key" "{\"verb\":\"whoami\",\"session\":$session,\"params\":{}}")
+[[ $out == *session_expired* ]] || { echo "FAIL: a session through the console from before the restore: $out"; exit 1; }
+darban programs access off >/dev/null
+userdel darban-restore-ci
+echo 'PASS: a backup with two programs, restored on the same server, keeps them, the user of the service and its SSH key, and ends the console sessions.'
 
 # T22, I13 and C.16.1: a client issued and revoked on this server after the backup is never valid again: the
 # backup is older than the CA in use, so it is refused, and names it.

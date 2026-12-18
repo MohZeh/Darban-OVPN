@@ -3,7 +3,11 @@
 The core has one job: running the VPN server. Some of what was designed or built here belongs to other programs: a web
 panel, a Telegram bot, a shop ([the boundary of the core](core-boundary.md)). It leaves the core before v1.1.0 ([#227](https://github.com/MohZeh/Darban-VPN/issues/227),
 [#134](https://github.com/MohZeh/Darban-VPN/issues/134)). This list says what there is, where to find it, and what to
-change when it is used again, so nobody has to start from nothing. What #134 gives to every program is planned, not built yet.
+change when it is used again, so nobody has to start from nothing. What #134 gives to every program is built: a key of its
+own, what it may do, the users it made and a cap on them, a `reference` that makes a user once, the socket and the SSH
+account, the `darban programs` commands, the Programs screen and the programs in a backup
+([program-access.md](program-access.md)). How the owner sets one up, and how a program is written, with a complete example,
+is in [Programs](../en/programs.md).
 
 Every link to code goes to one commit of `main`, `0445eae`, which still has all of it. The links keep
 working after the code is gone from the newest version. To get the files themselves:
@@ -35,7 +39,7 @@ The code is under the MIT License: a program that copies a part keeps the copyri
   3. mark the order *done*; or, when the core refused it, give the units back.
 
   After a stop, the shop asks the core again for each pending order, with the same `reference`.
-- **The core is not the place to look up a customer.** It will know which program a user belongs to, not which agent or
+- **The core is not the place to look up a customer.** It knows which program a user belongs to, not which agent or
   buyer. The shop keeps that.
 
 ## For a shop: agents, credit and prices
@@ -77,7 +81,7 @@ Planned for the first form of [#134](https://github.com/MohZeh/Darban-VPN/issues
 
 | What | State | Where | When used again |
 | --- | --- | --- | --- |
-| A key that runs one command: no shell, no PTY, no forwarding | part built | [`BotKeyLine`](https://github.com/MohZeh/Darban-VPN/blob/0445eaeb06b65c6017eac759647d093ea2d99c90/internal/api/cli.go#L317), [its tests](https://github.com/MohZeh/Darban-VPN/blob/0445eaeb06b65c6017eac759647d093ea2d99c90/internal/api/cli_test.go#L66), [the design](https://github.com/MohZeh/Darban-VPN/blob/0445eaeb06b65c6017eac759647d093ea2d99c90/docs/design/machine-api.md) | The core gets the same idea for every program (#134). The bot only needs the key it is given. |
+| A key that runs one command: no shell, no PTY, no forwarding | part built | [`BotKeyLine`](https://github.com/MohZeh/Darban-VPN/blob/0445eaeb06b65c6017eac759647d093ea2d99c90/internal/api/cli.go#L317), [its tests](https://github.com/MohZeh/Darban-VPN/blob/0445eaeb06b65c6017eac759647d093ea2d99c90/internal/api/cli_test.go#L66), [the design](https://github.com/MohZeh/Darban-VPN/blob/0445eaeb06b65c6017eac759647d093ea2d99c90/docs/design/machine-api.md) | The core has it for every program: the SSH account `darban-api`, whose keys run the machine interface and nothing else (#134). The bot only needs the key it is given. |
 | Who wrote a message: a person by their numeric Telegram ID | part built | [`ByTelegram`](https://github.com/MohZeh/Darban-VPN/blob/0445eaeb06b65c6017eac759647d093ea2d99c90/internal/identity/account.go#L46) | Moves to the bot: it keeps which Telegram account is which person. |
 | Linking an account with a link that works once, for 10 minutes | designed | [`TelegramLink` and `TelegramBindParams`](https://github.com/MohZeh/Darban-VPN/blob/0445eaeb06b65c6017eac759647d093ea2d99c90/api/v1/persons.go#L245) | The rules are below. |
 | A buyer made on their first message | designed | [the request](https://github.com/MohZeh/Darban-VPN/blob/0445eaeb06b65c6017eac759647d093ea2d99c90/api/v1/examples/buyers.create.json) | The bot's own record of a customer; the core needs none. |

@@ -29,6 +29,9 @@ this server. DIR is the users' folder, FILE the identity directory. "-" stands f
            user belongs to a service, also one that was removed; then "page N PAGES TOTAL", then
            "damaged ID" for each user whose file cannot be read; TEXT is a user's ID, part of a name, a profile's
            ID, or the ID of a share of the files kept in DIR
+  active --program ID
+           prints "active N": how many active users the program has, as its max_users counts them; it fails when a
+           user's file cannot be read, since nobody can tell then
   get --id USER
            prints "user ID STATUS PLAN VOLUME RESET DURATION START STARTED VERSION NAME", then
            "program USER PROGRAM" when the user belongs to a service, then
@@ -127,6 +130,7 @@ var commands = map[string][2][]string{
 	"migrate":        {{"pki", "ledger", "server-serial"}, nil},
 	"merge-check":    {{"backup"}, nil},
 	"list":           {nil, {"search", "status", "program", "page", "per-page", "shares"}},
+	"active":         {{"program"}, nil},
 	"get":            {{"id"}, nil},
 	"create":         {{"name"}, {"plan", "profile", "ledger", "bytes", "days", "reset", "start", "profile-name", "caller", "reference", "digest"}},
 	"create-check":   {{"name"}, {"plan", "bytes", "days", "reset", "start", "profile-name", "caller", "reference", "digest"}},
@@ -272,6 +276,16 @@ func run(args []string, stdout io.Writer) error {
 		for _, id := range page.Damaged {
 			w.Write("damaged", id)
 		}
+	case "active":
+		// How many active users a service has, as its cap counts them (#134): for the Programs screen of root.
+		if !identity.ValidID(o("program")) {
+			return fmt.Errorf("%w: a program is 32 hexadecimal digits", identity.ErrInvalid)
+		}
+		var n int
+		if n, err = store.Active(o("program")); err != nil {
+			return err
+		}
+		w.Write("active", strconv.Itoa(n))
 	case "get":
 		var u UserView
 		if u, err = store.Get(root, o("id")); err != nil {

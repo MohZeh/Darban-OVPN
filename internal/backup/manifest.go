@@ -11,6 +11,7 @@ import (
 	"regexp"
 
 	"github.com/MohZeh/Darban-VPN/internal/identity"
+	"github.com/MohZeh/Darban-VPN/internal/programs"
 	"github.com/MohZeh/Darban-VPN/internal/strictjson"
 	"github.com/MohZeh/Darban-VPN/internal/users"
 )
@@ -33,9 +34,12 @@ type Member struct {
 //
 //   - identity: the identity directory, darban/identity, of identity.FormatVersion.
 //   - users: the users and the plans, users/<ID>.json and users/plans.json, of users.FormatVersion.
+//   - programs: the programs, darban/programs, of programs.FormatVersion (#134). Left out when the backup holds none, so
+//     a backup without them reads as one of before.
 type Stores struct {
 	Identity int `json:"identity"`
 	Users    int `json:"users"`
+	Programs int `json:"programs,omitempty"`
 }
 
 // Inner is manifest.json, the first member of an archive. The fields are those of v1.0's lib/backup.py, which every
@@ -119,6 +123,9 @@ func (s *Stores) check() error {
 	}
 	if s.Users != 0 && s.Users != users.FormatVersion {
 		return refuse("the backup holds users of version %d, which this version cannot restore", s.Users)
+	}
+	if s.Programs != 0 && s.Programs != programs.FormatVersion {
+		return refuse("the backup holds programs of version %d, which this version cannot restore", s.Programs)
 	}
 	return nil
 }

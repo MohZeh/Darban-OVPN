@@ -1715,6 +1715,21 @@ out=$(api_send "{\"verb\":\"whoami\",\"session\":$api_session,\"params\":{}}")
 [[ $(api_field error <<<"$out") == program_refused ]] || { echo "FAIL: a session through a removed console: $out"; exit 1; }
 if grep -rqF -e "${shop_key#drbp_}" -e "${shop2_key#drbp_}" -e "${api_key#drbp_}" /var/lib/darban /etc/darban; then echo 'FAIL: the key of a program is in a file.'; exit 1; fi
 echo 'PASS: a person signs in through a console, and a service makes one user for one reference, none past its cap, reaches only that one, and is refused a setting and a sign-in.'
+# #134: the example of docs/en/programs.md, that very file, through the socket: one user for one reference, the same
+# user when asked again, and past the cap the plain message of user_limit_reached, with its own exit status.
+example=$(mktemp --suffix=.py)
+install -m 0644 docs/examples/darban_program.py "$example"
+api_made=$("$CORE" programs add --name 'CI example' --kind service --scopes read,manage --reach own --max-users 1)
+example_key=$(awk -F '\t' '$1 == "key" {print $2}' <<<"$api_made")
+example_id=$(awk -F '\t' '$1 == "program" {print $2}' <<<"$api_made")
+out=$(runuser -u darban-program-ci -- env DARBAN_PROGRAM_KEY="$example_key" python3 -I "$example" --name example1 --reference ex-1 2>&1) \
+    || { echo "FAIL: the example of the guides through the socket: $out"; exit 1; }
+[[ $out == *'user '*' example1'* && $out == *'(the same user)'* ]] || { echo "FAIL: the example did not get the same user again: $out"; exit 1; }
+rc=0
+out=$(runuser -u darban-program-ci -- env DARBAN_PROGRAM_KEY="$example_key" python3 -I "$example" --name example2 --reference ex-2 2>&1) || rc=$?
+[[ $rc == 3 && $out == *'as many users as the owner allowed'* ]] || { echo "FAIL: the example past the cap ($rc): $out"; exit 1; }
+"$CORE" programs remove --id "$example_id"
+echo 'PASS: the example of the guides makes one user through the socket, gets it again, and says so at the cap.'
 darban settings set 'blocked_addresses=' >>"$LOG/api-block.log"
 # A refused request leaves no failed unit behind.
 [[ -z $(systemctl list-units --all --plain --no-legend --state=failed 'darban-api@*.service') ]] || { echo 'FAIL: a failed unit of a request stayed.'; systemctl list-units --all --state=failed 'darban-api@*'; exit 1; }
@@ -1746,6 +1761,11 @@ out=$(printf '{"program":{"key":"%s"},"verb":"users.create","params":{"name":"ss
 # Exactly one JSON document: no banner and no message of the day around it.
 python3 -I -c 'import json, sys; json.loads(sys.stdin.read())' <<<"$out" || { echo "FAIL: over SSH the output is not one JSON document: $out"; exit 1; }
 [[ $(api_field status <<<"$out") == ok && $(api_field result.name <<<"$out") == sshshop ]] || { echo "FAIL: the service made no user over SSH: $out"; exit 1; }
+# The example of the guides, the same file, over SSH as a program on another server runs it.
+out=$(DARBAN_PROGRAM_KEY="$remote_key" timeout 120 python3 -I "$example" --ssh darban-api@127.0.0.1 --ssh-identity "$LOG/shop-ssh" \
+    --ssh-option StrictHostKeyChecking=no --ssh-option UserKnownHostsFile=/dev/null --ssh-option LogLevel=ERROR \
+    --name sshexample --reference ssh-ex-1 2>&1) || { echo "FAIL: the example of the guides over SSH: $out"; exit 1; }
+[[ $out == *'user '*' sshexample'* && $out == *'(the same user)'* ]] || { echo "FAIL: the example over SSH did not get the same user again: $out"; exit 1; }
 # The key runs nothing else: no command, no PTY, no sftp, no forwarding of a port or of a Unix socket.
 out=$(remote_ssh id </dev/null 2>&1 || true)
 [[ $out != *uid=* && $out == *'"status":"failed"'* ]] || { echo "FAIL: ssh ... id: $out"; exit 1; }

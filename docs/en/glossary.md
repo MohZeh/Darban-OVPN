@@ -57,3 +57,23 @@ Data Channel Offload: OpenVPN's traffic handled inside the kernel, which is fast
 ## Temporary link
 
 An address to get a profile. It works until its time is up, or until a connection with the profile is seen, whichever comes first. Opening it or downloading the file does not use it up.
+
+## Program
+
+Software that manages this server for you through its machine interface, such as a web panel, a bot or a shop. It has a name, a key and a list of what it may do. See [Programs](programs.md).
+
+## Service and console
+
+The two kinds of program. A service acts for itself, such as a shop that makes a user when someone pays. A console does nothing for itself: people sign in through it, each with their own password and role.
+
+## Program key
+
+The secret a program sends with every request, starting with `drbp_`. It is shown once, when the program is made or given a new key; the server keeps a hash of it, never the key.
+
+## Scope
+
+One kind of work a program may do: `read`, `manage`, `settings`, `network` or `admin`.
+
+## Reference
+
+A program's own ID of what it sells, such as an order number. Two requests to make a user with the same reference make one user.

@@ -99,8 +99,8 @@ func previewOf(records []clijson.Record) (*v1.RestorePreview, error) {
 	if r == nil {
 		return nil, ErrInternal
 	}
-	var counts [4]int64
-	for i, name := range []string{"created", "clients", "users", "persons"} {
+	var counts [5]int64
+	for i, name := range []string{"created", "clients", "users", "persons", "programs"} {
 		n, err := number(field(*r, name))
 		if err != nil {
 			return nil, err
@@ -108,6 +108,7 @@ func previewOf(records []clijson.Record) (*v1.RestorePreview, error) {
 		counts[i] = n
 	}
 	out.Created, out.Clients, out.Users, out.Persons = counts[0], int(counts[1]), int(counts[2]), int(counts[3])
+	out.Programs = int(counts[4])
 	out.Version, out.CAFingerprint = field(*r, "version"), field(*r, "fingerprint")
 	// Only a plain no is one: a word that is not known asks for the owner's yes.
 	out.Unverified = field(*r, "unverified") != "no"

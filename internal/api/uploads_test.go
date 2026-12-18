@@ -261,7 +261,7 @@ func (srv *server) restoring(records string, refusal ...string) string {
 
 func previewRecord(unverified string) string {
 	return `{"kind":"restore_preview","fields":{"created":"1796000000","version":"1.1.0","fingerprint":"` + caLabel +
-		`","clients":"41","users":"38","persons":"3","unverified":"` + unverified + `"}}`
+		`","clients":"41","users":"38","persons":"3","unverified":"` + unverified + `","programs":"2"}}`
 }
 
 func TestARestoreIsPreviewedAndRunByItsID(t *testing.T) {
@@ -276,7 +276,7 @@ func TestARestoreIsPreviewedAndRunByItsID(t *testing.T) {
 		srv.asked = nil
 		result(t, srv.as(srv.owner, "restore.preview", fmt.Sprintf(`{"restore":%q,"ca_fingerprint":%q}`, id, text)), &p)
 		if p.Restore != id || p.Created != 1796000000 || p.Version != "1.1.0" || p.CAFingerprint != caLabel || p.Clients != 41 ||
-			p.Users != 38 || p.Persons != 3 || p.Clashes == nil || len(p.Clashes) != 0 || p.Unverified {
+			p.Users != 38 || p.Persons != 3 || p.Programs != 2 || p.Clashes == nil || len(p.Clashes) != 0 || p.Unverified {
 			t.Errorf("%q: %+v", text, p)
 		}
 		if len(srv.asked) != 1 || !slices.Equal(srv.asked[0], ask) {

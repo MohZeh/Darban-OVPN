@@ -435,7 +435,7 @@ def settings_and_menu_six_name_the_share_time(m):
     subprocess.run(['bash', m.env_dir + '/manager.sh'], input='1\nbob\n0\n', env=m.env, text=True,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
     m.press('7', ENTER)
-    check('Settings opens', m.wait_for('Choose [0-8'), m.seen)
+    check('Settings opens', m.wait_for('Choose [0-9'), m.seen)
     screen = plain(m.seen)
     check('the time is in the sharing group, named for every share',
           re.search(r'SHARING\s+3\s+Shares expire after\s+24 hours', screen), screen)
@@ -473,6 +473,34 @@ def backup_now_asks_for_a_key_and_shows_the_fingerprint(m):
     check('and where the copy is', m.wait_for('This copy is on this server.'), m.seen)
 
 
+def program_wizard_takes_the_safe_defaults_on_enter(m):
+    # #134: Settings > Programs > Add a program. The name, then Enter is the safe defaults, and Enter at the offer to open
+    # the access keeps it closed. Each prompt says what Enter does.
+    assert m.wait_for('Choose [0-9]')
+    m.drain()
+    m.press('7', ENTER)
+    assert m.wait_for('Programs'), m.seen[-400:]
+    m.drain()
+    m.press('9', ENTER)
+    assert m.wait_for('Add a program'), m.seen[-400:]
+    m.drain()
+    m.press('2', ENTER)
+    assert m.wait_for('Name of the program'), m.seen[-400:]
+    m.press('Shop', ENTER)
+    check('Enter takes the safe defaults', m.wait_for('Enter: Yes, with the safe defaults'), m.seen)
+    m.drain()
+    m.press(ENTER)
+    check('the key is shown once', m.wait_for('shown this once'), m.seen)
+    check('closed access is said', m.wait_for('cannot connect until it is opened'), m.seen)
+    check('Enter keeps the access as it is', m.wait_for('Enter: Keep it as it is (off)'), m.seen)
+    m.drain()
+    m.press(ENTER)
+    check('and changes nothing', m.wait_for('Nothing changed.'), m.seen)
+    m.drain()
+    m.press(ENTER)
+    check('the program is listed, with its safe defaults', m.wait_for('reach own'), m.seen)
+
+
 def ctrl_c_at_main_menu_exits(m):
     assert m.wait_for('Choose [0-9]')
     m.drain()
@@ -490,6 +518,7 @@ for function, options in [
     (diagnostics_start_with_a_summary, {}),
     (share_chooser_moves_with_keys, {}), (share_asks_the_protocol_with_both, {}), (share_esc_means_later, {}), (settings_and_menu_six_name_the_share_time, {}),
     (backup_now_asks_for_a_key_and_shows_the_fingerprint, {}),
+    (program_wizard_takes_the_safe_defaults_on_enter, {}),
     (ctrl_c_at_main_menu_exits, {}),
 ]:
     scenario(function.__name__, function, **options)

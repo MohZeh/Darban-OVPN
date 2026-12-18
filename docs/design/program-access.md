@@ -9,7 +9,8 @@ admission).
 No program exists until the owner makes one (H7). Issue [#134](https://github.com/MohZeh/Darban-VPN/issues/134) comes in
 four parts. The first says who a program is; the second says which users are its own, how many it may have, and how a request
 acts once; the third gives the two ways in, the socket and the SSH account, which the core installs, opens, checks and
-removes. A later part adds the menu and the backup of `programs.json`.
+removes; the fourth gives root the commands `darban programs` and the Programs screen, and puts `programs.json` in the
+backup. How the owner sets a program up, and how one is written, is in [Programs](../en/programs.md).
 
 ## What a program has
 
@@ -202,6 +203,45 @@ part `session` through the interface, exit status 1 from the command. A new key 
 
 An owner can disable or remove the console they are using. Root enables it again, or makes another, over SSH.
 
+### On the server: `darban programs` and the screen
+
+Root's own way is `darban programs list`, `show`, `add`, `set-access`, `new-key`, `disable`, `enable`, `remove`, `ssh-add`,
+`ssh-list` and `ssh-remove` (`lib/darban/programs.sh`), and the screen **Settings > Programs** (`lib/darban/screens/programs.sh`).
+Each is a thin act over `darban-core programs`, which decides everything: the Bash side names a program by its ID or its
+name, says what the core said, and writes one audit line, which never holds a key.
+
+- `add` takes safe defaults: a service, the scopes `read,manage`, the reach `own`, no cap. A console is asked for with
+  `--kind console`.
+- `new-key` and `remove` say what they do and need `--yes`; on the screen their question answers No on Enter.
+- `remove` says that the users of a service stay, as the server's own, and that the sessions of a console end.
+- Only root runs them, and never through the machine interface: a request of a program has its own verbs, under the
+  password again.
+
+The screen is in Settings because it changes who may change the server, as Settings does, and the main menu is the work of
+every day. Its line says the access and how many programs there are.
+
+**The key goes nowhere but the screen.** It is never a record of fd 3, which `capture_records` writes to a temporary file, and
+never in the audit, the log, a job's output or the journal: these commands are not jobs. In text it is printed by the act,
+with a line that it is shown once and where to put it. With `--json` it is added to the document from memory, as the record
+`program_key`, on the pipe to `darban-core cli result`, and nowhere else.
+
+### Backup and restore
+
+`programs.json` is the member `darban/programs` of a backup, beside `darban/identity`, with the hashes of the keys, the SSH
+keys and the settings of every program, and never a key. Its version is in the manifest, under `stores.programs`.
+
+- **Restore.** It is put back under the lock of the programs, in the same step of the journal as the identity. Then the
+  sessions end, so nobody stays signed in through a console the backup may not have, and, while access is `remote`,
+  `access_keys_sync` writes `authorized_keys` from it. The rollback puts the file it replaced back the same way.
+- **A backup without it**, one made before programs existed, leaves this server's programs as they are, as a backup
+  without the identity does.
+- **Users name their program by its ID.** A user whose program is not in the restored file is the server's own, as after
+  `remove`.
+- **`restore.preview`** and `darban backup preview` say how many programs a backup holds.
+- **The data format is not raised.** A build of format 6 from before the member refuses a backup that holds it, whole: the
+  member is not in its closed list and `stores.programs` is not a field it knows, so nothing is restored without the
+  programs by mistake. A backup without programs reads as before. So there is no new format to guard (`internal/backup/formats.go`).
+
 ## The two ways in
 
 A program reaches the core in one of two ways, and the owner opens each:
@@ -368,7 +408,12 @@ The attacker can sign in as `darban-api` from anywhere sshd listens, and gets on
   agent: `restrict` and the forced command refuse them. Read or write anything as the account: its home and its key file are
   root's.
 - **What the owner does.** `programs.disable`, which takes the program's lines out of `authorized_keys` at once, or
-  `darban-core programs ssh-remove` for that key alone. `darban programs access local` closes SSH for every program.
+  `darban programs ssh-remove` for that key alone. `darban programs access local` closes SSH for every program.
+
+### A backup is taken
+
+A backup holds no key of a program: only the SHA-256 of each, which gives nothing back of 256 random bits, and the public SSH
+keys. Restored on another server, it lets in the same programs, with the keys they already hold, and nobody else.
 
 ### A process of the group `darban-api` without a key
 

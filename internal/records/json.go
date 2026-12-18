@@ -78,14 +78,25 @@ var Kinds = map[string][]string{
 	"crl":        {"revoked", "next_update"},
 	// darban programs access (#134): the ways in of programs after the command, off, local or remote.
 	"access": {"state"},
+	// darban programs (#134): a program as darban-core programs lists it, with its active users when it is a service
+	// and they can be told; the key of a program, shown this once; an SSH key of a program; a program removed; an SSH key
+	// taken from a program. The key
+	// is never written on fd 3, whose records go through a file: lib/darban/programs.sh keeps it in memory and hands it
+	// to darban-core cli result through a pipe.
+	"program":         {"id", "type", "state", "scopes", "reach?", "max_users?", "created", "name", "active_users?"},
+	"program_key":     {"program", "key"},
+	"ssh_key":         {"program", "type", "bits", "fingerprint", "added"},
+	"program_removed": {"id"},
+	"ssh_key_removed": {"program", "fingerprint"},
 	// Why a command changed nothing, in one word, beside the reason of its document: restore_unfinished, no_key, no_age,
 	// and those of act_restore_preview and job_why_not.
 	"why": {"word"},
 	// darban backup preview (G18): what a restore of an uploaded backup would put back: when it was made (seconds since
 	// the epoch, 0 when it does not say), by which version, the fingerprint of its CA, how many valid clients, users and
-	// persons it holds, and whether this server cannot know what was revoked after it (yes or no). And each profile that a
+	// persons it holds, whether this server cannot know what was revoked after it (yes or no), and how many programs it
+	// holds (#134: added at the end, by the rule above). And each profile that a
 	// user of it and another of this server both hold.
-	"restore_preview": {"created", "version?", "fingerprint", "clients", "users", "persons", "unverified"},
+	"restore_preview": {"created", "version?", "fingerprint", "clients", "users", "persons", "unverified", "programs"},
 	"clash":           {"profile"},
 	// darban settings (G16): a plan, with its expiry and its effects, and each line of its difference; a change applied,
 	// with the deadline of its confirmation; its end, confirmed or rolled back; and the change that waits, with the

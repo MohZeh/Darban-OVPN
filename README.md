@@ -73,6 +73,13 @@ sudo darban
 
 Green is management, blue is profile delivery and orange is VPN traffic. The tool is written in Bash, with a small standard-library Python service that runs only while a link exists. See [the case study](docs/case-study.md) for the reasoning behind the main decisions.
 
+## Programs
+
+A web panel, a bot or a shop can manage this server for you, each with a key of its own and only what you allow it: a
+service that makes users when someone pays, or a console where you and your helpers sign in. Nothing can connect until you
+open access and make a program. The key is shown once, and is never in a log or a backup. See [Programs](docs/en/programs.md)
+for the steps, and a complete example program for the people who write one.
+
 ## Security model
 
 - A profile holds a private key, so every link has a time limit, and there are no permanent links. A short password on the key can be added for a link without a trusted certificate, and sent another way.
@@ -103,6 +110,7 @@ Automated tests run on every code change and once a week, separately on Ubuntu 2
 | [Sharing a profile](docs/en/sharing.md) | Links, QR codes, your own computer, passwords |
 | [Troubleshooting](docs/en/troubleshooting.md) | What to do when something does not work |
 | [Advanced](docs/en/advanced.md) | Reading the script first, unattended install, existing servers, settings, backup |
+| [Programs](docs/en/programs.md) | Letting a web panel, a bot or a shop manage this server, and writing one |
 | [Glossary](docs/en/glossary.md) | What the words mean |
 
 ## Contributing

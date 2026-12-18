@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/MohZeh/Darban-VPN/internal/identity"
+	"github.com/MohZeh/Darban-VPN/internal/programs"
 	"github.com/MohZeh/Darban-VPN/internal/users"
 )
 
@@ -25,6 +26,9 @@ type PackOptions struct {
 	PKI, Server, Config, Ledger string
 	// Identity is the identity directory's file; none when empty.
 	Identity string
+	// Programs is the store of the programs (internal/programs), programs.json; none when empty. It holds the hashes of
+	// the keys and the SSH public keys, never a key (#134).
+	Programs string
 	// Users is the users' folder (internal/users): each user's file and the plans; none when empty. The index of the
 	// profiles is not in a backup: the core makes it again from the users.
 	Users                 string
@@ -117,6 +121,9 @@ func collect(o PackOptions) ([]source, error) {
 	}
 	if o.Identity != "" {
 		try("darban/identity", o.Identity)
+	}
+	if o.Programs != "" {
+		try("darban/programs", o.Programs)
 	}
 	if o.Users != "" {
 		for _, n := range list(o.Users) {
@@ -258,6 +265,9 @@ func writeBackup(o PackOptions) (*Inner, []byte, error) {
 	}
 	if _, ok := members["darban/identity"]; ok {
 		inner.Stores.Identity = identity.FormatVersion
+	}
+	if _, ok := members["darban/programs"]; ok {
+		inner.Stores.Programs = programs.FormatVersion
 	}
 	if holdsUsers(members) {
 		inner.Stores.Users = users.FormatVersion

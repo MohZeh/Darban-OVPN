@@ -356,3 +356,5 @@ the contract only grows (README.md).
     response `core_unavailable` (DRB-CORE-501) itself.
   - `Program` of the store may hold `ssh_keys`; the interface does not show them. A change of a program may be `partial`
     with a new value of `what`, `ssh`: it is saved, and the SSH keys could not be written again.
+- The programs in a backup (#134, part 4): `RestorePreview` gives `programs`, how many programs the backup holds. A backup
+  holds `programs.json` as it is: the hashes of the keys and the SSH public keys, never a key. This is an addition.

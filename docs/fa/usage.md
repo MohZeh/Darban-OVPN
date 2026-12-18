@@ -232,10 +232,12 @@ sudo darban programs access off        # no program connects
 <div dir="rtl">
 
 - حالت `local` سوکت `/run/darban/api.sock` را راه می‌اندازد. برنامه‌ای که روی همین سرور است با حسابی از گروه `darban-api` وصل می‌شود: `sudo usermod -aG darban-api ACCOUNT`.
-- حالت `remote` حساب SSH به نام `darban-api` را هم می‌سازد. برنامه‌ای که روی سرور دیگری است با کلید SSHای که شما به آن برنامه می‌دهید به این حساب وارد می‌شود: `sudo /usr/local/lib/darban/darban-core programs ssh-add --id PROGRAM < key.pub`. این کلید فقط رابط ماشینی را اجرا می‌کند و هیچ کار دیگری نمی‌کند: نه shell، نه فایل، نه forwarding. فایل `sshd_config` شما تغییر نمی‌کند؛ اگر این حساب را راه ندهد، `darban status` همین را می‌گوید.
+- حالت `remote` حساب SSH به نام `darban-api` را هم می‌سازد. برنامه‌ای که روی سرور دیگری است با کلید SSHای که شما به آن برنامه می‌دهید به این حساب وارد می‌شود: `sudo darban programs ssh-add PROGRAM < key.pub`. این کلید فقط رابط ماشینی را اجرا می‌کند و هیچ کار دیگری نمی‌کند: نه shell، نه فایل، نه forwarding. فایل `sshd_config` شما تغییر نمی‌کند؛ اگر این حساب را راه ندهد، `darban status` همین را می‌گوید.
 - حالت `off` سوکت را متوقف می‌کند و حساب SSH را حذف می‌کند. درخواستی که در جریان است تمام می‌شود و هیچ jobی متوقف نمی‌شود. گروه، با حساب‌هایی که در آن گذاشته‌اید، می‌ماند.
 
 فقط root آن را عوض می‌کند. به‌روزرسانی آن را همان‌طور که هست نگه می‌دارد؛ `darban uninstall` همه‌اش را حذف می‌کند. اگر unit، گروه یا حسابی به نام `darban-api` باشد که این ابزار نساخته، هرگز تصاحب نمی‌شود: دستور همین را می‌گوید و چیزی را تغییر نمی‌دهد.
+
+خود برنامه‌ها در منو، **Settings > Programs**، یا با `sudo darban programs add NAME`، `show`، `set-access`، `new-key`، `disable`، `enable`، `remove`، `ssh-add`، `ssh-list` و `ssh-remove` ساخته و تغییر داده می‌شوند. کلید هر برنامه فقط یک بار نشان داده می‌شود. راهنمای [برنامه‌ها](programs.md) گام‌به‌گام آن را توضیح می‌دهد.
 
 ## فهرست دستورها
 
@@ -253,6 +255,7 @@ sudo darban expiring       # what expires soon
 sudo darban job ...        # long-running jobs (see above)
 sudo darban settings ...   # a change that stays only when confirmed (see above)
 sudo darban programs access [off|local|remote]   # which programs can connect (see above)
+sudo darban programs list  # the programs, and what each may do (add, show, remove and more: see programs.md)
 sudo darban connected      # clients connected right now
 sudo darban status         # diagnostics checklist
 sudo darban repair-crl     # publish a fresh blocklist and finish a revocation

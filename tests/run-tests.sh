@@ -13020,6 +13020,157 @@ test_g18_going_back_to_the_previous_version_is_a_job() {
     mgr job start update.rollback 1.0.0 >/dev/null; rc_is 'it takes no version' 2 "$?"
 }
 
+# ---------- #134: the programs, on the command line and in the menu ----------
+# An SSH public key of ed25519 made of one letter: a stand-in a program on another server would give.
+ssh_pub() { printf 'ssh-ed25519 %s %s@elsewhere\n' "$(printf '\0\0\0\vssh-ed25519\0\0\0 %s' "$(head -c 32 /dev/zero | tr '\0' "$1")" | base64 -w0)" "$1"; }
+program_key_of() { grep -o 'drbp_[A-Za-z0-9_-]\{43\}' <<<"$1" | head -n1; }
+restore_preview_of() { local id; id=$(g18_upload "$1"); api_run backup preview --json --ca-fingerprint "$2" -- "$id"; }
+programs_doc() { bash "$E/manager.sh" programs "$@" --json 2>/dev/null </dev/null; }
+test_programs_commands_make_and_change_programs() {
+    # Each command is darban-core programs under it: the defaults of add, set-access that keeps what it is not given,
+    # the key shown once, --yes for what cannot be undone, the users of a removed service left as the server's own, and
+    # root's only.
+    local out key id doc console
+    out=$(mgr programs list); rc_is 'list with no program' 0 "$?"
+    has 'it says how to make one' 'No program yet. To make one: sudo darban programs add NAME' "$out"
+    out=$(mgr programs add Shop); rc_is 'add' 0 "$?"
+    has 'a service by default' 'service · active · scopes read,manage · reach own' "$out"
+    [[ $(json_at 'd["records"][0]["fields"]["max_users"]' <<<"$(programs_doc show Shop)") == None ]]; rc_is 'with no cap' 0 "$?"
+    has 'the key is said to be shown once' 'shown this once' "$out"
+    has 'and where it goes' 'Copy it now into the settings of the program' "$out"
+    key=$(program_key_of "$out")
+    [[ -n $key ]]; rc_is 'a key is printed' 0 "$?"
+    id=$(awk -F '\t' '$1 == "program" && $9 == "Shop" {print $2}' <<<"$("$E/lib/darban-core" programs list --identity "$E/varlib/identity.json")")
+    [[ $id =~ ^[0-9a-f]{32}$ ]]; rc_is 'it is in the store' 0 "$?"
+    lacks 'the store keeps no key' "$key" "$(cat "$E/varlib/programs.json")"
+    grep -q "programs add: $id (Shop, service, scopes read,manage, reach own)" "$STUB_LOG"; rc_is 'the audit names it' 0 "$?"
+    ok_if 'the key is in no file: not the audit, a log or a record' bash -c '! grep -rqF -- "$1" "$2"' _ "$key" "$E"
+    # With --json the key is in the document, and nowhere else: not even a temporary file left by the records.
+    mkdir -p "$E/keep-tmp"
+    doc=$(TMPDIR=$E/keep-tmp bash -c 'source <(sed "\$d" "$E/manager.sh"); rm() { :; }; main "$@"' _ programs add Bot --json 2>/dev/null </dev/null)
+    rc_is 'add --json' 0 "$?"
+    [[ $(json_at '[r["kind"] for r in d["records"]]' <<<"$doc") == "['program', 'program_key']" ]]; rc_is 'its records are the program and its key' 0 "$?"
+    key=$(json_at 'd["records"][1]["fields"]["key"]' <<<"$doc")
+    [[ $key == drbp_* ]]; rc_is 'the key is in the document' 0 "$?"
+    ok_if 'the temporary files of the records were kept, and hold none' test -n "$(ls -A "$E/keep-tmp")"
+    ok_if 'no file holds it' bash -c '! grep -rqF -- "$1" "$2"' _ "$key" "$E"
+    console=$(json_at 'd["records"][0]["fields"]["id"]' <<<"$(programs_doc add Console --kind console --scopes read,admin)")
+    [[ $(json_at '[d["records"][0]["fields"][k] for k in ("type", "reach", "scopes")]' <<<"$(programs_doc show "$console")") == "['console', None, 'read,admin']" ]]; rc_is 'a console is asked for by name, with no reach' 0 "$?"
+    out=$(mgr programs add Shop); rc_is 'a name twice' 1 "$?"
+    has 'is refused by the core' 'Not changed' "$out"
+    out=$(mgr programs add Other --kind console --reach own); rc_is 'a console with a reach' 1 "$?"
+    out=$(mgr programs set-access shop --max-users 500); rc_is 'set-access, by the name in any case' 0 "$?"
+    [[ $(json_at '[d["records"][0]["fields"][k] for k in ("scopes", "reach", "max_users")]' <<<"$(programs_doc show Shop)") == "['read,manage', 'own', '500']" ]]; rc_is 'what it was not given stays' 0 "$?"
+    mgr programs set-access Shop >/dev/null; rc_is 'set-access with nothing to change' 2 "$?"
+    mgr programs set-access Shop --max-users 0 >/dev/null
+    [[ $(json_at 'd["records"][0]["fields"]["max_users"]' <<<"$(programs_doc show Shop)") == None ]]; rc_is '0 is no cap' 0 "$?"
+    out=$(mgr programs new-key Shop); rc_is 'new-key without --yes' 2 "$?"
+    has 'says what it would do' 'makes the old key useless at once' "$out"
+    out=$(mgr programs new-key Shop --yes); rc_is 'new-key' 0 "$?"
+    [[ -n $(program_key_of "$out") && $(program_key_of "$out") != "$key" ]]; rc_is 'a new key is shown' 0 "$?"
+    out=$(mgr programs disable Shop); rc_is 'disable' 0 "$?"
+    has 'it says so' 'service · disabled' "$out"
+    mgr programs enable Shop >/dev/null; rc_is 'enable' 0 "$?"
+    out=$(ssh_pub k | bash "$E/manager.sh" programs ssh-add Shop 2>&1); rc_is 'an SSH key from standard input' 0 "$?"
+    has 'is said' 'SSH key of' "$out"
+    [[ $(json_at 'len(d["records"])' <<<"$(programs_doc ssh-list Shop)") == 1 ]]; rc_is 'and listed' 0 "$?"
+    out=$(mgr programs remove Shop); rc_is 'remove without --yes' 2 "$?"
+    has 'says that the users stay' "its users stay, as the server's own" "$out"
+    out=$(mgr programs remove Shop --yes); rc_is 'remove' 0 "$?"
+    has 'its users stay' "stay and go on connecting, as the server's own" "$out"
+    grep -q "programs remove: $id" "$STUB_LOG"; rc_is 'and audited' 0 "$?"
+    out=$(mgr programs show Shop); rc_is 'it is gone' 1 "$?"
+    [[ $(json_at 'd["reason"]' <<<"$(programs_doc show Shop)") == not_found ]]; rc_is 'as not_found' 0 "$?"
+    [[ $(json_at '[r["fields"]["name"] for r in d["records"]]' <<<"$(programs_doc list)") == "['Bot', 'Console']" ]]; rc_is 'the others stay' 0 "$?"
+    out=$(api_run programs list); rc_not0 'no request of the interface lists them' "$?"
+    has 'root'"'"'s only' "The programs are root's only" "$(cat "$E/api.err")"
+    out=$(api_run programs add Sneaky); rc_not0 'nor makes one' "$?"
+    [[ $(json_at 'len(d["records"])' <<<"$(programs_doc list)") == 2 ]]; rc_is 'and none was made' 0 "$?"
+    mgr programs list extra >/dev/null; rc_is 'a word too many' 2 "$?"
+    mgr programs add >/dev/null; rc_is 'add without a name' 2 "$?"
+}
+test_programs_screen_and_its_wizard() {
+    # Settings > 9: the access and the programs; adding one is its name and Enter for the safe defaults, and it offers
+    # to open the access, which Enter keeps closed. A program opens to its own screen; removing it defaults to No.
+    local out
+    out=$(menu '7\n0\n0\n')
+    has 'Settings offers the programs, with the access and how many' "$(printf '%-24s %s' Programs 'access: off · 0 programs')" "$out"
+    out=$(menu '7\n9\n2\nShop\n\n\n0\n0\n0\n')
+    has 'the screen says what programs are' 'manage this server through its machine interface' "$out"
+    has 'the wizard says the safe defaults' 'The safe defaults: a service' "$out"
+    has 'Enter takes them' '1  Yes, with the safe defaults' "$out"
+    has 'the key is shown once' 'shown this once' "$out"
+    has 'with access off it says the program cannot connect yet' 'Access for programs is off, so Shop cannot connect until it is opened' "$out"
+    has 'and offers to open it' '2  Off: no program can connect' "$out"
+    has 'Enter keeps it' 'Nothing changed.' "$out"
+    has 'the list shows it' 'service · active · scopes read,manage · reach own' "$out"
+    [[ $(json_at 'd["records"][0]["fields"]["type"]' <<<"$(programs_doc show Shop)") == service ]]; rc_is 'it is made' 0 "$?"
+    out=$(menu '7\n9\n2\nDesk\n2\n2\nread\n\n0\n0\n0\n')
+    has 'the kind is chosen' '2  Console: managers sign in through it' "$out"
+    has 'each scope is explained' 'admin: manage persons, programs and backups' "$out"
+    [[ $(json_at '[d["records"][0]["fields"][k] for k in ("type", "scopes")]' <<<"$(programs_doc show Desk)") == "['console', 'read']" ]]; rc_is 'a console with its scopes' 0 "$?"
+    out=$(menu '7\n9\n2\nBot\n2\n\n\n2\n100\n\n0\n0\n0\n')
+    [[ $(json_at '[d["records"][0]["fields"][k] for k in ("scopes", "reach", "max_users")]' <<<"$(programs_doc show Bot)") == "['read,manage', 'all', '100']" ]]; rc_is 'a service with its reach and cap' 0 "$?"
+    out=$(menu '7\n9\n3\n0\n0\n0\n0\n')
+    has 'a program opens' 'Remove this program' "$out"
+    out=$(menu '7\n9\n3\n6\n\n0\n0\n0\n0\n')
+    has 'removing says the users stay' "stay and go on connecting, as the server's own" "$out"
+    has 'and defaults to No' 'Cancelled; nothing changed.' "$out"
+    out=$(menu '7\n9\n3\n5\n\n0\n0\n0\n0\n')
+    has 'a new key says what it does' 'The old key stops working at once' "$out"
+    has 'and defaults to No' 'Cancelled; nothing changed.' "$out"
+    out=$(menu '7\n9\n1\n\n0\n0\n0\n')
+    has 'each state is explained' 'Local: a program on this server connects to' "$out"
+    out=$(printf '7\n9\n3\n6\n2\n0\n0\n0\n' | bash "$E/manager.sh" 2>&1)
+    has 'removed with 2' 'is removed.' "$out"
+    [[ $(json_at 'len(d["records"])' <<<"$(programs_doc list)") == 2 ]]; rc_is 'one less' 0 "$?"
+    out=$(menu '7\n9\n9\n0\n0\n0\n')
+    has 'a number that is no program' 'Unknown option "9"' "$out"
+}
+test_programs_in_the_backup_and_a_restore() {
+    # The programs are in the backup, as darban/programs, with their hashes and SSH keys and never a key. A restore puts
+    # them back, ends the sessions, and writes authorized_keys again while the access is remote; its rollback puts back
+    # the programs it replaced. A backup without them leaves the programs of the server.
+    local out fp before keys=$E/api-home/.ssh/authorized_keys key
+    template_server
+    backup_key_set
+    access_units
+    key=$(program_key_of "$(mgr programs add Shop)")
+    mgr programs add Console --kind console >/dev/null
+    ssh_pub k | bash "$E/manager.sh" programs ssh-add Shop >/dev/null 2>&1
+    mgr programs access remote >/dev/null
+    menu '1\nbob\n0\n' >/dev/null
+    [[ $(manifest_value stores) == *"\"users\": $(users_format), \"programs\": 1}" ]]; rc_is 'the backup holds the programs' 0 "$?"
+    (cd "$E" && opened_backup "$E/backup.tar")
+    ok_if 'with no key of a program' bash -c '! grep -qaF -- "$1" "$2"' _ "$key" "$E/backup.tar"
+    fp=$(ca_fp)
+    [[ $(json_at '[r for r in d["records"] if r["kind"] == "restore_preview"][0]["fields"]["programs"]' <<<"$(restore_preview_of "$E/backup.tar" "$fp")") == 2 ]]; rc_is 'the preview says how many' 0 "$?"
+    before=$(cat "$E/varlib/programs.json")
+    mgr programs remove Shop --yes >/dev/null
+    ssh_pub j | bash "$E/manager.sh" programs ssh-add Console >/dev/null 2>&1
+    lacks 'the removed program'"'"'s key is out of authorized_keys' 'AAAAC3NzaC1lZDI1NTE5AAAAIGtra' "$(cat "$keys")"
+    printf '{"version": 1, "sessions": []}\n' >"$E/varlib/sessions.json"
+    out=$(printf '2\n' | DARBAN_TEST_RESTORE_FAIL=commit bash "$E/manager.sh" restore "$E/backup.tar" --ca-fingerprint "$fp" 2>&1); rc_is 'a restore that fails' 1 "$?"
+    has 'is undone' 'The restore was undone' "$out"
+    lacks 'and puts back the programs it replaced' 'Shop' "$(cat "$E/varlib/programs.json")"
+    printf '{"version": 1, "sessions": []}\n' >"$E/varlib/sessions.json"
+    out=$(printf '2\n' | bash "$E/manager.sh" restore "$E/backup.tar" --ca-fingerprint "$fp" 2>&1); rc_is 'the restore succeeds' 0 "$?"
+    has 'it said the programs are replaced' 'The programs of the backup replace those of this server' "$out"
+    [[ $(cat "$E/varlib/programs.json") == "$before" ]]; rc_is 'the programs of the backup are back' 0 "$?"
+    ok_if 'the sessions opened through a console end' test ! -e "$E/varlib/sessions.json"
+    has 'authorized_keys holds the key of the program restored' 'AAAAC3NzaC1lZDI1NTE5AAAAIGtra' "$(cat "$keys")"
+    ok_if 'and the programs it replaced are kept' test -s "$(find "$E/pki-backups" -path '*pre-restore-*/darban/programs' | head -n1)"
+    # A backup of before, without the programs, leaves those of the server.
+    rm -f "$E/varlib/programs.json"
+    menu '1\ncarol\n0\n' >/dev/null
+    (cd "$E" && opened_backup "$E/old.tar")
+    mgr programs add Later >/dev/null
+    before=$(cat "$E/varlib/programs.json")
+    out=$(printf '2\n' | bash "$E/manager.sh" restore "$E/old.tar" --ca-fingerprint "$fp" 2>&1); rc_is 'a backup without programs restores' 0 "$?"
+    has 'and says they stay' 'The backup holds no programs: those of this server stay as they are' "$out"
+    [[ $(cat "$E/varlib/programs.json") == "$before" ]]; rc_is 'the programs of the server stay' 0 "$?"
+}
+
 # RUN_TESTS_EXTRA=<file>: more tests, for Lint's checks of this runner itself.
 # shellcheck source=/dev/null  # The file is named only at run time.
 if [[ -n ${RUN_TESTS_EXTRA:-} ]]; then source "$RUN_TESTS_EXTRA"; fi

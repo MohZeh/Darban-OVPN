@@ -15,6 +15,7 @@ import (
 	"strconv"
 
 	"github.com/MohZeh/Darban-VPN/internal/identity"
+	"github.com/MohZeh/Darban-VPN/internal/programs"
 	"github.com/MohZeh/Darban-VPN/internal/users"
 )
 
@@ -22,12 +23,13 @@ import (
 const Usage = `
 darban-core backup COMMAND [options]: the archives of the CA (lib/darban/backup.sh, lib/darban/restore.sh).
   pack --out TAR --inner JSON --pki DIR --server DIR --config DIR --ledger DIR --host NAME --version V
-       --server-id FILE --backups DIR [--identity FILE] [--users DIR]
+       --server-id FILE --backups DIR [--identity FILE] [--programs FILE] [--users DIR]
            writes the archive of the closed list and its inner manifest; prints content=<hash> and the facts the
            outer manifest needs. --server-id is this server's ID, made once when it is not there; --backups is the
            folder of the backups, whose manifests give the next sequence number; --identity is the identity
-           directory, in the backup when it is there; --users is the users' folder: each user's file and the
-           plans, in the backup when they are there.
+           directory, in the backup when it is there; --programs is the store of the programs, programs.json, in the
+           backup when it is there (it holds the hashes of their keys, never a key); --users is the users' folder:
+           each user's file and the plans, in the backup when they are there.
   outer --inner JSON --archive FILE --encryption recipient|passphrase [--recipient KEY]
            prints the manifest kept beside an encrypted archive; --recipient is the public key it is locked with, whose
            fingerprint goes in the manifest
@@ -80,6 +82,8 @@ func maxSize(k kind) int64 {
 		return MaxCRL
 	case kindIdentity:
 		return identity.MaxSize
+	case kindPrograms:
+		return programs.MaxSize
 	case kindUser:
 		return users.MaxRecord
 	case kindPlans:
@@ -139,6 +143,7 @@ const (
 	kindDomain        // /etc/darban/domain: the server's address
 	kindRecord        // a record of when a client was seen: key=value lines
 	kindIdentity      // the identity directory: JSON, read as internal/identity reads it
+	kindPrograms      // the programs: JSON, read as internal/programs reads it
 	kindUser          // a user and their profiles: JSON, read as internal/users reads it
 	kindPlans         // the plans: JSON, read as internal/users reads them
 )
@@ -174,6 +179,7 @@ var closed = func() []entry {
 		{`darban/config`, kindSettings},
 		{`darban/domain`, kindDomain},
 		{`darban/identity`, kindIdentity},
+		{`darban/programs`, kindPrograms},
 		{`clients/` + name, kindRecord},
 		{`users/[0-9a-f]{32}\.json`, kindUser},
 		{`users/plans\.json`, kindPlans},
@@ -254,6 +260,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	case "pack":
 		str("out", "inner", "pki", "server", "config", "ledger", "host", "version", "server-id", "backups")
 		opt["identity"] = flags.String("identity", "", "")
+		opt["programs"] = flags.String("programs", "", "")
 		opt["users"] = flags.String("users", "", "")
 	case "outer":
 		str("inner", "archive", "encryption")
@@ -277,7 +284,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return errUsage
 	}
 	for n, v := range opt {
-		if *v == "" && n != "made" && n != "identity" && n != "users" && n != "recipient" {
+		if *v == "" && n != "made" && n != "identity" && n != "programs" && n != "users" && n != "recipient" {
 			return errUsage
 		}
 	}
@@ -286,7 +293,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 	case "pack":
 		return Pack(PackOptions{Out: o("out"), Inner: o("inner"), PKI: o("pki"), Server: o("server"),
 			Config: o("config"), Ledger: o("ledger"), Host: o("host"), Version: o("version"),
-			ServerIDFile: o("server-id"), Backups: o("backups"), Identity: o("identity"), Users: o("users")}, stdout)
+			ServerIDFile: o("server-id"), Backups: o("backups"), Identity: o("identity"), Programs: o("programs"),
+			Users: o("users")}, stdout)
 	case "outer":
 		if o("encryption") != "recipient" && o("encryption") != "passphrase" {
 			return errUsage

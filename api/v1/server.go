@@ -506,15 +506,17 @@ type RestoreRunParams struct {
 // server cannot know what was issued or revoked after the backup, so a certificate revoked since could connect again;
 // restore.run needs AcceptUnverified.
 type RestorePreview struct {
-	Restore       string   `json:"restore"`
-	Created       int64    `json:"created"`
-	Version       string   `json:"version"`
-	CAFingerprint string   `json:"ca_fingerprint"`
-	Clients       int      `json:"clients"`
-	Users         int      `json:"users"`
-	Persons       int      `json:"persons"`
-	Clashes       []string `json:"clashes"`
-	Unverified    bool     `json:"unverified"`
+	Restore       string `json:"restore"`
+	Created       int64  `json:"created"`
+	Version       string `json:"version"`
+	CAFingerprint string `json:"ca_fingerprint"`
+	Clients       int    `json:"clients"`
+	Users         int    `json:"users"`
+	Persons       int    `json:"persons"`
+	// Programs is how many programs the backup holds; a restore puts back their store, never a key (#134).
+	Programs   int      `json:"programs"`
+	Clashes    []string `json:"clashes"`
+	Unverified bool     `json:"unverified"`
 }
 
 // Release is a version of Darban that the official release offers. Published is 0 when it is not known.

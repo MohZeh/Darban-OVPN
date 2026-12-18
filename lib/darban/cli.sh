@@ -42,6 +42,17 @@ Usage: darban user create NAME [--plan ID] [--volume BYTES] [--days N] [--reset 
        darban crl fix
        darban update list
        darban programs access [off|local|remote]
+       darban programs list
+       darban programs show PROGRAM
+       darban programs add NAME [--kind service|console] [--scopes SCOPE,...] [--reach own|all] [--max-users N]
+       darban programs set-access PROGRAM [--scopes SCOPE,...] [--reach own|all] [--max-users N]
+       darban programs new-key PROGRAM --yes
+       darban programs disable PROGRAM
+       darban programs enable PROGRAM
+       darban programs remove PROGRAM --yes
+       darban programs ssh-add PROGRAM < KEY.pub
+       darban programs ssh-list [PROGRAM]
+       darban programs ssh-remove PROGRAM FINGERPRINT
 Add --json to any of them for one JSON document instead of text (also: darban list --json, darban status --json).
 USER is a user's ID, or its name when exactly one user has it; PROFILE is a profile's ID, or, with --user, its name in that
 user's profiles. Revoking and removing a profile are permanent, so they need --yes.
@@ -64,6 +75,14 @@ again with it changes nothing and succeeds, and any other command with it is ref
 program on this server connects to the socket /run/darban/api.sock as an account in the group darban-api; remote, as local,
 and a program on another server connects over SSH as the account darban-api, with an SSH key given to it by root
 (darban-core programs ssh-add). Root's only: no request of the machine interface changes it.
+PROGRAM is a program's ID, or its name. "programs add" makes a program with safe defaults: a service, with the reach own
+(only the users it makes), the scopes read and manage, and no cap on its active users; --kind console makes a console,
+through which persons sign in. SCOPE is read, manage, settings, network or admin. Its key is printed once, and is kept
+nowhere: copy it into the program. "set-access" changes only what it is given; --max-users 0 is no cap. "new-key" makes
+the old key useless at once and ends the sessions opened through a console with it, and "remove" takes the program away
+for good: its users stay, as the server's own. Both need --yes. "ssh-add" reads the line of an SSH public key (a .pub
+file) on standard input: the program connects with it over SSH while the access is remote. The programs are root's
+only: no request of the machine interface reaches these commands.
 CALLER is for the machine interface: who asked, checked again as it checked them: root (the default), person:ID or
 program:ID.
 Exit status: 0 done, 1 failed, 2 usage, 3 done in part: the record "partial" says what is left.
@@ -95,6 +114,7 @@ cli_parse() {
     CLI_JSON=0 CLI_YES=0 CLI_PLAN='' CLI_VOLUME='' CLI_DAYS='' CLI_RESET='' CLI_START='' CLI_PROTOCOL=auto CLI_USER_REF=''
     CLI_LIFETIME='' CLI_PROFILE_NAME='' CLI_CALLER='' CLI_REFERENCE='' CLI_DIGEST='' CLI_ADDON='' CLI_FINGERPRINT=''
     CLI_REF='' CLI_NAME='' CLI_NUMBER='' CLI_GIVEN='' CLI_COMMAND=$group CLI_IDS=()
+    CLI_KIND='' CLI_SCOPES='' CLI_REACH='' CLI_MAX_USERS=''
     if [[ $group != expiring ]]; then
         verb=${1:-}
         if (( $# )); then shift; fi
@@ -106,7 +126,7 @@ cli_parse() {
         case $arg in
             --json) CLI_JSON=1 ;;
             --yes) CLI_YES=1 ;;
-            --plan|--volume|--days|--reset|--start|--protocol|--user|--lifetime|--profile-name|--caller|--reference|--digest|--ca-fingerprint)
+            --plan|--volume|--days|--reset|--start|--protocol|--user|--lifetime|--profile-name|--caller|--reference|--digest|--ca-fingerprint|--kind|--scopes|--reach|--max-users)
                 if (( ! $# )); then cli_bad "$arg needs a value."; return 2; fi
                 value=$1
                 shift
@@ -125,6 +145,10 @@ cli_parse() {
                     --reference) CLI_REFERENCE=$value ;;
                     --digest) CLI_DIGEST=$value ;;
                     --ca-fingerprint) CLI_FINGERPRINT=$value ;;
+                    --kind) CLI_KIND=$value ;;
+                    --scopes) CLI_SCOPES=$value ;;
+                    --reach) CLI_REACH=$value ;;
+                    --max-users) CLI_MAX_USERS=$value ;;
                 esac ;;
             --) words+=("$@"); break ;;
             -*) cli_bad "Unknown option: $(safe_text "$arg")"; return 2 ;;
@@ -244,6 +268,44 @@ cli_parse() {
             (( ${#words[@]} <= 1 )) || { cli_bad 'programs access takes off, local or remote, or nothing to say what it is now.'; return 2; }
             case ${words[0]:-} in ''|off|local|remote) ;; *) cli_bad 'programs access takes off, local or remote.'; return 2 ;; esac
             CLI_REF=${words[0]:-} ;;
+        'programs list')
+            cli_allow || return 2
+            (( ${#words[@]} == 0 )) || { cli_bad 'programs list takes no argument.'; return 2; } ;;
+        'programs show'|'programs disable'|'programs enable')
+            cli_allow || return 2
+            (( ${#words[@]} == 1 )) || { cli_bad "$CLI_COMMAND takes the program: its ID or its name."; return 2; }
+            CLI_REF=${words[0]} ;;
+        'programs add')
+            cli_allow kind scopes reach max-users || return 2
+            (( ${#words[@]} == 1 )) || { cli_bad 'programs add takes the name of the program.'; return 2; }
+            CLI_NAME=${words[0]} ;;
+        'programs set-access')
+            cli_allow scopes reach max-users || return 2
+            (( ${#words[@]} == 1 )) || { cli_bad 'programs set-access takes the program: its ID or its name.'; return 2; }
+            [[ -n $CLI_GIVEN ]] || { cli_bad 'programs set-access needs what changes: --scopes, --reach or --max-users.'; return 2; }
+            CLI_REF=${words[0]} ;;
+        'programs new-key')
+            cli_allow || return 2
+            (( ${#words[@]} == 1 )) || { cli_bad 'programs new-key takes the program: its ID or its name.'; return 2; }
+            CLI_REF=${words[0]}
+            if (( ! CLI_YES )); then cli_bad 'programs new-key makes the old key useless at once: the program cannot connect until it has the new one, and everyone signed in through a console is signed out. Nothing was changed. Say --yes to do it.'; return 2; fi ;;
+        'programs remove')
+            cli_allow || return 2
+            (( ${#words[@]} == 1 )) || { cli_bad 'programs remove takes the program: its ID or its name.'; return 2; }
+            CLI_REF=${words[0]}
+            if (( ! CLI_YES )); then cli_bad "programs remove takes the program away for good: its key and its SSH keys stop working at once, everyone signed in through a console is signed out, and its users stay, as the server's own. Nothing was changed. Say --yes to do it."; return 2; fi ;;
+        'programs ssh-add')
+            cli_allow || return 2
+            (( ${#words[@]} == 1 )) || { cli_bad 'programs ssh-add takes the program, and the line of its .pub file on standard input.'; return 2; }
+            CLI_REF=${words[0]} ;;
+        'programs ssh-list')
+            cli_allow || return 2
+            (( ${#words[@]} <= 1 )) || { cli_bad 'programs ssh-list takes a program, or nothing for all of them.'; return 2; }
+            CLI_REF=${words[0]:-} ;;
+        'programs ssh-remove')
+            cli_allow || return 2
+            (( ${#words[@]} == 2 )) || { cli_bad 'programs ssh-remove takes the program and the fingerprint of the key, SHA256:...'; return 2; }
+            CLI_REF=${words[0]} CLI_FINGERPRINT=${words[1]} ;;
         expiring)
             cli_allow days || return 2
             (( ${#words[@]} == 0 )) || { cli_bad 'expiring takes no argument.'; return 2; }
@@ -483,11 +545,62 @@ cli_do_backup_set_key() {
 cli_do_backup_preview() { act_restore_preview "$CLI_REF" "$CLI_FINGERPRINT"; }
 cli_do_update_list() { act_update_versions; }
 cli_do_programs_access() {
-    # Root's on the server only: no request of the machine interface opens a way in.
-    if [[ ${DARBAN_CALLER:-} == api ]]; then warn 'The access of programs is root'"'"'s only, on the server.'; return "$ACT_INVALID"; fi
-    darban_require_root || return 1
+    cli_programs_root || return
     if [[ -z $CLI_REF ]]; then act_programs_access_show; else act_programs_access "$CLI_REF"; fi
 }
+cli_programs_root() {
+    # Root's on the server only: no request of the machine interface reaches the programs or opens a way in.
+    if [[ ${DARBAN_CALLER:-} == api ]]; then warn 'The programs are root'"'"'s only, on the server.'; return "$ACT_INVALID"; fi
+    darban_require_root || return 1
+}
+cli_programs_find() { cli_programs_root || return; programs_find "$CLI_REF"; }
+cli_do_programs_list() {
+    cli_programs_root || return
+    act_programs_list
+}
+cli_do_programs_show() { cli_programs_find || return; act_program_show "$PROGRAM_ID"; }
+cli_do_programs_add() {
+    # The safe defaults: a service, with the reach own, the scopes read and manage, and no cap. A console has no reach.
+    local kind=${CLI_KIND:-service} reach=$CLI_REACH
+    cli_programs_root || return
+    if [[ $kind == service && -z $reach ]]; then reach=own; fi
+    act_program_add "$CLI_NAME" "$kind" "${CLI_SCOPES:-read,manage}" "$reach" "$CLI_MAX_USERS"
+}
+cli_do_programs_set_access() {
+    # What is not given stays as it is: darban-core sets all of it anew.
+    local scopes reach most
+    cli_programs_find || return
+    IFS=$'\t' read -r _ _ _ scopes reach most _ <<<"$PROGRAM_FIELDS"
+    if [[ $reach == - ]]; then reach=''; fi
+    if [[ $most == - ]]; then most=''; fi
+    if [[ "$CLI_GIVEN " == *' scopes '* ]]; then scopes=$CLI_SCOPES; fi
+    if [[ "$CLI_GIVEN " == *' reach '* ]]; then reach=$CLI_REACH; fi
+    if [[ "$CLI_GIVEN " == *' max-users '* ]]; then most=$CLI_MAX_USERS; fi
+    act_program_set_access "$PROGRAM_ID" "$scopes" "$reach" "$most"
+}
+cli_do_programs_new_key() { cli_programs_find || return; act_program_new_key "$PROGRAM_ID"; }
+cli_do_programs_disable() { cli_programs_find || return; act_program_state "$PROGRAM_ID" disable; }
+cli_do_programs_enable() { cli_programs_find || return; act_program_state "$PROGRAM_ID" enable; }
+cli_do_programs_remove() {
+    cli_programs_find || return
+    # Said before: once it is gone, its kind and its users are not known any more.
+    PROGRAM_ACTIVE=$(programs_active "$PROGRAM_ID" "$PROGRAM_KIND")
+    act_program_remove "$PROGRAM_ID"
+}
+cli_do_programs_ssh_add() {
+    # The line of a .pub file, on standard input: a pipe or a file, never the terminal, since nothing here asks.
+    local text
+    cli_programs_find || return
+    if [[ -t 0 ]]; then warn 'Give the line of the .pub file on standard input: sudo darban programs ssh-add PROGRAM < key.pub'; return "$ACT_INVALID"; fi
+    text=$(head -c 16384) || text=''
+    act_program_ssh_add "$PROGRAM_ID" "$text"
+}
+cli_do_programs_ssh_list() {
+    if [[ -z $CLI_REF ]]; then cli_programs_root || return; act_program_ssh_list; return; fi
+    cli_programs_find || return
+    act_program_ssh_list "$PROGRAM_ID"
+}
+cli_do_programs_ssh_remove() { cli_programs_find || return; act_program_ssh_remove "$PROGRAM_ID" "$CLI_FINGERPRINT"; }
 cli_do_crl_fix() {
     # What darban repair-crl does, with no question: a session of a revoked client that only a restart of OpenVPN would
     # end is an open_session record, as in profile revoke. Records: those of act_repair_crl, open_session <name>, partial
@@ -518,7 +631,7 @@ cli_report() {
     # cli_report <the action's status> <its records>: the end of a command. A person reads what was done, and what was not
     # (a "partial" record); with --json the document is made by darban-core cli result, on the real standard output (fd 5),
     # whatever the action said went to standard error.
-    local rc=$1 data=$2 status=ok exit=0 reason='' kind a b c d _
+    local rc=$1 data=$2 status=ok exit=0 reason='' kind a b c d _ line
     case $rc in
         0) ;;
         "$ACT_PARTIAL") status=partial exit=3 reason=error ;;
@@ -538,12 +651,18 @@ cli_report() {
         data+=${data:+$'\n'}$'partial\tcommand\t-\tit stopped half way: see the messages above'
     fi
     if (( CLI_JSON )); then
-        { if [[ -n $data ]]; then printf '%s\n' "$data"; fi; } \
+        # The key of a program goes into the document through this pipe, from memory, and is in no record of a file.
+        { if [[ -n $data ]]; then printf '%s\n' "$data"; fi
+          if [[ -n ${PROGRAM_KEY:-} ]]; then printf 'program_key\t%s\t%s\n' "$PROGRAM_KEY_ID" "$PROGRAM_KEY"; fi; } \
             | "$DARBAN_CORE" cli result --command "$CLI_COMMAND" --status "$status" --exit "$exit" ${reason:+--reason "$reason"} >&5 \
             || darban_error 'The result could not be written as JSON.'
         return 0
     fi
-    while IFS=$'\t' read -r kind a b c d _; do
+    if [[ $CLI_COMMAND == 'programs list' && $'\n'$data != *$'\n'program$'\t'* && $status == ok ]]; then
+        info 'No program yet. To make one: sudo darban programs add NAME'
+    fi
+    while IFS= read -r line; do
+        IFS=$'\t' read -r kind a b c d _ <<<"$line"
         case $kind in
             user) if [[ $b == again ]]; then ok "User $a: this was done before with the same reference. Nothing was changed."; else ok "User $a: $b."; fi ;;
             client) ok "Certificate $a: $b." ;;
@@ -554,9 +673,20 @@ cli_report() {
             share) ok "Link $a, until $(date -u -d "@$b" '+%Y-%m-%d %H:%M UTC' 2>/dev/null || printf '%s' "$b"): $c" ;;
             backup_key) ok "Backups are locked with the key $a. Make one now: sudo darban, then 8 and 4." ;;
             crl) ok "The blocklist lists $a certificates, and must be renewed by $(date -u -d "@$b" '+%Y-%m-%d %H:%M UTC' 2>/dev/null || printf '%s' "$b")." ;;
-            restore_preview) ok "This backup would restore: $d valid clients, of the CA $c." ;;
+            restore_preview) ok "This backup would restore: $d valid clients, of the CA $c, and ${line##*$'\t'} programs." ;;
             versions) ok "v$c is installed. Releases: $(update_summary)." ;;
             access) access_text "$a" ;;
+            program) cli_program_text "${line#program$'\t'}" ;;
+            ssh_key) say "  SSH key of $a: $d ($b $c), added $(date -u -d "@${line##*$'\t'}" '+%Y-%m-%d' 2>/dev/null || printf '%s' "${line##*$'\t'}")" ;;
+            ssh_key_removed) ok "The SSH key $b of $a signs in no more." ;;
+            program_removed)
+                ok "The program $a is removed: its key and its SSH keys are refused from now on."
+                if [[ ${PROGRAM_KIND:-} == service ]]; then
+                    if [[ ${PROGRAM_ACTIVE:-} == - ]]; then PROGRAM_ACTIVE=''; fi
+                    info "Its users${PROGRAM_ACTIVE:+ ($PROGRAM_ACTIVE active)} stay and go on connecting, as the server's own."
+                else
+                    info 'Everyone signed in through it is signed out.'
+                fi ;;
             release) if [[ $c == yes ]]; then warn "v$a changes how the server keeps its data: after it, going back is not possible."; fi ;;
             previous) if [[ $b == yes ]]; then ok "v$a is kept for going back."; else info "v$a is kept, but cannot read the data this server keeps now: going back is not possible."; fi ;;
             clash) warn "The profile $a is held by one user here and by another in the backup: such a backup is not restored." ;;
@@ -571,6 +701,8 @@ cli_exec() {
     # run_action keeps in ACTION_RAW_RC for cli_command.
     local data='' rc=0 action
     if (( CLI_JSON )); then exec 5>&1 1>&2; fi
+    # The key of a program is printed once by its action in text, and goes only into the document with --json.
+    PROGRAM_KEY='' PROGRAM_KEY_ID='' PROGRAM_KEY_SHOW=$(( ! CLI_JSON ))
     action=${CLI_COMMAND// /_}
     capture_records data "cli_do_${action//-/_}" || rc=$?
     cli_report "$rc" "$data"

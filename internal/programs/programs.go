@@ -43,8 +43,10 @@ const (
 	// KeyPrefix begins every key, so one that went astray is known for what it is.
 	KeyPrefix = "drbp_"
 
+	// MaxSize is the most bytes the store's file may hold; a backup takes no larger one.
+	MaxSize = 1 << 20
+
 	keyBytes = 32
-	maxSize  = 1 << 20
 )
 
 // program is one program as the file keeps it: the SHA-256 of its key, never the key.
@@ -211,7 +213,7 @@ func newKey() (string, string, error) {
 }
 
 func (s *Store) load() (*programsFile, error) {
-	data, exists, err := ledger.ReadFile(s.Path, maxSize)
+	data, exists, err := ledger.ReadFile(s.Path, MaxSize)
 	if err != nil {
 		return nil, err
 	}
@@ -224,6 +226,16 @@ func (s *Store) load() (*programsFile, error) {
 		return nil, ledger.Damaged(s.Path, "%v", err)
 	}
 	return f, nil
+}
+
+// Count is how many programs the store's file holds, read as the store reads it (H2): a backup checks its member with it.
+// It holds the hashes of the keys and the SSH public keys, never a key.
+func Count(data []byte) (int, error) {
+	f := &programsFile{}
+	if err := strictjson.Decode(data, f); err != nil {
+		return 0, err
+	}
+	return len(f.Programs), nil
 }
 
 func (f *programsFile) find(id string) *program {
