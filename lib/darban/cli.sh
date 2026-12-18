@@ -41,6 +41,7 @@ Usage: darban user create NAME [--plan ID] [--volume BYTES] [--days N] [--reset 
        darban backup preview UPLOAD --ca-fingerprint SHA256
        darban crl fix
        darban update list
+       darban programs access [off|local|remote]
 Add --json to any of them for one JSON document instead of text (also: darban list --json, darban status --json).
 USER is a user's ID, or its name when exactly one user has it; PROFILE is a profile's ID, or, with --user, its name in that
 user's profiles. Revoking and removing a profile are permanent, so they need --yes.
@@ -59,6 +60,10 @@ it needs --json. It keeps nothing on the server and makes no share: to keep a fi
 going back. It asks GitHub at most once an hour, and installs nothing: for that, darban update.
 TEXT is a reference of your own, 1 to 64 letters, digits and . _ : -, that makes the command act once: the same command
 again with it changes nothing and succeeds, and any other command with it is refused.
+"programs access" says how programs may connect, or sets it: off, none can (the state after an install); local, a
+program on this server connects to the socket /run/darban/api.sock as an account in the group darban-api; remote, as local,
+and a program on another server connects over SSH as the account darban-api, with an SSH key given to it by root
+(darban-core programs ssh-add). Root's only: no request of the machine interface changes it.
 CALLER is for the machine interface: who asked, checked again as it checked them: root (the default), person:ID or
 program:ID.
 Exit status: 0 done, 1 failed, 2 usage, 3 done in part: the record "partial" says what is left.
@@ -79,7 +84,7 @@ cli_allow() {
     done
 }
 cli_parse() {
-    # cli_parse <user|profile|batch|backup|crl|update|expiring> [argument]...: reads the command line into CLI_COMMAND (words, as
+    # cli_parse <user|profile|batch|backup|crl|update|programs|expiring> [argument]...: reads the command line into CLI_COMMAND (words, as
     # the JSON says it),
     # CLI_REF, CLI_NAME, CLI_NUMBER, CLI_USER_REF, CLI_PLAN, CLI_VOLUME, CLI_DAYS, CLI_RESET, CLI_START, CLI_PROTOCOL,
     # CLI_PROFILE_NAME, CLI_CALLER, CLI_REFERENCE, CLI_DIGEST, CLI_ADDON, CLI_FINGERPRINT, CLI_JSON and CLI_YES. Before anything is read or changed: says what is wrong, with the usage, and returns 2.
@@ -234,6 +239,11 @@ cli_parse() {
         'update list')
             cli_allow || return 2
             (( ${#words[@]} == 0 )) || { cli_bad 'update list takes no argument.'; return 2; } ;;
+        'programs access')
+            cli_allow || return 2
+            (( ${#words[@]} <= 1 )) || { cli_bad 'programs access takes off, local or remote, or nothing to say what it is now.'; return 2; }
+            case ${words[0]:-} in ''|off|local|remote) ;; *) cli_bad 'programs access takes off, local or remote.'; return 2 ;; esac
+            CLI_REF=${words[0]:-} ;;
         expiring)
             cli_allow days || return 2
             (( ${#words[@]} == 0 )) || { cli_bad 'expiring takes no argument.'; return 2; }
@@ -472,6 +482,12 @@ cli_do_backup_set_key() {
 }
 cli_do_backup_preview() { act_restore_preview "$CLI_REF" "$CLI_FINGERPRINT"; }
 cli_do_update_list() { act_update_versions; }
+cli_do_programs_access() {
+    # Root's on the server only: no request of the machine interface opens a way in.
+    if [[ ${DARBAN_CALLER:-} == api ]]; then warn 'The access of programs is root'"'"'s only, on the server.'; return "$ACT_INVALID"; fi
+    darban_require_root || return 1
+    if [[ -z $CLI_REF ]]; then act_programs_access_show; else act_programs_access "$CLI_REF"; fi
+}
 cli_do_crl_fix() {
     # What darban repair-crl does, with no question: a session of a revoked client that only a restart of OpenVPN would
     # end is an open_session record, as in profile revoke. Records: those of act_repair_crl, open_session <name>, partial
@@ -540,6 +556,7 @@ cli_report() {
             crl) ok "The blocklist lists $a certificates, and must be renewed by $(date -u -d "@$b" '+%Y-%m-%d %H:%M UTC' 2>/dev/null || printf '%s' "$b")." ;;
             restore_preview) ok "This backup would restore: $d valid clients, of the CA $c." ;;
             versions) ok "v$c is installed. Releases: $(update_summary)." ;;
+            access) access_text "$a" ;;
             release) if [[ $c == yes ]]; then warn "v$a changes how the server keeps its data: after it, going back is not possible."; fi ;;
             previous) if [[ $b == yes ]]; then ok "v$a is kept for going back."; else info "v$a is kept, but cannot read the data this server keeps now: going back is not possible."; fi ;;
             clash) warn "The profile $a is held by one user here and by another in the backup: such a backup is not restored." ;;

@@ -45,6 +45,8 @@ server_checks() {
 # Each update keeps the version it replaces, for Setup > Restore previous version.
 LIB=$DARBAN_LIB
 install -d -o root -g root -m 700 "$LIB"
+# While programs come in over SSH, the account darban-api runs darban-core from here (darban programs access remote).
+darban_api_lib_mode || true
 # The new darban-core runs once, from a copy beside where it goes, before anything is replaced: one that does not run
 # here, such as a broken download, leaves the installed version whole. The copy that ran is the one put in place, and
 # until then it is the one the checks below use: the CRL check of lib/common.sh needs darban-core, and an update from
@@ -94,8 +96,9 @@ if [[ -e /usr/local/sbin/darban && -e $LIB/common.sh ]]; then
     for file in /etc/systemd/system/darban-crl.service /etc/systemd/system/darban-crl.timer /etc/systemd/system/darban-links.service /etc/systemd/system/darban-backup.service /etc/systemd/system/darban-geo.service /etc/systemd/system/darban-geo.timer /etc/systemd/system/darban-settings-boot.service; do
         if [[ -e $file ]]; then cp -a -- "$file" "$backup_dir/units/"; fi
     done
-    # The units of connection events, when the version replaced had them: going back to it keeps them.
-    for unit in $DARBAN_EVENT_UNITS; do
+    # The units of connection events, and of the socket of programs, when the version replaced had them: going back to
+    # it keeps them.
+    for unit in $DARBAN_EVENT_UNITS $DARBAN_API_UNITS; do
         if [[ -e /etc/systemd/system/$unit ]]; then cp -a -- "/etc/systemd/system/$unit" "$backup_dir/units/"; fi
     done
     # The newest three are enough.
@@ -146,6 +149,17 @@ for unit in darban-events-setup.service darban-events.path darban-events.service
 done
 # systemd names the unit of a mount after its path.
 install -o root -g root -m 644 systemd/darban-events.mount '/etc/systemd/system/run-darban\x2devents.mount'
+# The socket of programs and its service, never enabled here: an install opens no way in, and an update leaves it as it
+# was, open or closed (darban programs access). A socket that is open takes the new service at its next connection, and
+# is not restarted, so a request under way, such as the update.run that started this, keeps its answer. A unit of that
+# name that this tool did not install is left as it is.
+for unit in $DARBAN_API_UNITS; do
+    if darban_api_unit_ours "/etc/systemd/system/$unit"; then
+        install -o root -g root -m 644 "systemd/$unit" "/etc/systemd/system/$unit"
+    else
+        echo "WARNING: /etc/systemd/system/$unit was not installed by this tool, so it is left as it is and programs cannot be let in. Remove it, then install again." >&2
+    fi
+done
 systemctl daemon-reload
 if ! systemctl enable darban-settings-boot.service >/dev/null 2>&1; then
     echo 'NOTE: darban-settings-boot.service could not be enabled, so a change of settings still waiting at a reboot is not rolled back at boot. See: systemctl status darban-settings-boot.service' >&2

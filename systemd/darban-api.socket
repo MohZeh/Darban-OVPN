@@ -1,0 +1,28 @@
+# Darban: the socket of the machine interface (docs/design/machine-api.md). Installed by setup/install.sh, and
+# enabled only by "darban programs access local" or "remote": no program gets in until the owner opens it (H7).
+[Unit]
+Description=Darban machine interface socket
+Documentation=https://github.com/MohZeh/Darban-VPN/blob/main/docs/design/program-access.md
+
+[Socket]
+ListenStream=/run/darban/api.sock
+SocketUser=root
+SocketGroup=darban-api
+SocketMode=0660
+DirectoryMode=0755
+RemoveOnStop=yes
+# One process for each connection: no request shares memory with another.
+Accept=yes
+# Flooding (systemd.socket(5), version 255). The trigger limit, 200 connections in 2 seconds by default with Accept=yes,
+# puts the socket in a failure mode in which it "will not be connectible anymore until restarted": one busy or faulty
+# program would lock every other out for good. It is off. The poll limit, new in 255, only stops accepting for the rest
+# of its window when it is hit, so a flood slows itself and the socket comes back on its own. MaxConnections refuses a
+# connection while 32 are being served, until one ends; each ends after its request (internal/api/limits.go bounds a
+# peer that sends or reads nothing).
+TriggerLimitIntervalSec=0
+PollLimitIntervalSec=2s
+PollLimitBurst=40
+MaxConnections=32
+
+[Install]
+WantedBy=sockets.target

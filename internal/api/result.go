@@ -45,6 +45,9 @@ const (
 	partSession = "session"
 	// partProfile: the profile is revoked, and is still listed (profiles.remove). darban says it in the same word.
 	partProfile = "profile"
+	// partSSH: a change of a program is saved, and authorized_keys of darban-api could not be written again, so the SSH
+	// keys it held still sign in (programs.*). darban-core programs says it with exit status 1.
+	partSSH = "ssh"
 )
 
 // unknownEffect is the one partial of a request that may have acted. why is the frame's own words, never an output.

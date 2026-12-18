@@ -22,3 +22,13 @@ func lock(path string) (func(), error) {
 		f.Close()
 	}, nil
 }
+
+// ownLike makes f root's, of the group of the folder info: authorized_keys is of the group darban-api, as its folder is.
+// A process that is not root, such as a test, leaves it its own.
+func ownLike(f *os.File, info os.FileInfo) error {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || os.Geteuid() != 0 {
+		return nil
+	}
+	return f.Chown(0, int(st.Gid))
+}

@@ -22,7 +22,13 @@ const Usage = `Usage:
       One request of the machine interface on stdin, one response on stdout, as root: the channel root.
   darban-core api --socket [--dir DIR] [--identity FILE] [--jobs DIR] [the server's options]
       One connection of darban-api.socket, a program's: the peer must be root or of the group darban-api, and each
-      request holds the program's key (darban-core programs).
+      request holds the program's key (darban-core programs). The whole request comes within 30 seconds, and each part
+      of the response is read within 60, or the connection ends; the action itself has no limit.
+  darban-core api --connect
+      The command an SSH key of a program runs, as the account darban-api, never as root: one request on stdin, at most
+      1 MiB, passed to ` + SocketPath + `, and the response printed as it came. Its arguments and
+      SSH_ORIGINAL_COMMAND are not read. Its exit status: 0 the core answered (its status is in the response), 1 the
+      socket did not answer and a response core_unavailable was printed, 2 run as root, 4 the response was cut.
   The server's options, each with its default: --users /var/lib/darban/users, --events /var/lib/darban/events,
       --links /run/darban-links, --server-conf /etc/openvpn/server/server.conf, --darban /usr/local/sbin/darban,
       --backups /var/backups/darban-pki, --uploads /run/darban-restore.
@@ -39,11 +45,13 @@ type process struct {
 	// peer is the uid of the process at the other end of stdin, a Unix socket, and whether it is root or of
 	// SocketGroup.
 	peer func() (uid int, allowed bool, err error)
+	// request and stall are the limits of a peer of the socket (limits.go); root has none.
+	request, stall time.Duration
 }
 
 func systemProcess(stdin *os.File) process {
 	return process{
-		euid: os.Geteuid(),
+		euid: os.Geteuid(), request: RequestLimit, stall: WriteStall,
 		peer: func() (int, bool, error) {
 			uid, err := peerUID(stdin)
 			if err != nil {
@@ -88,6 +96,9 @@ func or(v, def string) string {
 
 // Main is darban-core api.
 func Main(args []string, stdin *os.File, stdout, stderr io.Writer) int {
+	if connecting(args) {
+		return connect(systemConnector(), stdin, stdout, stderr)
+	}
 	return run(systemProcess(stdin), paths{dir: DefaultDir, identity: DefaultIdentity, jobs: DefaultJobs}, args, stdin, stdout,
 		stderr)
 }
@@ -116,8 +127,15 @@ func run(proc process, at paths, args []string, stdin io.Reader, stdout, stderr 
 	}
 	s.AuditFailed = func(err error) { fmt.Fprintf(stderr, "WARNING: the audit entry was not written: %v\n", err) }
 	var resp v1.Response
-	body, err := io.ReadAll(io.LimitReader(stdin, strictjson.MaxSize+1))
+	request, stall := time.Duration(0), time.Duration(0)
+	if way == Socket {
+		request, stall = proc.request, proc.stall
+	}
+	body, err := readWithin(stdin, strictjson.MaxSize+1, request)
 	switch {
+	case errors.Is(err, errTimedOut):
+		resp = s.Refuse(way, fmt.Errorf("%w: no whole request came within %s: write it, then close the writing side", ErrBadRequest,
+			request))
 	case err != nil:
 		resp = s.Refuse(way, fmt.Errorf("%w: the request could not be read: %v", ErrBadRequest, err))
 	case len(body) > strictjson.MaxSize:
@@ -130,8 +148,9 @@ func run(proc process, at paths, args []string, stdin io.Reader, stdout, stderr 
 		fmt.Fprintf(stderr, "ERROR: %v\n", err)
 		return v1.ExitFailed
 	}
-	if _, err := stdout.Write(append(out, '\n')); err != nil {
-		fmt.Fprintf(stderr, "ERROR: %v\n", err)
+	// A reader that stopped reading does not hold the process: what was asked is done, and the audit has it.
+	if err := writeWithin(stdout, append(out, '\n'), stall); err != nil {
+		fmt.Fprintf(stderr, "ERROR: the response was not read: %v\n", err)
 	}
 	return resp.Status.Exit()
 }

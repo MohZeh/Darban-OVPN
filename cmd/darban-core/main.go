@@ -164,7 +164,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "auth":
 		return auth.Run(args[1:], stdin, stdout, stderr)
 	case "programs":
-		return programs.Run(args[1:], stdout, stderr, auth.Programs)
+		return programs.Run(args[1:], stdin, stdout, stderr, auth.Programs)
 	case "users":
 		return users.Run(args[1:], stdout, stderr)
 	case "eventlog":

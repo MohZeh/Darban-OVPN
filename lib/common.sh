@@ -38,7 +38,86 @@ DARBAN_ALLOW_CRL_SHRINK=0
 # The units of connection events, in the order they stop: the watchers, the jobs, then the queue and its tmpfs.
 # darban-expire.service is started only by darban-expire.timer, a timer the tool sets itself, which has no file.
 DARBAN_EVENT_UNITS='darban-events.path darban-sweep.timer darban-events.service darban-sweep.service darban-expire.service darban-events-setup.service run-darban\x2devents.mount'
+# The ways in of programs (#134, docs/design/program-access.md): the group of the socket and the SSH account, of one
+# name; the account's home, root's; the mark that the group is this tool's, its GID; and the units of the socket.
+DARBAN_API_NAME=darban-api
+DARBAN_API_SOCKET=/run/darban/api.sock
+DARBAN_API_HOME=/var/lib/darban-api
+DARBAN_API_MARK=/var/lib/darban/api-group
+DARBAN_API_GECOS='Darban machine interface'
+DARBAN_API_UNITS='darban-api.socket darban-api@.service'
 darban_error() { printf 'ERROR: %s\n' "$*" >&2 || true; }
+darban_api_group_ours() {
+    # darban_api_group_ours: 0 when the group darban-api is there and this tool made it: its GID is the one of the mark.
+    local gid
+    gid=$(getent group "$DARBAN_API_NAME" 2>/dev/null | cut -d: -f3) || return 1
+    [[ -n $gid && $gid == "$(cat -- "$DARBAN_API_MARK" 2>/dev/null)" ]]
+}
+darban_api_account_ours() {
+    # darban_api_account_ours: 0 when the account darban-api is there and this tool made it: its comment and home.
+    local line
+    line=$(getent passwd "$DARBAN_API_NAME" 2>/dev/null) || return 1
+    [[ $(cut -d: -f5,6 <<<"$line") == "$DARBAN_API_GECOS:$DARBAN_API_HOME" ]]
+}
+darban_api_unit_ours() {
+    # darban_api_unit_ours <unit file>: 0 when it is not there, or is one this tool installed.
+    [[ ! -e $1 ]] || head -n 1 -- "$1" 2>/dev/null | grep -q '^# Darban: '
+}
+darban_api_lib_mode() {
+    # darban_api_lib_mode <darban-core>...: while the account darban-api is there, it may run darban-core, its forced
+    # command, and read nothing of the library; root's alone otherwise. Each darban-core given, and the library folder.
+    local file
+    if darban_api_account_ours; then
+        chgrp -- "$DARBAN_API_NAME" "$DARBAN_LIB" && chmod 710 -- "$DARBAN_LIB" || return 1
+        for file; do chgrp -- "$DARBAN_API_NAME" "$file" && chmod 750 -- "$file" || return 1; done
+    else
+        chgrp -- root "$DARBAN_LIB" && chmod 700 -- "$DARBAN_LIB" || return 1
+        for file; do chgrp -- root "$file" && chmod 700 -- "$file" || return 1; done
+    fi
+}
+darban_api_account_remove() {
+    # darban_api_account_remove: the SSH account of programs goes, with its home: its processes are ended first, so no
+    # connection over SSH is left. The group stays, with its members. An account this tool did not make is left as it
+    # is, and so is its home; returns 1 when the account of this tool could not be removed.
+    local gid try
+    if ! darban_api_account_ours; then
+        if ! getent passwd "$DARBAN_API_NAME" >/dev/null 2>&1; then rm -rf -- "$DARBAN_API_HOME"; fi
+        return 0
+    fi
+    gid=$(getent group "$DARBAN_API_NAME" 2>/dev/null | cut -d: -f3) || gid=''
+    pkill -KILL -u "$DARBAN_API_NAME" >/dev/null 2>&1 || true
+    for try in 1 2 3 4 5 6 7 8 9 10; do
+        pgrep -u "$DARBAN_API_NAME" >/dev/null 2>&1 || break
+        sleep 0.2
+    done
+    userdel -- "$DARBAN_API_NAME" >/dev/null 2>&1 || return 1
+    # userdel takes the group of the same name with it when nobody else is in it: it is made again, with its GID, so
+    # its mark still holds and the socket still has its group.
+    if [[ -n $gid ]] && ! getent group "$DARBAN_API_NAME" >/dev/null 2>&1; then
+        groupadd --system --gid "$gid" -- "$DARBAN_API_NAME" >/dev/null 2>&1 || return 1
+    fi
+    rm -rf -- "$DARBAN_API_HOME"
+    darban_api_lib_mode "$DARBAN_CORE" || true
+}
+darban_api_remove() {
+    # darban_api_remove <unit folder> [keep-group]: the ways in of programs go, as at an uninstall, or before going back
+    # to a version that does not have them: the socket stops, the SSH account goes with its home, and the units of this
+    # tool, the socket file and, unless keep-group, the group of this tool and its mark. A request under way finishes:
+    # its process is not ended. Returns 1 when something of this tool is left.
+    local unit rc=0
+    systemctl disable --now darban-api.socket >/dev/null 2>&1 || true
+    darban_api_account_remove || rc=1
+    for unit in $DARBAN_API_UNITS; do
+        if darban_api_unit_ours "$1/$unit"; then rm -f -- "$1/$unit"; fi
+    done
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    rm -f -- "$DARBAN_API_SOCKET"
+    if [[ ${2:-} != keep-group ]] && darban_api_group_ours; then
+        groupdel -- "$DARBAN_API_NAME" >/dev/null 2>&1 || rc=1
+    fi
+    if [[ ${2:-} != keep-group ]] && ! getent group "$DARBAN_API_NAME" >/dev/null 2>&1; then rm -f -- "$DARBAN_API_MARK"; fi
+    return "$rc"
+}
 darban_events_units_remove() {
     # darban_events_units_remove <unit folder>: stops and removes the units of connection events and their queue,
     # the timer for the next kept file first. The script and its lines in server.conf stay: without its queue the
@@ -100,6 +179,12 @@ darban_core_stage() {
     local new=$1 target=$2 want=${3:-} temp said rc=0 how
     temp=$(mktemp "${target%/*}/.darban-core.XXXXXXXX") || { darban_error "Could not make a temp file beside $target."; return 1; }
     if ! cp -- "$new" "$temp" || ! chmod 700 -- "$temp"; then
+        rm -f -- "$temp"
+        darban_error "Could not copy the new darban-core beside $target. The installed one stays; nothing was replaced."
+        return 1
+    fi
+    # While programs come in over SSH, the account darban-api runs darban-core: the new one keeps that, in the same rename.
+    if darban_api_account_ours && { ! chgrp -- "$DARBAN_API_NAME" "$temp" || ! chmod 750 -- "$temp"; }; then
         rm -f -- "$temp"
         darban_error "Could not copy the new darban-core beside $target. The installed one stays; nothing was replaced."
         return 1

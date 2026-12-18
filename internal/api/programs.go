@@ -108,12 +108,24 @@ func scopesOf(names []string) []identity.Scope {
 }
 
 // afterProgram is the rule of a change of a program: one that is saved, and after which the sessions opened through the
-// program could not be ended, is partial, never failed. Any other error means nothing was changed.
+// program could not be ended, or authorized_keys of darban-api could not be written again, is partial, never failed.
+// Any other error means nothing was changed.
 func afterProgram(id string, result any, err error) (Outcome, error) {
 	out := Outcome{Result: result, Target: id}
+	saved := false
 	if errors.Is(err, programs.ErrSessions) {
-		out.Partial = []v1.Partial{{What: partSession, ID: id,
-			Detail: "the change is made, but the sessions opened through the program could not be ended: ask for it again"}}
+		saved = true
+		out.Partial = append(out.Partial, v1.Partial{What: partSession, ID: id,
+			Detail: "the change is made, but the sessions opened through the program could not be ended: ask for it again"})
+	}
+	if errors.Is(err, programs.ErrSSHKeys) {
+		saved = true
+		out.Partial = append(out.Partial, v1.Partial{What: partSSH, ID: id,
+			Detail: "the change is made, but authorized_keys of darban-api could not be written again: the SSH keys it held " +
+				"still sign in, and the key of a program that is disabled or removed is refused. Root runs darban programs " +
+				"access remote again"})
+	}
+	if saved {
 		return out, nil
 	}
 	if err != nil {
@@ -150,10 +162,11 @@ func programsAdd(s *Service, c *Call) (Outcome, error) {
 	in := c.Params.(*v1.ProgramsAddParams)
 	p, key, err := s.Auth.Programs.Add(c.Request, programs.New{Name: in.Name, Kind: identity.Kind(in.Kind),
 		Scopes: scopesOf(in.Scopes), Reach: identity.Reach(in.Reach), MaxUsers: in.MaxUsers})
-	if err != nil {
+	if err != nil && !errors.Is(err, programs.ErrSSHKeys) {
 		return Outcome{}, err
 	}
-	return Outcome{Result: &v1.ProgramKeyed{Program: apiProgram(p), Key: key}, Target: p.ID}, nil
+	// Saved, with its key, even when authorized_keys was not written again.
+	return afterProgram(p.ID, &v1.ProgramKeyed{Program: apiProgram(p), Key: key}, err)
 }
 
 func programsSetAccess(s *Service, c *Call) (Outcome, error) {

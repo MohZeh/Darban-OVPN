@@ -1,0 +1,17 @@
+# Darban: one connection of darban-api.socket (docs/design/machine-api.md). Installed by setup/install.sh.
+[Unit]
+Description=Darban machine interface request
+Documentation=https://github.com/MohZeh/Darban-VPN/blob/main/docs/design/program-access.md
+
+[Service]
+ExecStart=/usr/local/lib/darban/darban-core api --socket
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+# A refused request exits 1 and a half-done one 3: answers, not failures of the unit.
+SuccessExitStatus=1 3
+# What still fails, such as a peer of the wrong group, leaves no unit behind.
+CollectMode=inactive-or-failed
+# No sandbox: a request acts as root through darban, which writes the CA, OpenVPN's files, the firewall and the units
+# of jobs, so the restrictions of darban-links.service would break actions. Why none is added is in
+# docs/design/program-access.md.
