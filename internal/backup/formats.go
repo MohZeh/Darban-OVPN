@@ -2,6 +2,7 @@ package backup
 
 import (
 	"github.com/MohZeh/Darban-VPN/internal/identity"
+	"github.com/MohZeh/Darban-VPN/internal/programs"
 	"github.com/MohZeh/Darban-VPN/internal/users"
 )
 
@@ -15,15 +16,21 @@ const DataFormat = 6
 // between two releases: it had one more store, which #227 took out of the core (docs/design/core-boundary.md), so a
 // backup of it is refused. Format 4 was only ever written by such builds too, and a backup of it is refused by the version
 // of its users (#228). So was format 5, whose users named their program as owner and kept no references (#134). No number is used again.
+//
+// The programs (programs.json, #134) came with format 6, and their store is at version 1 since; a backup holds them from
+// the part of #134 that added the member darban/programs. That raised no format: the data kept in /var/lib/darban did not
+// change, and a build of format 6 from before the member refuses a backup that holds it as a whole, by the name of the
+// member, which is in no closed list of it, and by the version in its manifest, an unknown key: it neither takes it
+// wrongly nor loses it silently. A backup of that member's builds without programs is read by those builds as before.
 var formats = map[int]map[string]int{
 	2: {"identity": 1, "users": 1},
 	3: {"identity": 1, "users": 1, "credit": 1},
 	4: {"identity": 1, "users": 1},
 	5: {"identity": 1, "users": 2},
-	6: {"identity": 1, "users": 3},
+	6: {"identity": 1, "users": 3, "programs": 1},
 }
 
 // storeVersions are the versions of the stores this version writes.
 func storeVersions() map[string]int {
-	return map[string]int{"identity": identity.FormatVersion, "users": users.FormatVersion}
+	return map[string]int{"identity": identity.FormatVersion, "users": users.FormatVersion, "programs": programs.FormatVersion}
 }

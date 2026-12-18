@@ -84,6 +84,8 @@ source /usr/local/lib/darban/modules/restore.sh
 source /usr/local/lib/darban/modules/jobs.sh
 # shellcheck source=lib/darban/access.sh
 source /usr/local/lib/darban/modules/access.sh
+# shellcheck source=lib/darban/programs.sh
+source /usr/local/lib/darban/modules/programs.sh
 # shellcheck source=lib/darban/screens/frame.sh
 source /usr/local/lib/darban/modules/screens/frame.sh
 # shellcheck source=lib/darban/screens/clients.sh
@@ -96,6 +98,8 @@ source /usr/local/lib/darban/modules/screens/main.sh
 source /usr/local/lib/darban/modules/screens/settings.sh
 # shellcheck source=lib/darban/screens/maintenance.sh
 source /usr/local/lib/darban/modules/screens/maintenance.sh
+# shellcheck source=lib/darban/screens/programs.sh
+source /usr/local/lib/darban/modules/screens/programs.sh
 # Before anything of them runs.
 trap - EXIT
 one_generation
@@ -133,7 +137,9 @@ Commands:
   backup     the key backups are locked with: backup set-key KEY
   crl        crl fix: what repair-crl does, with no question asked
   expiring   what expires soon: certificates, and the time limits of users; --days N
-  programs   programs access [off|local|remote]: which programs can connect, through the socket or over SSH
+  programs   the programs that manage this server through its machine interface: programs list | show | add |
+             set-access | new-key | disable | enable | remove | ssh-add | ssh-list | ssh-remove, and programs access
+             [off|local|remote]: which can connect, through the socket or over SSH (darban programs --help)
   (the commands above that change something, and expiring, print JSON with --json; exit status 0 done, 1 failed,
              2 usage, 3 done in part)
   version    print the version

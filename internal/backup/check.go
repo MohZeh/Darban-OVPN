@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/MohZeh/Darban-VPN/internal/identity"
+	"github.com/MohZeh/Darban-VPN/internal/programs"
 	"github.com/MohZeh/Darban-VPN/internal/strictjson"
 	"github.com/MohZeh/Darban-VPN/internal/users"
 )
@@ -74,7 +75,7 @@ func checkInto(archive, stage string, stdout io.Writer, durable bool) error {
 		version = ""
 	}
 	valid, revoked := indexCounts(c.byName["pki/index.txt"].data)
-	people, persons := 0, 0
+	people, persons, progs := 0, 0, 0
 	for _, m := range c.members {
 		if m.kind == kindUser {
 			people++
@@ -85,8 +86,13 @@ func checkInto(archive, stage string, stdout io.Writer, durable bool) error {
 			return err
 		}
 	}
-	fmt.Fprintf(stdout, "schema=%d\ncreated=%s\nhost=%s\nversion=%s\nca_fingerprint=%s\nvalid=%d\nrevoked=%d\nserver_id=%s\nsequence=%d\nusers=%d\npersons=%d\n",
-		Schema, created, host, version, c.fingerprint, valid, revoked, c.inner.ServerID, c.inner.Sequence, people, persons)
+	if m := c.byName["darban/programs"]; m != nil {
+		if progs, err = programs.Count(m.data); err != nil {
+			return err
+		}
+	}
+	fmt.Fprintf(stdout, "schema=%d\ncreated=%s\nhost=%s\nversion=%s\nca_fingerprint=%s\nvalid=%d\nrevoked=%d\nserver_id=%s\nsequence=%d\nusers=%d\npersons=%d\nprograms=%d\n",
+		Schema, created, host, version, c.fingerprint, valid, revoked, c.inner.ServerID, c.inner.Sequence, people, persons, progs)
 	return nil
 }
 
@@ -158,6 +164,9 @@ func inspect(archive string) (*inspected, error) {
 	holds := inner.Stores != nil && inner.Stores.Identity != 0
 	if holds != (byName["darban/identity"] != nil) {
 		return nil, refuse("manifest.json and the members do not agree on the identity directory")
+	}
+	if (inner.Stores != nil && inner.Stores.Programs != 0) != (byName["darban/programs"] != nil) {
+		return nil, refuse("manifest.json and the members do not agree on the programs")
 	}
 	if (inner.Stores != nil && inner.Stores.Users != 0) != holdsUsers(byName) {
 		return nil, refuse("manifest.json and the members do not agree on the users")
@@ -392,6 +401,9 @@ func checkData(k kind, data []byte) error {
 		}
 	case kindIdentity:
 		return identity.Parse(data)
+	case kindPrograms:
+		_, err := programs.Count(data)
+		return err
 	case kindUser:
 		return users.ParseUser(data)
 	case kindPlans:

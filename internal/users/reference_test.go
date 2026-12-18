@@ -558,3 +558,23 @@ func TestTheCommandsWithAReference(t *testing.T) {
 		}
 	}
 }
+
+// #134: root asks how many active users a service has, for the Programs screen, as its cap counts them.
+func TestTheActiveUsersOfAProgramOnTheCommandLine(t *testing.T) {
+	f := newShops(t)
+	shop, bot := f.service(t, "Shop", 0), f.service(t, "Bot", 0)
+	create(t, f.store, shop, asked(t, "Sara", ""))
+	create(t, f.store, shop, asked(t, "Omid", ""))
+	create(t, f.store, root, asked(t, "Reza", ""))
+	for program, want := range map[string]string{shop.Actor.Program: "active\t2\n", bot.Actor.Program: "active\t0\n"} {
+		if rc, out, errText := call(f.fixture, "active", "--program", program); rc != 0 || out != want {
+			t.Errorf("active of %s: %d %q %q", program, rc, out, errText)
+		}
+	}
+	if rc, _, _ := call(f.fixture, "active", "--program", "x"); rc != 4 {
+		t.Errorf("a program that is no ID: %d", rc)
+	}
+	if rc, _, _ := call(f.fixture, "active"); rc != 2 {
+		t.Errorf("without a program: %d", rc)
+	}
+}
