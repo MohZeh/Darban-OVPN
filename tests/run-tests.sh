@@ -13055,7 +13055,7 @@ test_programs_commands_make_and_change_programs() {
     ok_if 'the temporary files of the records were kept, and hold none' test -n "$(ls -A "$E/keep-tmp")"
     ok_if 'no file holds it' bash -c '! grep -rqF -- "$1" "$2"' _ "$key" "$E"
     console=$(json_at 'd["records"][0]["fields"]["id"]' <<<"$(programs_doc add Console --kind console --scopes read,admin)")
-    [[ $(json_at '[d["records"][0]["fields"][k] for k in ("kind", "reach", "scopes")]' <<<"$(programs_doc show "$console")") == "['console', None, 'read,admin']" ]]; rc_is 'a console is asked for by name, with no reach' 0 "$?"
+    [[ $(json_at '[d["records"][0]["fields"][k] for k in ("type", "reach", "scopes")]' <<<"$(programs_doc show "$console")") == "['console', None, 'read,admin']" ]]; rc_is 'a console is asked for by name, with no reach' 0 "$?"
     out=$(mgr programs add Shop); rc_is 'a name twice' 1 "$?"
     has 'is refused by the core' 'Not changed' "$out"
     out=$(mgr programs add Other --kind console --reach own); rc_is 'a console with a reach' 1 "$?"
@@ -13104,11 +13104,11 @@ test_programs_screen_and_its_wizard() {
     has 'and offers to open it' '2  Off: no program can connect' "$out"
     has 'Enter keeps it' 'Nothing changed.' "$out"
     has 'the list shows it' 'service | active | scopes read,manage | reach own' "$out"
-    [[ $(json_at 'd["records"][0]["fields"]["kind"]' <<<"$(programs_doc show Shop)") == service ]]; rc_is 'it is made' 0 "$?"
+    [[ $(json_at 'd["records"][0]["fields"]["type"]' <<<"$(programs_doc show Shop)") == service ]]; rc_is 'it is made' 0 "$?"
     out=$(menu '7\n9\n2\nDesk\n2\n2\nread\n\n0\n0\n0\n')
     has 'the kind is chosen' '2  Console: managers sign in through it' "$out"
     has 'each scope is explained' 'admin: manage persons, programs and backups' "$out"
-    [[ $(json_at '[d["records"][0]["fields"][k] for k in ("kind", "scopes")]' <<<"$(programs_doc show Desk)") == "['console', 'read']" ]]; rc_is 'a console with its scopes' 0 "$?"
+    [[ $(json_at '[d["records"][0]["fields"][k] for k in ("type", "scopes")]' <<<"$(programs_doc show Desk)") == "['console', 'read']" ]]; rc_is 'a console with its scopes' 0 "$?"
     out=$(menu '7\n9\n2\nBot\n2\n\n\n2\n100\n\n0\n0\n0\n')
     [[ $(json_at '[d["records"][0]["fields"][k] for k in ("scopes", "reach", "max_users")]' <<<"$(programs_doc show Bot)") == "['read,manage', 'all', '100']" ]]; rc_is 'a service with its reach and cap' 0 "$?"
     out=$(menu '7\n9\n3\n0\n0\n0\n0\n')

@@ -83,7 +83,7 @@ var Kinds = map[string][]string{
 	// taken from a program. The key
 	// is never written on fd 3, whose records go through a file: lib/darban/programs.sh keeps it in memory and hands it
 	// to darban-core cli result through a pipe.
-	"program":         {"id", "kind", "state", "scopes", "reach?", "max_users?", "created", "name", "active_users?"},
+	"program":         {"id", "type", "state", "scopes", "reach?", "max_users?", "created", "name", "active_users?"},
 	"program_key":     {"program", "key"},
 	"ssh_key":         {"program", "type", "bits", "fingerprint", "added"},
 	"program_removed": {"id"},

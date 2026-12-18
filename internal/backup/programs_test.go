@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -109,8 +110,11 @@ func TestTheProgramsRoundTrip(t *testing.T) {
 	if _, _, err := check(t, damaged); err == nil || !strings.Contains(err.Error(), "darban/programs is not valid data") {
 		t.Errorf("programs that are not valid: %v", err)
 	}
-	newer := changed(t, good, true, func(ms []tarMember) []tarMember { return ms })
-	members := readTar(t, newer)
+	// The manifest as pack wrote it, indented, with only the version of the programs changed.
+	members := readTar(t, good)
+	if !strings.Contains(string(members[0].data), `"programs": 1`) {
+		t.Fatalf("the manifest holds no programs of version 1: %s", members[0].data)
+	}
 	members[0].data = []byte(strings.Replace(string(members[0].data), `"programs": 1`, `"programs": 2`, 1))
 	if _, _, err := check(t, writeTar(t, members)); err == nil || !strings.Contains(err.Error(), "programs of version 2") {
 		t.Errorf("programs of a version this one does not know: %v", err)
@@ -163,7 +167,7 @@ func TestABuildOfFormat6RefusesABackupWithPrograms(t *testing.T) {
 		t.Fatal(err)
 	}
 	var whole map[string]any
-	if err := strictjson.Decode(data, &whole); err != nil {
+	if err := json.Unmarshal(data, &whole); err != nil {
 		t.Fatal(err)
 	}
 	stores, err := encode(whole["stores"], false)
