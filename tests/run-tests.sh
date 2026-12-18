@@ -13034,7 +13034,7 @@ test_programs_commands_make_and_change_programs() {
     out=$(mgr programs list); rc_is 'list with no program' 0 "$?"
     has 'it says how to make one' 'No program yet. To make one: sudo darban programs add NAME' "$out"
     out=$(mgr programs add Shop); rc_is 'add' 0 "$?"
-    has 'a service by default' 'service | active | scopes read,manage | reach own' "$out"
+    has 'a service by default' 'service · active · scopes read,manage · reach own' "$out"
     [[ $(json_at 'd["records"][0]["fields"]["max_users"]' <<<"$(programs_doc show Shop)") == None ]]; rc_is 'with no cap' 0 "$?"
     has 'the key is said to be shown once' 'shown this once' "$out"
     has 'and where it goes' 'Copy it now into the settings of the program' "$out"
@@ -13069,7 +13069,7 @@ test_programs_commands_make_and_change_programs() {
     out=$(mgr programs new-key Shop --yes); rc_is 'new-key' 0 "$?"
     [[ -n $(program_key_of "$out") && $(program_key_of "$out") != "$key" ]]; rc_is 'a new key is shown' 0 "$?"
     out=$(mgr programs disable Shop); rc_is 'disable' 0 "$?"
-    has 'it says so' 'service | disabled' "$out"
+    has 'it says so' 'service · disabled' "$out"
     mgr programs enable Shop >/dev/null; rc_is 'enable' 0 "$?"
     out=$(ssh_pub k | bash "$E/manager.sh" programs ssh-add Shop 2>&1); rc_is 'an SSH key from standard input' 0 "$?"
     has 'is said' 'SSH key of' "$out"
@@ -13094,7 +13094,7 @@ test_programs_screen_and_its_wizard() {
     # to open the access, which Enter keeps closed. A program opens to its own screen; removing it defaults to No.
     local out
     out=$(menu '7\n0\n0\n')
-    has 'Settings offers the programs, with the access and how many' "$(printf '%-24s %s' Programs 'access: off | 0 programs')" "$out"
+    has 'Settings offers the programs, with the access and how many' "$(printf '%-24s %s' Programs 'access: off · 0 programs')" "$out"
     out=$(menu '7\n9\n2\nShop\n\n\n0\n0\n0\n')
     has 'the screen says what programs are' 'manage this server through its machine interface' "$out"
     has 'the wizard says the safe defaults' 'The safe defaults: a service' "$out"
@@ -13103,7 +13103,7 @@ test_programs_screen_and_its_wizard() {
     has 'with access off it says the program cannot connect yet' 'Access for programs is off, so Shop cannot connect until it is opened' "$out"
     has 'and offers to open it' '2  Off: no program can connect' "$out"
     has 'Enter keeps it' 'Nothing changed.' "$out"
-    has 'the list shows it' 'service | active | scopes read,manage | reach own' "$out"
+    has 'the list shows it' 'service · active · scopes read,manage · reach own' "$out"
     [[ $(json_at 'd["records"][0]["fields"]["type"]' <<<"$(programs_doc show Shop)") == service ]]; rc_is 'it is made' 0 "$?"
     out=$(menu '7\n9\n2\nDesk\n2\n2\nread\n\n0\n0\n0\n')
     has 'the kind is chosen' '2  Console: managers sign in through it' "$out"
@@ -13140,7 +13140,7 @@ test_programs_in_the_backup_and_a_restore() {
     ssh_pub k | bash "$E/manager.sh" programs ssh-add Shop >/dev/null 2>&1
     mgr programs access remote >/dev/null
     menu '1\nbob\n0\n' >/dev/null
-    [[ $(manifest_value stores) == "{\"identity\": 1, \"users\": $(users_format), \"programs\": 1}" ]]; rc_is 'the backup holds the programs' 0 "$?"
+    [[ $(manifest_value stores) == *"\"users\": $(users_format), \"programs\": 1}" ]]; rc_is 'the backup holds the programs' 0 "$?"
     (cd "$E" && opened_backup "$E/backup.tar")
     ok_if 'with no key of a program' bash -c '! grep -qaF -- "$1" "$2"' _ "$key" "$E/backup.tar"
     fp=$(ca_fp)

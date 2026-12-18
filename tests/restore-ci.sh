@@ -67,7 +67,7 @@ example=$(mktemp --suffix=.py)
 install -m 0644 docs/examples/darban_program.py "$example"
 program_made() {
     # program_made <name> [<option>...]: makes a program with darban programs add --json; prints its ID and its key.
-    darban --json programs add "$@" | python3 -I -c 'import json, sys
+    darban programs add "$@" --json | python3 -I -c 'import json, sys
 records = json.load(sys.stdin)["records"]
 print(next(r["fields"]["id"] for r in records if r["kind"] == "program"),
       next(r["fields"]["key"] for r in records if r["kind"] == "program_key"))'
