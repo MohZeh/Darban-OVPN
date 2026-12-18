@@ -51,7 +51,8 @@ access_group_make() {
     groupadd --system -- "$DARBAN_API_NAME" >/dev/null 2>&1 || { fail "The group $DARBAN_API_NAME could not be made."; return 1; }
     ACCESS_MADE_GROUP=1
     gid=$(getent group "$DARBAN_API_NAME" 2>/dev/null | cut -d: -f3) || gid=''
-    if [[ ! $gid =~ ^[0-9]+$ ]] || ! (umask 077; printf '%s\n' "$gid" >"$DARBAN_API_MARK"); then
+    if [[ ! $gid =~ ^[0-9]+$ ]] || ! mkdir -p -- "${DARBAN_API_MARK%/*}" \
+        || ! (umask 077; printf '%s\n' "$gid" >"$DARBAN_API_MARK"); then
         groupdel -- "$DARBAN_API_NAME" >/dev/null 2>&1 || true
         ACCESS_MADE_GROUP=0
         fail "The group $DARBAN_API_NAME could not be marked as this tool's, so it was removed again."
@@ -171,13 +172,26 @@ access_sshd_matches() {
     done
     return 1
 }
+access_sshd_config() {
+    # access_sshd_config: sshd -T for darban-api. sshd refuses to say anything without its privilege separation folder,
+    # which the unit of ssh makes only when it starts: with ssh.socket, as on Ubuntu 24.04, that is at the first
+    # connection. The folder is made as that unit makes it, empty, root's and 0755.
+    local out
+    if out=$(sshd -T -C "user=$DARBAN_API_NAME,host=localhost,addr=127.0.0.1" 2>&1); then printf '%s\n' "$out"; return 0; fi
+    if [[ $out == *'privilege separation directory'* ]] && install -d -m 0755 /run/sshd 2>/dev/null; then
+        sshd -T -C "user=$DARBAN_API_NAME,host=localhost,addr=127.0.0.1" 2>&1
+        return
+    fi
+    printf '%s\n' "$out"
+    return 1
+}
 access_sshd_allows() {
     # access_sshd_allows: 0 when sshd, as configured now, would let darban-api sign in with a key of authorized_keys. Says
     # each reason it would not, as a bad check.
     local config value found=0 bad=0
     local -a list=()
-    if ! config=$(sshd -T -C "user=$DARBAN_API_NAME,host=localhost,addr=127.0.0.1" 2>/dev/null); then
-        check bad "sshd cannot say how it is configured, so a program on another server may not get in $S_ARROW sudo sshd -t"
+    if ! config=$(access_sshd_config 2>&1); then
+        check bad "sshd cannot say how it is configured (${config%%$'\n'*}), so a program on another server may not get in $S_ARROW sudo sshd -t"
         return 1
     fi
     value=$(access_sshd_words pubkeyauthentication "$config")

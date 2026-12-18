@@ -189,8 +189,14 @@ name=\${*: -1}; grep -q "^\$name:" "$E/passwd" || exit 6
 sed -i "/^\$name:/d" "$E/passwd" "$E/group"
 STUB
 printf '#!/usr/bin/env bash\necho "usermod $*" >> "$STUB_LOG"\nexit 0\n' > "$E/bin/usermod"
-printf '#!/usr/bin/env bash\necho "pkill $*" >> "$STUB_LOG"\nexit 1\n' > "$E/bin/pkill"
-printf '#!/usr/bin/env bash\nexit 1\n' > "$E/bin/pgrep"
+# pkill and pgrep: only the account darban-api is a stand-in; every other call, as the tests that kill a process of
+# their own make, goes to the real one.
+for tool in pkill pgrep; do
+    real=/usr/bin/$tool; [[ -x $real ]] || real=/bin/$tool
+    # shellcheck disable=SC2016 # the text of the stub, expanded when it runs
+    if [[ $tool == pkill ]]; then fake='echo "pkill $*" >> "$STUB_LOG"; exit 1'; else fake='exit 1'; fi
+    printf '#!/usr/bin/env bash\ncase " $* " in *" darban-api "*) %s ;; esac\nexec %s "$@"\n' "$fake" "$real" > "$E/bin/$tool"
+done
 # sshd -T: FAKE_SSHD_T, or a configuration that lets darban-api in.
 cat > "$E/bin/sshd" <<'STUB'
 #!/usr/bin/env bash

@@ -1731,7 +1731,17 @@ remote=$(awk -F '\t' '$1 == "program" {print $2}' <<<"$api_made")
 darban status >"$LOG/remote-status.log" 2>&1 || true
 grep -F 'sshd lets darban-api in with the keys of the programs' "$LOG/remote-status.log" >/dev/null || { echo 'FAIL: Diagnostics do not say sshd lets darban-api in.'; grep -A8 'Programs' "$LOG/remote-status.log"; exit 1; }
 ssh_opts=(-i "$LOG/shop-ssh" -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=10)
-remote_ssh() { timeout 30 ssh "${ssh_opts[@]}" "$@" darban-api@127.0.0.1; }
+remote_ssh() {
+    # remote_ssh [OPTION...] [COMMAND...]: ssh as darban-api with the program's key. The options go before the address,
+    # and what follows them is the command the client asks for.
+    local -a opts=()
+    while [[ ${1:-} == -* ]]; do
+        opts+=("$1")
+        if [[ $1 == -[oRL] ]]; then opts+=("$2"); shift; fi
+        shift
+    done
+    timeout 30 ssh "${ssh_opts[@]}" "${opts[@]}" darban-api@127.0.0.1 "$@"
+}
 out=$(printf '{"program":{"key":"%s"},"verb":"users.create","params":{"name":"sshshop","duration":30}}' "$remote_key" | remote_ssh)
 # Exactly one JSON document: no banner and no message of the day around it.
 python3 -I -c 'import json, sys; json.loads(sys.stdin.read())' <<<"$out" || { echo "FAIL: over SSH the output is not one JSON document: $out"; exit 1; }
