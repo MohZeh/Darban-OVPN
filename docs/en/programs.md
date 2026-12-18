@@ -1,0 +1,208 @@
+# Programs
+
+A program is software that manages this server for you: a web panel, a Telegram bot, a shop that sells VPN accounts. It
+talks to the server through its machine interface, with a key of its own, and does only what you allow it.
+
+The first part is for you, the owner of the server. The second part, [for the writer of a program](#for-the-writer-of-a-program),
+is for whoever writes the program.
+
+## For the owner
+
+### What a program is, and the two kinds
+
+Every program has a name, a key, and a list of what it may do. Nothing can connect until you open access and make a
+program.
+
+- **A service** acts for itself: a shop makes a user when someone pays, a bot tells a user how many days are left. By
+  default it sees and changes only the users it made itself, and you can cap how many it may have.
+- **A console** does nothing for itself: people sign in through it with their own password, such as a web panel where you
+  and your helpers work. Each person does only what their role allows.
+
+When you are not sure, make a service: it is the safe default.
+
+Everything below can be done in the menu too: **Settings > Programs** (`sudo darban`, then 7, then 9).
+
+### 1. Open access
+
+After an install, no program can connect. Choose how programs reach the server:
+
+```bash
+sudo darban programs access local      # the program runs on this server
+sudo darban programs access remote     # the program runs on another server, over SSH
+```
+
+`remote` also lets programs on this server in. `sudo darban programs access off` closes it again.
+
+### 2. Make the program and keep its key
+
+```bash
+sudo darban programs add Shop
+```
+
+This makes a service that may read and manage users (the scopes `read` and `manage`), reaches only its own users, and has
+no cap. The key is printed once, like this:
+
+```text
+The key of Shop, shown this once:
+drbp_...
+```
+
+Copy it now into the settings of the program, and keep it as secret as a password. The server keeps a hash of it, never the
+key, and can never show it again. It is not in any log or backup either.
+
+To choose something else, give it when you make the program:
+
+```bash
+sudo darban programs add Panel --kind console --scopes read,manage,settings
+sudo darban programs add Bot --scopes read --reach all --max-users 100
+```
+
+The scopes are `read` (see users and the state of the server), `manage` (make and change users), `settings`,
+`network` and `admin`. Give only what the program needs.
+
+### 3a. A program on this server
+
+The program runs as an account of this server. Put that account in the group `darban-api`, and restart the program:
+
+```bash
+sudo usermod -aG darban-api ACCOUNT
+```
+
+It then connects to the socket `/run/darban/api.sock`.
+
+### 3b. A program on another server
+
+1. Open access with `remote` (step 1).
+2. On the program's server, make an SSH key for it, and send yourself its public line (the file that ends in `.pub`):
+
+   ```bash
+   ssh-keygen -t ed25519 -f ~/.ssh/darban_program
+   cat ~/.ssh/darban_program.pub
+   ```
+
+3. On this server, give that line to the program:
+
+   ```bash
+   echo 'ssh-ed25519 AAAA... shop@server' | sudo darban programs ssh-add Shop
+   ```
+
+4. The program connects with `ssh darban-api@SERVER`, and sends its request on standard input. That key runs the
+   machine interface and nothing else: no shell, no files, no forwarding.
+
+`sudo darban programs ssh-list Shop` shows its SSH keys, and `sudo darban programs ssh-remove Shop FINGERPRINT` removes one.
+
+### The cap on users
+
+A service with a cap may have at most that many active users. Past it, the program gets the answer `user_limit_reached`,
+and no user or certificate is made. Change it at any time:
+
+```bash
+sudo darban programs set-access Shop --max-users 50
+```
+
+`--max-users 0` takes the cap away. `sudo darban programs show Shop` says how many active users it has now.
+
+### A key that leaked
+
+Make a new key. The old one stops working at once, so put the new one in the program straight away:
+
+```bash
+sudo darban programs new-key Shop --yes
+```
+
+### Disable or remove a program
+
+```bash
+sudo darban programs disable Shop      # refused until you enable it again; nothing is lost
+sudo darban programs enable Shop
+sudo darban programs remove Shop --yes
+```
+
+Removing is for good: its key and its SSH keys are refused from then on. The users a service made stay, and go on
+connecting, as the server's own. Everyone signed in through a removed console is signed out.
+
+### What `darban status` checks
+
+`sudo darban status` has a part for programs. It says whether the socket is listening with the right owner and mode, whether
+the group `darban-api` is there, and, when access is `remote`, whether sshd lets the account `darban-api` in with the
+keys of the programs, and whether its key file holds exactly those keys. Each problem comes with the command that fixes it.
+
+### Backups
+
+A backup holds the programs, with the hash of their keys, their SSH keys and their settings, and never a key itself. A
+restore puts them back, signs out everyone signed in through a console, and writes the SSH keys again when access is
+`remote`. The users of a service stay its own. A backup made before programs existed leaves this server's programs as they are.
+
+## For the writer of a program
+
+The program sends one request, a JSON document, and reads one answer, a JSON document. One request per connection.
+
+- **On the server itself:** connect to the Unix socket `/run/darban/api.sock`, write the request, close your writing side,
+  and read the answer to the end.
+- **From another server:** run `ssh darban-api@SERVER` with the program's SSH key, write the request on its standard input,
+  close it, and read the answer from its standard output.
+
+### The request
+
+```json
+{
+  "verb": "users.create",
+  "request_id": "7d0f6c1e-order-1001",
+  "program": {"key": "drbp_..."},
+  "params": {"name": "alice", "duration": 30, "reference": "order-1001"}
+}
+```
+
+- `verb` is what to do, such as `users.create`, `users.get`, `users.list` or `users.add_days`.
+- `program` holds the key, in every request. Read it from a file or an environment variable, never from the command line,
+  and never write it to your logs.
+- `params` are the details of the verb.
+- `request_id` and `reference` are below.
+
+### The answer
+
+```json
+{"request_id": "7d0f6c1e-order-1001", "status": "ok", "result": {"id": "...", "name": "alice"}}
+```
+
+`status` is `ok`, `partial` (part of it was done; `partial` says which) or `failed`. A failed answer has `error`, a
+name to act on, `code`, a number to search for, and `detail`, words for a person:
+
+| `error` | What it means | What to do |
+| --- | --- | --- |
+| `program_refused` | The key is wrong, or the program is disabled or removed. | Stop, and tell the owner. |
+| `program_not_allowed` | The program may not do this verb. | Ask the owner for the scope. |
+| `invalid` | Something in the request is wrong. | Fix the request; sending it again does not help. |
+| `not_found` | No such user, or not one this program reaches. | Check the ID. |
+| `user_limit_reached` | The program has as many active users as its cap. | Tell your customer; ask the owner to raise the cap. |
+| `conflict` | Something changed it in the meantime. | Read it again, then decide. |
+| `request_pending` | The same `request_id` is still running. | Wait the seconds in `until`, then ask again. |
+| `request_id_used` | That `request_id` was used for another request. | Use a new one. |
+| `core_unavailable` | The server is busy or restarting. | Wait a little and send it again. |
+
+### `request_id` and `reference`
+
+Networks break. The program cannot always know if a request arrived. Two things make a retry safe:
+
+- **`request_id`** is your ID of one request, up to 64 letters, digits and `. _ : -`. Send it again with the very same
+  request after a timeout, and the server answers what it did the first time, without doing it twice. It is kept for 24
+  hours. Use a new one for each new request.
+- **`reference`** is your ID of the thing you sell, such as an order number, on `users.create`. A second `users.create`
+  with the same `reference` answers with the user the first one made, even days later and with another `request_id`. So a
+  customer who pays once gets one user, whatever happens in between.
+
+Send a `request_id` with every request that changes something, and a `reference` with every `users.create` that comes from
+an order.
+
+### A full example
+
+[docs/examples/darban_program.py](../examples/darban_program.py) is a complete program in Python, with the standard
+library only. It makes a user with a `reference`, asks again and gets the same user, and says plainly when the cap is
+reached. The tests of this project run that very file against a real server, through the socket and over SSH.
+
+```bash
+DARBAN_PROGRAM_KEY=drbp_... python3 darban_program.py --name alice --reference order-1001
+DARBAN_PROGRAM_KEY=drbp_... python3 darban_program.py --ssh darban-api@SERVER --ssh-identity ~/.ssh/darban_program --name alice --reference order-1001
+```
+
+The whole list of verbs and their params is in [the machine interface](../../api/v1/README.md).

@@ -202,10 +202,12 @@ sudo darban programs access off        # no program connects
 ```
 
 - **`local`** starts the socket `/run/darban/api.sock`. A program on this server connects as an account of the group `darban-api`: `sudo usermod -aG darban-api ACCOUNT`.
-- **`remote`** also makes the SSH account `darban-api`. A program on another server signs in as it with an SSH key that you give that program: `sudo /usr/local/lib/darban/darban-core programs ssh-add --id PROGRAM < key.pub`. The key runs the machine interface and nothing else: no shell, no files, no forwarding. Your `sshd_config` is not changed; `darban status` says if it keeps the account out.
+- **`remote`** also makes the SSH account `darban-api`. A program on another server signs in as it with an SSH key that you give that program: `sudo darban programs ssh-add PROGRAM < key.pub`. The key runs the machine interface and nothing else: no shell, no files, no forwarding. Your `sshd_config` is not changed; `darban status` says if it keeps the account out.
 - **`off`** stops the socket and removes the SSH account. A request under way finishes, and no job stops. The group stays, with the accounts you put in it.
 
 Only root changes it. An update keeps it as it is; `darban uninstall` removes all of it. A unit, group or account named `darban-api` that this tool did not make is never taken over: the command says so and changes nothing.
+
+The programs themselves are made and changed in the menu, **Settings > Programs**, or with `sudo darban programs add NAME`, `show`, `set-access`, `new-key`, `disable`, `enable`, `remove`, `ssh-add`, `ssh-list` and `ssh-remove`. The key of a program is shown once. [Programs](programs.md) goes through it step by step.
 
 ## All commands
 
@@ -221,6 +223,7 @@ sudo darban expiring       # what expires soon
 sudo darban job ...        # long-running jobs (see above)
 sudo darban settings ...   # a change that stays only when confirmed (see above)
 sudo darban programs access [off|local|remote]   # which programs can connect (see above)
+sudo darban programs list  # the programs, and what each may do (add, show, remove and more: see programs.md)
 sudo darban connected      # clients connected right now
 sudo darban status         # diagnostics checklist
 sudo darban repair-crl     # publish a fresh blocklist and finish a revocation
