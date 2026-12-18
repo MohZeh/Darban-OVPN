@@ -105,7 +105,8 @@ age -d -i "$LOG/owner.key" -o "$LOG/backup.tar" "$archive"
 tar -tf "$LOG/backup.tar" | tee "$LOG/members.log"
 grep -qx 'pki/private/ca.key' "$LOG/members.log"
 if grep -q 'nat.nft\|backup.conf\|\.ovpn$' "$LOG/members.log"; then echo 'FAIL: the backup holds a file outside its list.'; exit 1; fi
-python3 -c 'import json, sys; m = json.load(open(sys.argv[1])); assert m["schema"] == 1 and m["clients"] == {"valid": 2, "revoked": 1}, m' "${archive%.tar.age}.manifest.json"
+# a1, and shopper, the user the example of the guides made for the service above; b1 is revoked.
+python3 -c 'import json, sys; m = json.load(open(sys.argv[1])); assert m["schema"] == 1 and m["clients"] == {"valid": 3, "revoked": 1}, m' "${archive%.tar.age}.manifest.json"
 echo 'PASS: Backup now makes an archive only the owner can open, with the closed list and a manifest.'
 
 # #134: the backup holds the programs and no key of one. Restored on this same server, after the service was removed,
