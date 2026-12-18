@@ -18,8 +18,9 @@ const DefaultIdentity = "/var/lib/darban/identity.json"
 
 // Usage is the part of darban-core's usage about programs.
 const Usage = `
-darban-core programs COMMAND [options] [--identity FILE]: the programs that use the machine interface, for root on this
-server (docs/design/program-access.md). They are kept in programs.json beside FILE (` + DefaultIdentity + `).
+darban-core programs COMMAND [options] [--identity FILE] [--keys KEYFILE]: the programs that use the machine interface,
+for root on this server (docs/design/program-access.md). They are kept in programs.json beside FILE
+(` + DefaultIdentity + `), and their SSH keys are written to KEYFILE (` + DefaultAuthorizedKeys + `).
   list                   prints "program ID KIND STATE SCOPES REACH MAX_USERS CREATED NAME" for each: KIND service or
                          console, STATE active or disabled, SCOPES as read,manage, REACH own, all or "-", MAX_USERS
                          the most active users a service may have or "-" for no cap
@@ -32,6 +33,19 @@ server (docs/design/program-access.md). They are kept in programs.json beside FI
   disable --id ID
   enable --id ID
   remove --id ID         its users stay, as the server's own (darban-core users list --program ID)
+  ssh-add --id ID        gives the program the SSH public key on standard input, one line as a .pub file holds it:
+                         ed25519, ed25519-sk, ecdsa, ecdsa-sk, or RSA from 3072 bits; no options; the comment is
+                         dropped. Prints "ssh PROGRAM TYPE BITS FINGERPRINT ADDED". A key is one program's only
+  ssh-remove --id ID --fingerprint SHA256:...
+  ssh-list [--id ID]     prints that line for each SSH key, of every program or of one
+  ssh-sync               writes authorized_keys of darban-api again from the programs: only while the access is
+                         remote (darban programs access remote), or it is "ERROR" with exit status 1
+  ssh-check              exit status 0 when authorized_keys of darban-api is what the programs give, 1 when it is not
+                         or the access is not remote
+The SSH keys are root's alone, with no verb of the interface: a key is a way into the server. Each key of a program that
+is not disabled may run "` + ConnectCommand + `" as darban-api, and nothing else. A change of
+a program writes authorized_keys again; when that fails the change holds, and the command says so and exits with
+status 1.
 SCOPE is read, manage, settings, network or admin. A service has a reach; a console has none, and has the scope read.
 Disabling or removing a console, or giving it a new key, ends the sessions opened through it; when they could not be
 ended the change holds, and the command says so and exits with status 1. A store that cannot be read is
@@ -42,17 +56,18 @@ status 4.
 var errUsage = errors.New("usage")
 
 // Run is darban-core programs. open is the store beside the identity directory at a path, with the sessions it ends
-// (auth.Programs).
-func Run(args []string, stdout, stderr io.Writer, open func(identityFile string) *Store) int {
-	err := run(args, stdout, open)
+// (auth.Programs). ssh-add reads its key from stdin.
+func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, open func(identityFile string) *Store) int {
+	err := run(args, stdin, stdout, open)
 	switch {
 	case err == nil:
 		return 0
 	case errors.Is(err, errUsage):
 		fmt.Fprint(stderr, Usage)
 		return 2
-	// The change is saved, so this is no damage of the programs, whatever kept the sessions from ending.
-	case errors.Is(err, ErrSessions):
+	// The change is saved, so this is no damage of the programs, whatever kept the sessions from ending or the keys from
+	// being written.
+	case errors.Is(err, ErrSessions), errors.Is(err, ErrSSHKeys), errors.Is(err, ErrNoAccount), errors.Is(err, errStale):
 	case errors.Is(err, ledger.ErrDamaged):
 		fmt.Fprintf(stderr, "ERROR: %s\n", err)
 		return 3
@@ -74,9 +89,18 @@ var options = map[string][2][]string{
 	"disable":    {{"id"}, nil},
 	"enable":     {{"id"}, nil},
 	"remove":     {{"id"}, nil},
+	"ssh-add":    {{"id"}, nil},
+	"ssh-remove": {{"id", "fingerprint"}, nil},
+	"ssh-list":   {nil, {"id"}},
+	"ssh-sync":   {nil, nil},
+	"ssh-check":  {nil, nil},
 }
 
-func run(args []string, stdout io.Writer, open func(string) *Store) error {
+// errStale is authorized_keys that is not what the programs give.
+var errStale = errors.New("authorized_keys of darban-api is not what the programs give: darban programs access remote " +
+	"writes it again")
+
+func run(args []string, stdin io.Reader, stdout io.Writer, open func(string) *Store) error {
 	if len(args) == 0 {
 		return errUsage
 	}
@@ -87,6 +111,7 @@ func run(args []string, stdout io.Writer, open func(string) *Store) error {
 	flags := flag.NewFlagSet("programs", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	file := flags.String("identity", DefaultIdentity, "")
+	keys := flags.String("keys", DefaultAuthorizedKeys, "")
 	values := map[string]*string{}
 	for _, names := range takes {
 		for _, name := range names {
@@ -108,6 +133,7 @@ func run(args []string, stdout io.Writer, open func(string) *Store) error {
 		return ""
 	}
 	store, root := open(*file), identity.Request{Channel: identity.Root}
+	store.AuthorizedKeys = *keys
 	w := records.NewWriter(stdout)
 	line := func(p identity.Program) {
 		state, reach := "active", string(p.Reach)
@@ -162,9 +188,43 @@ func run(args []string, stdout io.Writer, open func(string) *Store) error {
 		p, err = store.Enable(root, o("id"))
 	case "remove":
 		return store.Remove(root, o("id"))
+	case "ssh-add":
+		text, rerr := io.ReadAll(io.LimitReader(stdin, MaxSSHKeyText+1))
+		if rerr != nil {
+			return rerr
+		}
+		var k SSHKey
+		if _, k, err = store.AddSSHKey(root, o("id"), string(text)); !saved(err) {
+			return err
+		}
+		sshLine(w, k)
+		if werr := w.Flush(); werr != nil {
+			return werr
+		}
+		return err
+	case "ssh-remove":
+		_, err = store.RemoveSSHKey(root, o("id"), o("fingerprint"))
+		return err
+	case "ssh-list":
+		keys, err := store.SSHKeys(root, o("id"))
+		if err != nil {
+			return err
+		}
+		for _, k := range keys {
+			sshLine(w, k)
+		}
+		return w.Flush()
+	case "ssh-sync":
+		return store.WriteSSHKeys()
+	case "ssh-check":
+		current, err := store.SSHKeysCurrent()
+		if err == nil && !current {
+			err = errStale
+		}
+		return err
 	}
-	// With ErrSessions the change is saved: the new key is given, or it would be lost.
-	if err != nil && !errors.Is(err, ErrSessions) {
+	// With ErrSessions or ErrSSHKeys the change is saved: the new key is given, or it would be lost.
+	if !saved(err) && !errors.Is(err, ErrSessions) {
 		return err
 	}
 	line(p)
@@ -183,4 +243,8 @@ func scopesOf(text string) []identity.Scope {
 		out = append(out, identity.Scope(sc))
 	}
 	return out
+}
+
+func sshLine(w *records.Writer, k SSHKey) {
+	w.Write("ssh", k.Program, k.Type, strconv.Itoa(k.Bits), k.Fingerprint, strconv.FormatInt(k.Added, 10))
 }

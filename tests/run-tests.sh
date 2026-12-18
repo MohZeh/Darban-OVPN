@@ -12789,6 +12789,149 @@ test_g18_update_list_says_what_the_last_check_found() {
     api_run update list --json >/dev/null; rc_is 'an unfinished restore does not stop it' 0 "$?"
     ok_if 'and is left as it is' grep -q '^state=swapping$' "$E/varlib/restore.journal"
 }
+
+# ---------- #134: the ways in of programs ----------
+access_units() { mkdir -p "$E/units"; cp "$REPO/systemd/darban-api.socket" "$REPO/systemd/darban-api@.service" "$E/units/"; }
+# The JSON document alone, on standard output: what the command says goes to standard error.
+access_doc() { bash "$E/manager.sh" programs access "$@" --json 2>/dev/null </dev/null; }
+access_json() { json_at 'd["records"][0]["fields"]["state"]' <<<"$(access_doc)"; }
+test_programs_access_opens_and_closes() {
+    # Off after an install; local is the socket and its group; remote adds the SSH account with root's home and its keys;
+    # going back closes what it opened, and the group stays with its members.
+    local out made id keys=$E/api-home/.ssh/authorized_keys core=$E/lib/darban-core
+    access_units
+    out=$(mgr programs access); rc_is 'it says what the access is' 0 "$?"
+    has 'off after an install' 'Access for programs is off' "$out"
+    [[ $(access_json) == off ]]; rc_is 'and in JSON' 0 "$?"
+    ok_if 'no group is made by looking' test ! -s "$E/group"
+    out=$(mgr programs access local); rc_is 'local' 0 "$?"
+    has 'it says what local lets in' 'Access for programs is local' "$out"
+    [[ $(access_json) == local ]]; rc_is 'local, read from the system' 0 "$?"
+    ok_if 'the group is there' grep -q '^darban-api:x:990:' "$E/group"
+    [[ $(cat "$E/varlib/api-group") == 990 ]]; rc_is 'marked as this tool'"'"'s by its GID' 0 "$?"
+    ok_if 'no account for local' test ! -s "$E/passwd"
+    grep -q 'systemctl enable --now darban-api.socket' "$STUB_LOG"; rc_is 'the socket is started' 0 "$?"
+    grep -q 'programs access: off -> local' "$STUB_LOG"; rc_is 'and audited' 0 "$?"
+    made=$("$core" programs add --identity "$E/varlib/identity.json" --name Shop --kind service --scopes read --reach own)
+    id=$(awk -F '\t' '$1 == "program" {print $2}' <<<"$made")
+    printf 'ssh-ed25519 %s shop@elsewhere\n' "$(printf '\0\0\0\vssh-ed25519\0\0\0 %s' "$(head -c 32 /dev/zero | tr '\0' 'k')" | base64 -w0)" \
+        | "$core" programs ssh-add --identity "$E/varlib/identity.json" --keys "$keys" --id "$id" >/dev/null
+    rc_is 'a key is given to a program' 0 "$?"
+    out=$(mgr programs access remote); rc_is 'remote' 0 "$?"
+    [[ $(access_json) == remote ]]; rc_is 'remote, read from the system' 0 "$?"
+    ok_if 'the account is there' grep -q "^darban-api:x:991:990:Darban machine interface:$E/api-home:/bin/sh\$" "$E/passwd"
+    grep -q "usermod -p \* -- darban-api" "$STUB_LOG"; rc_is 'its password opens nothing, and is not "locked"' 0 "$?"
+    grep -q "^restrict,command=\"/usr/local/lib/darban/darban-core api --connect\" ssh-ed25519 .* program:$id\$" "$keys"; rc_is 'authorized_keys holds the key, for the one command' 0 "$?"
+    lacks 'without its comment' 'shop@elsewhere' "$(cat "$keys")"
+    "$core" programs disable --identity "$E/varlib/identity.json" --keys "$keys" --id "$id" >/dev/null
+    lacks 'a disabled program'"'"'s key is gone at once' "program:$id" "$(cat "$keys")"
+    out=$(mgr programs access local); rc_is 'back to local' 0 "$?"
+    ok_if 'the account is gone' test ! -s "$E/passwd"
+    ok_if 'with its home' test ! -e "$E/api-home"
+    ok_if 'the group stays, though userdel took it' grep -q '^darban-api:x:990:' "$E/group"
+    out=$(mgr programs access off); rc_is 'off' 0 "$?"
+    [[ $(access_json) == off ]]; rc_is 'off again' 0 "$?"
+    ok_if 'the group stays, with its members' grep -q '^darban-api:' "$E/group"
+    out=$(mgr programs access off); rc_is 'off twice changes nothing' 0 "$?"
+    out=$(mgr programs access sideways); rc_is 'a state that is not one' 2 "$?"
+    out=$(mgr programs access local remote); rc_is 'two states' 2 "$?"
+    out=$(api_run programs access local); rc_not0 'no request of the interface opens a way in' "$?"
+    [[ $(access_json) == off ]]; rc_is 'and it stays closed' 0 "$?"
+}
+test_programs_access_takes_over_nothing() {
+    # A group, an account or a unit of that name that this tool did not make stops it, and is left as it is.
+    local out
+    access_units
+    echo 'darban-api:x:500:alice' >> "$E/group"
+    out=$(mgr programs access local); rc_is 'a group of someone else' 1 "$?"
+    has 'it says so' 'A group darban-api is on this server that this tool did not make' "$out"
+    ok_if 'the group is left' grep -qx 'darban-api:x:500:alice' "$E/group"
+    [[ $(access_json) == off ]]; rc_is 'nothing is opened' 0 "$?"
+    : > "$E/group"
+    echo 'darban-api:x:700:700::/home/darban-api:/bin/bash' >> "$E/passwd"
+    out=$(mgr programs access remote); rc_is 'an account of someone else' 1 "$?"
+    has 'it says so' 'An account darban-api is on this server that this tool did not make' "$out"
+    out=$(mgr programs access off); rc_is 'not even to close' 1 "$?"
+    ok_if 'the account is left' grep -q '^darban-api:x:700:' "$E/passwd"
+    : > "$E/passwd"
+    printf '[Socket]\nListenStream=/tmp/x.sock\n' > "$E/units/darban-api.socket"
+    out=$(mgr programs access local); rc_is 'a unit of someone else' 1 "$?"
+    has 'it says so' 'was not installed by this tool' "$out"
+    ok_if 'and no group is made' test ! -s "$E/group"
+    rm -f "$E/units/darban-api.socket" "$E/units/darban-api@.service"
+    out=$(mgr programs access local); rc_is 'without the units' 1 "$?"
+    has 'it says how to get them' 'The units of the socket are not installed' "$out"
+}
+test_programs_access_undoes_a_step_that_fails() {
+    # Half done is undone: the access stays what it was, or the result says partial and what is left.
+    local out
+    access_units
+    out=$(FAKE_SOCKET_FAILS=1 mgr programs access local); rc_is 'a socket that does not start' 1 "$?"
+    has 'it says nothing changed' 'could not be started. Nothing was changed' "$out"
+    ok_if 'the group made for it goes again' test ! -s "$E/group"
+    out=$(FAKE_USERADD_FAILS=1 mgr programs access remote); rc_is 'an account that cannot be made' 1 "$?"
+    has 'it says the access stays' 'Access stays off' "$out"
+    [[ $(access_json) == off ]]; rc_is 'off, as it was' 0 "$?"
+    mgr programs access local >/dev/null
+    out=$(FAKE_USERADD_FAILS=1 mgr programs access remote); rc_is 'from local' 1 "$?"
+    [[ $(access_json) == local ]]; rc_is 'local, as it was' 0 "$?"
+    mgr programs access remote >/dev/null
+    out=$(FAKE_USERDEL_FAILS=1 access_doc off); rc_is 'an account that cannot be removed' 3 "$?"
+    [[ $(json_at 'd["status"] + " " + d["records"][0]["fields"]["what"]' <<<"$out") == 'partial access' ]]; rc_is 'is partial, and says which' 0 "$?"
+    has 'that the keys still sign in' 'its keys still sign in' "$out"
+    out=$(mgr programs access off); rc_is 'the same command again finishes it' 0 "$?"
+    ok_if 'the account is gone' test ! -s "$E/passwd"
+}
+test_programs_access_in_the_diagnostics() {
+    # Closed, one line; open, the socket, its group and for remote the key file and what sshd allows, each with what to do.
+    local out keys=$E/api-home/.ssh/authorized_keys
+    access_units
+    out=$(mgr status)
+    has 'closed is one line' 'Access for programs is off: no program can connect' "$out"
+    lacks 'and nothing else of it' 'darban-api.socket' "$out"
+    mgr programs access remote >/dev/null
+    out=$(mgr status)
+    has 'a socket that is not there' "$E/run/darban/api.sock is not there" "$out"
+    has 'sshd lets the account in' 'sshd lets darban-api in with the keys of the programs' "$out"
+    echo 'ssh-ed25519 AAAA stray' >> "$keys"
+    out=$(FAKE_SSHD_T='pubkeyauthentication yes\nallowusers alice bob@10.0.0.1\nauthorizedkeysfile /etc/ssh/keys/%u' mgr status)
+    has 'a key file changed by hand' 'is not what the programs give' "$out"
+    has 'AllowUsers without it' 'AllowUsers, and darban-api is not one' "$out"
+    has 'keys read elsewhere' 'sshd reads keys from /etc/ssh/keys/%u' "$out"
+    out=$(FAKE_SSHD_T='pubkeyauthentication no\ndenygroups darban-*\nauthorizedkeysfile .ssh/authorized_keys' mgr status)
+    has 'keys refused' 'PubkeyAuthentication no' "$out"
+    has 'a group refused' 'DenyGroups' "$out"
+}
+test_programs_access_goes_with_uninstall_and_an_older_version() {
+    # The uninstall removes the units, the account with its home, the group and its mark, and asks nothing new. Going back
+    # to a version without the socket closes the access first, and keeps the group.
+    local out lib=$E/fake-lib sbin=$E/fake-sbin backup=$E/backups-tool/20260101T000000
+    access_units
+    mgr programs access remote >/dev/null
+    mkdir -p "$backup/sbin" "$backup/lib" "$backup/units" "$E/sbin"
+    printf '#!/usr/bin/env bash\nDARBAN_VERSION=0.9.0\n' > "$backup/sbin/darban"
+    out=$(menu '9\n4\n1\n0\n0\n')
+    has 'going back says the access closes' 'has no socket for programs' "$out"
+    out=$(menu '9\n4\n2\n')
+    has 'it restores' 'Restored v0.9.0' "$out"
+    ok_if 'the account is gone' test ! -s "$E/passwd"
+    ok_if 'the units of the socket are gone' test ! -e "$E/units/darban-api.socket"
+    ok_if 'the group stays' grep -q '^darban-api:' "$E/group"
+    fresh
+    access_units
+    mgr programs access remote >/dev/null
+    mkdir -p "$lib" "$sbin"
+    : > "$sbin/darban"
+    sed -e "s#^LIB=.*#LIB=$lib#" -e "s#^SBIN=.*#SBIN=$sbin#" -e "s#^UNITS=.*#UNITS=$E/units#" \
+        -e 's/^\[\[ \$EUID == 0 \]\] .*/:/' "$REPO/setup/uninstall.sh" > "$E/lib/uninstall.sh"
+    out=$(bash "$E/lib/uninstall.sh" --yes 2>&1 </dev/null); rc_is 'uninstall succeeds' 0 "$?"
+    ok_if 'no account' test ! -s "$E/passwd"
+    ok_if 'no group' test ! -s "$E/group"
+    ok_if 'no mark' test ! -e "$E/varlib/api-group"
+    ok_if 'no home' test ! -e "$E/api-home"
+    ok_if 'no unit' test ! -e "$E/units/darban-api.socket" -a ! -e "$E/units/darban-api@.service"
+    grep -q "systemctl stop darban-api@\*.service" "$STUB_LOG"; rc_is 'the requests under way end' 0 "$?"
+}
 test_g18_an_update_is_a_job_of_the_version_that_was_offered() {
     local out job args=$E/get-args
     fake_release

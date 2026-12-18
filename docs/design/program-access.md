@@ -8,8 +8,8 @@ admission).
 
 No program exists until the owner makes one (H7). Issue [#134](https://github.com/MohZeh/Darban-VPN/issues/134) comes in
 four parts. The first says who a program is; the second says which users are its own, how many it may have, and how a request
-acts once. Later parts add the socket's units and an SSH account installed by the core, the menu, and the backup of
-`programs.json`.
+acts once; the third gives the two ways in, the socket and the SSH account, which the core installs, opens, checks and
+removes. A later part adds the menu and the backup of `programs.json`.
 
 ## What a program has
 
@@ -21,7 +21,8 @@ acts once. Later parts add the socket's units and an SSH account installed by th
 | `scopes` | One or more of `read`, `manage`, `settings`, `network` and `admin`. |
 | `reach` | Of a service only: `own`, the users that belong to it, or `all`. |
 | `max_users` | Of a service only: the most active users it may have, up to 1,000,000. 0, or left out, is no cap. |
-| `disabled` | Its key is refused while this is true. |
+| `disabled` | Its key is refused while this is true, and so are its SSH keys. |
+| `ssh_keys` | Optional: up to 10 public SSH keys with which the program connects from another server (see below). |
 | `created` | When it was made. |
 
 The store is `/var/lib/darban/programs.json`, root's only (0600), read strictly and written whole (H2, H6), under its own
@@ -201,6 +202,120 @@ part `session` through the interface, exit status 1 from the command. A new key 
 
 An owner can disable or remove the console they are using. Root enables it again, or makes another, over SSH.
 
+## The two ways in
+
+A program reaches the core in one of two ways, and the owner opens each:
+
+```sh
+sudo darban programs access            # what is open now (--json too)
+sudo darban programs access local      # the socket, for a program on this server
+sudo darban programs access remote     # the socket, and the SSH account for a program on another server
+sudo darban programs access off        # nothing
+```
+
+The state is read from the system each time: the socket enabled, and the account `darban-api` made by this tool. Nothing
+else records it, so nothing can disagree with it. Only root changes it, on the server; no verb of the interface reaches it.
+Each change is an action of its own (`act_programs_access`): it takes the lock, writes the record `access` with the state
+after it and a line of the audit, and undoes what it did when a step fails. What it cannot undo is `partial`, with the
+record `partial access`, which names the state now and what is left.
+
+### What each state leaves on the server
+
+| State | On the server |
+| --- | --- |
+| after an install | the two units in `/etc/systemd/system`, not enabled; no group, no account, no socket |
+| `local` | `darban-api.socket` enabled and started, listening on `/run/darban/api.sock` (root:darban-api 0660); the group `darban-api`, with its GID in `/var/lib/darban/api-group` (0600) |
+| `remote` | the same, and the system account `darban-api` (no password, shell `/bin/sh`, home `/var/lib/darban-api` root:root 0755), its `.ssh` (root:darban-api 0750) and `authorized_keys` (root:darban-api 0640); the library `/usr/local/lib/darban` is root:darban-api 0710 and `darban-core` root:darban-api 0750, so that the account can run it and nothing else there |
+| `off` again | the units, not enabled, and the group with whatever accounts the owner put in it; the socket is stopped and its file gone; the account, its home and its processes are removed, and the library is 0700 again |
+| after an uninstall | nothing: the units, the socket, the account, its home and the group are removed |
+
+`off` ends the connections that wait. A request already under way finishes, and no job is touched: each job runs in a unit
+of its own, not in a process of the socket.
+
+The group stays when the access is closed, because the owner may have put the accounts of programs in it; it goes with an
+uninstall. A unit, a group or an account named `darban-api` that this tool did not make is never taken over: the command
+refuses with `conflict` and changes nothing. A unit is this tool's when its first line is the comment `# Darban:`; the
+group, when its GID is the one in `/var/lib/darban/api-group`; the account, when it has that group, the home
+`/var/lib/darban-api` and the comment `Darban machine interface`.
+
+An install or an update keeps the state as it was: the units are written again and never enabled or disabled. Going back to
+a version without the units closes the access, since that version cannot serve it. `darban uninstall` and the removal of
+the server remove everything.
+
+### The socket
+
+`darban-api.socket` listens on `/run/darban/api.sock`, mode 0660, of root and the group `darban-api`. A program on this server
+runs as an account that the owner puts in that group (`usermod -aG darban-api ACCOUNT`); being of the group only opens the
+socket, and every request still needs the program's key. With `Accept=yes`, each connection is one process of
+`darban-api@.service`, which runs `darban-core api --socket` and ends after one request.
+
+Floods are limited by the settings of systemd.socket(5), version 255:
+
+- `TriggerLimitIntervalSec=0`. The trigger limit, 200 connections in 2 seconds by default with `Accept=yes`, puts the socket
+  in a failure mode in which it accepts nothing until it is restarted by hand. One busy or faulty program would then lock
+  every other out. It is off.
+- `PollLimitIntervalSec=2s`, `PollLimitBurst=40`. When hit, the socket stops accepting only for the rest of the 2 seconds, so a
+  flood slows itself and the socket comes back on its own.
+- `MaxConnections=32`. A connection beyond 32 at once is refused until one ends.
+
+Each process bounds its peer: the whole request must come within 30 seconds, and each 64 KiB of the response must be read
+within 60 seconds. A peer that sends or reads nothing is cut, and its process ends, so 32 such peers hold the socket for a
+minute at most. `SuccessExitStatus=1 3`, because a refused or half-done request is an answer and not a failure of the unit;
+`CollectMode=inactive-or-failed`, so that what still fails leaves no unit behind.
+
+**No sandbox.** `darban-api@.service` has none of the restrictions of `darban-links.service`. A request acts as root through
+`darban`, which writes the CA, the files of OpenVPN, the firewall, the units of jobs and the backup, and restarts OpenVPN.
+`ProtectSystem`, `ReadWritePaths`, `NoNewPrivileges` or a narrowed `CapabilityBoundingSet` would each break some of these
+actions, and a list wide enough for all of them protects little. What limits a request is the core: the key, the scopes,
+the reach and the checks of each action.
+
+### The SSH account
+
+For a program on another server, `remote` adds the system account `darban-api`. A program gets an SSH key of its own:
+
+```sh
+sudo /usr/local/lib/darban/darban-core programs ssh-add --id PROGRAM < key.pub
+sudo /usr/local/lib/darban/darban-core programs ssh-list [--id PROGRAM]
+sudo /usr/local/lib/darban/darban-core programs ssh-remove --id PROGRAM --fingerprint SHA256:...
+```
+
+Only strong keys are taken: Ed25519, ECDSA on P-256, P-384 or P-521, the security-key forms of Ed25519 and ECDSA P-256, and
+RSA of 3072 to 16384 bits. A private key, a line with options or several keys, and a key already given to a program are
+refused. A program holds at most 10. The keys are kept in `programs.json`, in the optional field `ssh_keys`.
+
+`authorized_keys` is written whole from `programs.json`, under the lock of the programs, every time a program changes. A
+program that is disabled or removed has no line, so its keys are refused at once. Each line is
+
+```text
+restrict,command="/usr/local/lib/darban/darban-core api --connect" ssh-ed25519 AAAA... program:ID
+```
+
+`restrict` turns off every forwarding, the agent, X11 and a terminal. The forced command runs whatever the client asks:
+`darban-core api --connect` ignores its arguments and `SSH_ORIGINAL_COMMAND`, refuses to run as root, reads one request
+from standard input, passes it to the socket and prints the response. When the socket does not answer it prints
+`core_unavailable` (DRB-CORE-501). Its exit status is 0 when a response came, 1 when the core did not answer, 2 when it
+refused to run, and 4 when the reader went away. It waits up to 15 minutes for each part of the response.
+
+A change of a program that is saved while `authorized_keys` could not be written again is `partial`, with the part `ssh`:
+the keys the file held still sign in, until root runs `darban programs access remote` again, which writes it. A restore of
+`programs.json` needs only that one step too: `darban-core programs ssh-sync`, which `access_keys_sync` runs.
+
+`/etc/ssh/sshd_config` is never changed. `darban status` says, when the access is remote, whether sshd would let the account
+in by its key (`sshd -T`): keys taken, and the account not left out by `AllowUsers`, `DenyUsers`, `AllowGroups` or
+`DenyGroups`.
+
+**One account, not one for each program.** The key, not the account, says which program connects: each line of
+`authorized_keys` runs the same command, which carries no name, and the program is known only by the key of the interface
+in its request. An account for each program would add accounts, homes and lines of sshd to keep in step with
+`programs.json`, and give a program nothing it can do: every account could run only the same command. Nothing of the account
+is shared with a person (#140): no person signs in as it, and it can write nothing.
+
+### Diagnostics
+
+`darban status` has a group `Programs`. When the access is off it says so in one line, and warns of an account left without
+the socket. When it is open it checks the socket, the group and its mode, and when remote, the account, whether its key file is what the
+programs give, and what sshd allows, the file it reads keys from included.
+
 ## Threat model
 
 What an attacker gains, and what still limits them.
@@ -239,8 +354,21 @@ the core the address of each person.
 
 ### A key is stolen
 
-A key alone does nothing from another machine: it must reach the socket on the server. Someone who can is the program, until
-`programs.new_key`. The old key stops working at once, and the sessions of a console with it.
+A key of the interface alone does nothing from another machine: it must reach the socket on the server, through the group or
+an SSH key. Someone who can is the program, until `programs.new_key`. The old key stops working at once, and the sessions of
+a console with it.
+
+### An SSH key of a program is stolen
+
+The attacker can sign in as `darban-api` from anywhere sshd listens, and gets only `darban-core api --connect`.
+
+- **What they can do.** Send requests to the socket, which are refused without the program's key of the interface. With both
+  keys, everything the program may do, and no more.
+- **What they cannot do.** Open a shell or a terminal, run another command, copy files, or forward a port, a socket or the
+  agent: `restrict` and the forced command refuse them. Read or write anything as the account: its home and its key file are
+  root's.
+- **What the owner does.** `programs.disable`, which takes the program's lines out of `authorized_keys` at once, or
+  `darban-core programs ssh-remove` for that key alone. `darban programs access local` closes SSH for every program.
 
 ### A process of the group `darban-api` without a key
 

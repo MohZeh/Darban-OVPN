@@ -308,6 +308,9 @@ act_health() {
     group 'Backup of the CA'
     backup_health
 
+    group 'Programs'
+    access_health
+
     group 'Profiles & downloads'
     host=$(domain)
     if valid_domain "$host"; then

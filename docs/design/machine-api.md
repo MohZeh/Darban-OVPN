@@ -23,7 +23,9 @@ No request names who asks in a field of its own: `actor` is an unknown key, and 
 ### The socket
 
 The socket is activated by systemd, one process per connection, so a request never shares a process with another and
-nothing is kept in memory between them:
+nothing is kept in memory between them. The core ships both units in `/etc/systemd/system`, installed and never enabled;
+`darban programs access local` or `remote` starts the socket, and `off` stops it. The whole of the units, with the reasons
+for their limits and for the sandbox they do not have, is in `docs/design/program-access.md`:
 
 ```ini
 # darban-api.socket
@@ -33,6 +35,10 @@ SocketUser=root
 SocketGroup=darban-api
 SocketMode=0660
 Accept=yes
+TriggerLimitIntervalSec=0
+PollLimitIntervalSec=2s
+PollLimitBurst=40
+MaxConnections=32
 
 # darban-api@.service
 [Service]
@@ -40,13 +46,17 @@ ExecStart=/usr/local/lib/darban/darban-core api --socket
 StandardInput=socket
 StandardOutput=socket
 StandardError=journal
+CollectMode=inactive-or-failed
 ```
 
 The core reads the peer's uid from the socket (`SO_PEERCRED`, which the peer cannot choose) and serves it only when it
 is root or of the group `darban-api`. The program writes one request, closes its side for writing, and reads one
-response. When the socket does not answer, the program shows `core_unavailable` (DRB-CORE-501); the core never raises
-that code. These units are installed with the program that uses them, until
-[#134](https://github.com/MohZeh/Darban-VPN/issues/134) installs them here.
+response. The whole request must come within 30 seconds, and each 64 KiB of the response must be read within 60 seconds;
+a peer that sends or reads nothing is cut, and its process ends.
+
+Over SSH, the account `darban-api` runs `darban-core api --connect` for every key, whatever the client asks. It takes the
+request from standard input, passes it to the socket and prints the response. When the socket does not answer it prints
+`core_unavailable` (DRB-CORE-501) itself; the core never raises that code.
 
 ## Scopes
 
@@ -216,6 +226,7 @@ The contract has no status of its own for these. They are `partial`, with a part
 | `result` | The verb acted, and its result could not be read or built: the user, the settings, the link's address, the job's ID, or the deadline of a plan. | only what is known, such as the user's ID |
 | `session` | A profile is revoked, and a connection it has open could not be ended (`profiles.revoke`, `profiles.remove`); a password is set, and no session was opened (`auth.setup`); or a change of a program, of a person or of the own account is saved, and the sessions it ends could not be ended. | the verb's |
 | `profile` | The profile is revoked, and is still listed (`profiles.remove`): the same verb again finishes it. | the user |
+| `ssh` | A change of a program is saved, and `authorized_keys` of the account `darban-api` could not be written again: the SSH keys it held still sign in, though the key of a program that is disabled or removed is refused at once. Root runs `darban programs access remote` again. | the verb's |
 
 A caller never sends the same thing again after `outcome`: it looks at the state first. A command that changed nothing
 is kept apart, and is `failed`: one that could not be started, or that refused its command line (exit 2). A command that

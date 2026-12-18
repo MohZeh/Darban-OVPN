@@ -3,6 +3,8 @@
 package api
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -583,5 +585,47 @@ func TestARequestIDIsOfItsProgram(t *testing.T) {
 	}
 	if calls["plans.list"] != 3 {
 		t.Errorf("the handler ran %d times, want once for each", calls["plans.list"])
+	}
+}
+
+// A change of a program through the interface writes authorized_keys of darban-api again. When that fails the change
+// holds, and the response is partial with the part ssh, which says the SSH keys still sign in (N30-13).
+func TestAKeyFileNotWrittenIsPartial(t *testing.T) {
+	f := newFixture(t)
+	generous(t)
+	store := f.Auth.Programs
+	store.AuthorizedKeys = filepath.Join(t.TempDir(), ".ssh", "authorized_keys")
+	os.MkdirAll(filepath.Dir(store.AuthorizedKeys), 0o750)
+	shop, _, err := store.Add(root, programs.New{Name: "Shop", Kind: identity.Service, Scopes: []identity.Scope{identity.ScopeRead},
+		Reach: identity.ReachOwn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The wire format of an ed25519 key: its type and its 32 bytes, each after its length.
+	blob := append(append([]byte{0, 0, 0, 11}, "ssh-ed25519"...), append([]byte{0, 0, 0, 32}, bytes.Repeat([]byte{7}, 32)...)...)
+	key := "ssh-ed25519 " + base64.StdEncoding.EncodeToString(blob) + " shop\n"
+	if _, _, err := store.AddSSHKey(root, shop.ID, key); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(store.AuthorizedKeys)
+	if !strings.Contains(string(data), "program:"+shop.ID) {
+		t.Fatalf("authorized_keys: %s", data)
+	}
+	ref := fmt.Sprintf(`{"program":%q}`, shop.ID)
+	var got v1.Program
+	result(t, f.as(f.owner, "programs.disable", ref), &got)
+	data, _ = os.ReadFile(store.AuthorizedKeys)
+	if strings.Contains(string(data), "program:"+shop.ID) {
+		t.Errorf("the key of a disabled program is still in authorized_keys: %s", data)
+	}
+	os.Remove(store.AuthorizedKeys)
+	os.Mkdir(store.AuthorizedKeys, 0o700)
+	resp := f.as(f.owner, "programs.enable", ref)
+	if resp.Status != v1.StatusPartial || len(resp.Partial) != 1 || resp.Partial[0].What != partSSH ||
+		!strings.Contains(resp.Partial[0].Detail, "still sign in") {
+		t.Errorf("enable with a key file that cannot be written: %+v", resp)
+	}
+	if now, _ := store.Find(shop.ID); now.Disabled {
+		t.Error("the change was not kept")
 	}
 }

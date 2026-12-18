@@ -216,6 +216,27 @@ sudo darban settings rollback             # gives it up now
 
 ‏`link_cert` می‌گوید گواهی صفحهٔ لینک از کجا می‌آید: `letsencrypt` (گواهی‌ای که همین ابزار گرفته)، ‏`tool` (گواهی‌ای که ابزار دیگری، مثل certbot یا 3x-ui، روی این سرور گرفته)، ‏`own` (فایل‌های خودتان) یا `self` (خودامضا، با هشدار مرورگر). لینک‌های باز همان لحظه آن را به کار می‌گیرند و هیچ دانلودی قطع نمی‌شود. طرح چیزی از Let's Encrypt درخواست نمی‌کند: آن گواهی را اول از منو بگیرید (Settings > 5). فایل‌های خودتان را یک بار، با SSH، در Settings > 5 > Use another certificate بدهید. بعد از آن، `link_cert=own` هر وقت بخواهید، اینجا یا از رابط ماشینی، دوباره آن‌ها را انتخاب می‌کند و فایل‌ها را همان‌طور که در آن لحظه هستند برمی‌دارد؛ پس تمدید در همان مسیرها هم به کار می‌رود. این دستور و رابط ماشینی هیچ‌وقت مسیر فایل نمی‌گیرند و نشان نمی‌دهند؛ Details در منو آن را نشان می‌دهد. ‏`sudo darban settings certs` می‌گوید کدام‌یک از این چهار گواهی را الان می‌شود انتخاب کرد، و بقیه چرا نه.
 
+## دسترسی برنامه‌ها
+
+پنل وب، ربات یا فروشگاه این سرور را از راه رابط ماشینی آن و با کلید خودش مدیریت می‌کند. پس از نصب هیچ برنامه‌ای نمی‌تواند وصل شود. دستور `programs access` راه ورود را باز می‌کند و می‌بندد:
+
+</div>
+
+```bash
+sudo darban programs access            # what is open now (--json too)
+sudo darban programs access local      # a program on this server, through the socket
+sudo darban programs access remote     # also a program on another server, over SSH
+sudo darban programs access off        # no program connects
+```
+
+<div dir="rtl">
+
+- حالت `local` سوکت `/run/darban/api.sock` را راه می‌اندازد. برنامه‌ای که روی همین سرور است با حسابی از گروه `darban-api` وصل می‌شود: `sudo usermod -aG darban-api ACCOUNT`.
+- حالت `remote` حساب SSH به نام `darban-api` را هم می‌سازد. برنامه‌ای که روی سرور دیگری است با کلید SSHای که شما به آن برنامه می‌دهید به این حساب وارد می‌شود: `sudo /usr/local/lib/darban/darban-core programs ssh-add --id PROGRAM < key.pub`. این کلید فقط رابط ماشینی را اجرا می‌کند و هیچ کار دیگری نمی‌کند: نه shell، نه فایل، نه forwarding. فایل `sshd_config` شما تغییر نمی‌کند؛ اگر این حساب را راه ندهد، `darban status` همین را می‌گوید.
+- حالت `off` سوکت را متوقف می‌کند و حساب SSH را حذف می‌کند. درخواستی که در جریان است تمام می‌شود و هیچ jobی متوقف نمی‌شود. گروه، با حساب‌هایی که در آن گذاشته‌اید، می‌ماند.
+
+فقط root آن را عوض می‌کند. به‌روزرسانی آن را همان‌طور که هست نگه می‌دارد؛ `darban uninstall` همه‌اش را حذف می‌کند. اگر unit، گروه یا حسابی به نام `darban-api` باشد که این ابزار نساخته، هرگز تصاحب نمی‌شود: دستور همین را می‌گوید و چیزی را تغییر نمی‌دهد.
+
 ## فهرست دستورها
 
 </div>
@@ -231,6 +252,7 @@ sudo darban profile ...    # their profiles without the menu
 sudo darban expiring       # what expires soon
 sudo darban job ...        # long-running jobs (see above)
 sudo darban settings ...   # a change that stays only when confirmed (see above)
+sudo darban programs access [off|local|remote]   # which programs can connect (see above)
 sudo darban connected      # clients connected right now
 sudo darban status         # diagnostics checklist
 sudo darban repair-crl     # publish a fresh blocklist and finish a revocation

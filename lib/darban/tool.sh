@@ -381,6 +381,9 @@ scr_restore_previous() {
     change_held_version || return "$ACT_CONFLICT"
     info 'Only this tool is replaced. OpenVPN is not restarted, and clients, the PKI and the CRL stay as they are.'
     # A version without connection events: their units go first, by this version, which knows them.
+    if [[ ! -e $newest/units/darban-api.socket ]] && [[ $(access_state) != off ]]; then
+        info "v${version:-unknown} has no socket for programs: access for programs is closed, and no program can connect."
+    fi
     if events_units_installed && [[ ! -e $newest/units/darban-events.path ]]; then
         without_events=1
         info "v${version:-unknown} does not use connection events: a link then ends when it expires, or when its link service sees the connection."
@@ -427,6 +430,12 @@ act_restore_previous() {
     # The timer for the next kept file first: the version restored sets its own, if it knows one.
     systemctl stop darban-expire.timer >/dev/null 2>&1 || true
     if (( without_events )); then darban_events_units_remove "$UNIT_DIR"; audit 'connection events turned off for an older version'; fi
+    # A version without the socket of programs: no socket stays that would run a core that does not know it. Its ways in
+    # close, and the group stays, with its members.
+    if [[ ! -e $newest/units/darban-api.socket ]] && [[ -e $UNIT_DIR/darban-api.socket ]]; then
+        darban_api_remove "$UNIT_DIR" keep-group || true
+        audit 'access for programs closed for an older version'
+    fi
     # A version without the daily backup gets no unit that would call a command it does not have.
     if [[ ! -e $newest/units/darban-backup.service ]]; then rm -f -- "$UNIT_DIR/darban-backup.service"; fi
     # The same for the daily list of blocked destinations. The ranges stay in force in NAT, as they are now.

@@ -58,6 +58,12 @@ else
         rm -f -- "$UNITS/$unit"
     done
 fi
+# The ways in of programs: the socket, the SSH account with its processes and home, the group, and their units. A request
+# under way is ended too, since its program goes. A group or an account of that name this tool did not make stays.
+systemctl stop 'darban-api@*.service' >/dev/null 2>&1 || true
+if declare -F darban_api_remove >/dev/null; then
+    darban_api_remove "$UNITS" || echo 'WARNING: the account or the group darban-api could not be removed. See: getent passwd darban-api; getent group darban-api' >&2
+fi
 systemctl disable --now darban-crl.timer >/dev/null 2>&1 || true
 systemctl disable --now darban-geo.timer >/dev/null 2>&1 || true
 systemctl disable darban-settings-boot.service >/dev/null 2>&1 || true

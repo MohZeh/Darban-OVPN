@@ -304,7 +304,7 @@ func TestTheCommand(t *testing.T) {
 	s, _ := newStore(t)
 	call := func(args ...string) (int, string, string) {
 		var out, errText bytes.Buffer
-		rc := Run(append(args, "--identity", s.Identity.Path), &out, &errText, func(file string) *Store {
+		rc := Run(append(args, "--identity", s.Identity.Path), strings.NewReader(""), &out, &errText, func(file string) *Store {
 			if file != s.Identity.Path {
 				t.Errorf("opened beside %s", file)
 			}

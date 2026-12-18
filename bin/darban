@@ -82,6 +82,8 @@ source /usr/local/lib/darban/modules/delivery.sh
 source /usr/local/lib/darban/modules/restore.sh
 # shellcheck source=lib/darban/jobs.sh
 source /usr/local/lib/darban/modules/jobs.sh
+# shellcheck source=lib/darban/access.sh
+source /usr/local/lib/darban/modules/access.sh
 # shellcheck source=lib/darban/screens/frame.sh
 source /usr/local/lib/darban/modules/screens/frame.sh
 # shellcheck source=lib/darban/screens/clients.sh
@@ -131,6 +133,7 @@ Commands:
   backup     the key backups are locked with: backup set-key KEY
   crl        crl fix: what repair-crl does, with no question asked
   expiring   what expires soon: certificates, and the time limits of users; --days N
+  programs   programs access [off|local|remote]: which programs can connect, through the socket or over SSH
   (the commands above that change something, and expiring, print JSON with --json; exit status 0 done, 1 failed,
              2 usage, 3 done in part)
   version    print the version
@@ -201,7 +204,7 @@ main() {
                 exit "$ACTION_RC" ;;
             # The commands without the menu (lib/darban/cli.sh). They take the rest of the line as their own, and read it
             # before anything else is: a mistake in it is exit status 2, whatever the server is.
-            user|profile|batch|backup|crl|expiring)
+            user|profile|batch|backup|crl|expiring|programs)
                 cmd=$1
                 shift
                 cli_parse "$cmd" "$@" || exit $?
@@ -264,7 +267,7 @@ main() {
     case $cmd in
         list) if (( LIST_JSON )); then run_action cli_list_json; else run_action scr_list; fi; exit "$ACTION_RC" ;;
         status) if (( LIST_JSON )); then run_action cli_status_json; else run_action act_health; fi; exit "$ACTION_RC" ;;
-        user|profile|batch|backup|crl|update-list) cli_command || exit $?; exit 0 ;;
+        user|profile|batch|backup|crl|update-list|programs) cli_command || exit $?; exit 0 ;;
         expiring) run_action cli_expiring_run; exit "$ACTION_RC" ;;
         repair-crl) run_action scr_repair_crl; exit "$ACTION_RC" ;;
         connected) run_action scr_connected; exit "$ACTION_RC" ;;

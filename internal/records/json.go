@@ -76,6 +76,8 @@ var Kinds = map[string][]string{
 	// lists and when it must be renewed.
 	"backup_key": {"fingerprint", "changed"},
 	"crl":        {"revoked", "next_update"},
+	// darban programs access (#134): the ways in of programs after the command, off, local or remote.
+	"access": {"state"},
 	// Why a command changed nothing, in one word, beside the reason of its document: restore_unfinished, no_key, no_age,
 	// and those of act_restore_preview and job_why_not.
 	"why": {"word"},

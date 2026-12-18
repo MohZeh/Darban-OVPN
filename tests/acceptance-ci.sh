@@ -1507,30 +1507,19 @@ rm -f /usr/local/share/ca-certificates/darban-pebble.crt
 update-ca-certificates --fresh >/dev/null 2>&1
 echo "PASS: cert.get gets a new certificate from Pebble through systemd-run, and the links that use this tool's take it by a reload."
 
-# G15 (#122): a job started through the core's socket, with darban-api restarted while it runs. The units are those of
-# docs/design/machine-api.md, which are installed here by hand; the client is a user of the group darban-api, as a program
-# is. G24 (#134): root makes two programs. The owner signs in through the console, and every request of theirs holds its key;
+# G15 (#122): a job started through the core's socket, with darban-api restarted while it runs. The units are the ones the
+# install put in place, opened by darban programs access local (#134); the client is a user of the group darban-api, as a
+# program is. G24 (#134): root makes two programs. The owner signs in through the console, and every request of theirs holds its key;
 # the service asks for itself. The job is a real geo.refresh. It only loads the owner's own ranges again, and the test holds the CA lock, which
 # that needs, so it runs for as long as the restart takes (the job waits 15 seconds for the lock).
-cat >/run/systemd/system/darban-api.socket <<'UNIT'
-[Socket]
-ListenStream=/run/darban/api.sock
-SocketUser=root
-SocketGroup=darban-api
-SocketMode=0660
-Accept=yes
-UNIT
-cat >/run/systemd/system/darban-api@.service <<'UNIT'
-[Service]
-ExecStart=/usr/local/lib/darban/darban-core api --socket
-StandardInput=socket
-StandardOutput=socket
-StandardError=journal
-UNIT
-getent group darban-api >/dev/null || groupadd --system darban-api
+# H7: the install opened nothing.
+[[ $(darban programs access) == *'Access for programs is off'* ]] || { echo 'FAIL: access for programs is not off after the install.'; exit 1; }
+if systemctl is-enabled --quiet darban-api.socket || getent group darban-api >/dev/null || [[ -e /run/darban/api.sock ]]; then
+    echo 'FAIL: the install opened a way in for programs.'; exit 1
+fi
+darban programs access local
+[[ $(stat -c '%U %G %a' /run/darban/api.sock) == 'root darban-api 660' ]] || { echo 'FAIL: the socket is not root darban-api 0660.'; exit 1; }
 useradd --system --no-create-home --shell /usr/sbin/nologin --groups darban-api darban-program-ci
-systemctl daemon-reload
-systemctl start darban-api.socket
 api_made=$("$CORE" programs add --name 'CI console' --kind console --scopes read,manage,settings,network,admin)
 api_key=$(awk -F '\t' '$1 == "key" {print $2}' <<<"$api_made")
 api_console=$(awk -F '\t' '$1 == "program" {print $2}' <<<"$api_made")
@@ -1727,13 +1716,67 @@ out=$(api_send "{\"verb\":\"whoami\",\"session\":$api_session,\"params\":{}}")
 if grep -rqF -e "${shop_key#drbp_}" -e "${shop2_key#drbp_}" -e "${api_key#drbp_}" /var/lib/darban /etc/darban; then echo 'FAIL: the key of a program is in a file.'; exit 1; fi
 echo 'PASS: a person signs in through a console, and a service makes one user for one reference, none past its cap, reaches only that one, and is refused a setting and a sign-in.'
 darban settings set 'blocked_addresses=' >>"$LOG/api-block.log"
-systemctl stop darban-api.socket
-# A response that is "failed" leaves its connection's service failed.
-systemctl reset-failed 'darban-api@*.service' 2>/dev/null || true
-rm -f /run/systemd/system/darban-api.socket '/run/systemd/system/darban-api@.service'
-systemctl daemon-reload
+# A refused request leaves no failed unit behind.
+[[ -z $(systemctl list-units --all --plain --no-legend --state=failed 'darban-api@*.service') ]] || { echo 'FAIL: a failed unit of a request stayed.'; systemctl list-units --all --state=failed 'darban-api@*'; exit 1; }
+# #134: a program on another server, over SSH as darban-api with its own key, and nothing else with that key.
+if ! command -v sshd >/dev/null; then apt-get install -y -qq openssh-server >"$LOG/sshd-install.log" 2>&1; fi
+systemctl start ssh.socket 2>/dev/null || systemctl start ssh
+darban programs access remote
+[[ $(darban programs access) == *'Access for programs is remote'* ]] || { echo 'FAIL: access is not remote.'; exit 1; }
+ssh-keygen -q -t ed25519 -N '' -C 'ci@shop' -f "$LOG/shop-ssh"
+api_made=$("$CORE" programs add --name 'CI remote shop' --kind service --scopes read,manage --reach own)
+remote_key=$(awk -F '\t' '$1 == "key" {print $2}' <<<"$api_made")
+remote=$(awk -F '\t' '$1 == "program" {print $2}' <<<"$api_made")
+"$CORE" programs ssh-add --id "$remote" <"$LOG/shop-ssh.pub"
+darban status >"$LOG/remote-status.log" 2>&1 || true
+grep -F 'sshd lets darban-api in with the keys of the programs' "$LOG/remote-status.log" >/dev/null || { echo 'FAIL: Diagnostics do not say sshd lets darban-api in.'; grep -A8 'Programs' "$LOG/remote-status.log"; exit 1; }
+ssh_opts=(-i "$LOG/shop-ssh" -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=10)
+remote_ssh() { timeout 30 ssh "${ssh_opts[@]}" "$@" darban-api@127.0.0.1; }
+out=$(printf '{"program":{"key":"%s"},"verb":"users.create","params":{"name":"sshshop","duration":30}}' "$remote_key" | remote_ssh)
+# Exactly one JSON document: no banner and no message of the day around it.
+python3 -I -c 'import json, sys; json.loads(sys.stdin.read())' <<<"$out" || { echo "FAIL: over SSH the output is not one JSON document: $out"; exit 1; }
+[[ $(api_field status <<<"$out") == ok && $(api_field result.name <<<"$out") == sshshop ]] || { echo "FAIL: the service made no user over SSH: $out"; exit 1; }
+# The key runs nothing else: no command, no PTY, no sftp, no forwarding of a port or of a Unix socket.
+out=$(remote_ssh id </dev/null 2>&1 || true)
+[[ $out != *uid=* && $out == *'"status":"failed"'* ]] || { echo "FAIL: ssh ... id: $out"; exit 1; }
+out=$(remote_ssh -tt tty </dev/null 2>&1 || true)
+[[ $out != */dev/pts* ]] || { echo "FAIL: the key got a PTY: $out"; exit 1; }
+if printf 'ls /\n' | timeout 30 sftp -b - "${ssh_opts[@]}" darban-api@127.0.0.1 >"$LOG/sftp.log" 2>&1; then echo 'FAIL: sftp worked with the key of a program.'; exit 1; fi
+# A forward that is refused ends ssh at once with 255; one that works would hold it until the timeout.
+for forward in 127.0.0.1:18082:127.0.0.1:22 /tmp/darban-fwd.sock:127.0.0.1:22; do
+    rc=0
+    remote_ssh -N -o ExitOnForwardFailure=yes -R "$forward" </dev/null >"$LOG/fwd-r.log" 2>&1 || rc=$?
+    if (( rc != 255 )) || [[ -e /tmp/darban-fwd.sock ]]; then echo "FAIL: the remote forward $forward was not refused ($rc)."; cat "$LOG/fwd-r.log"; exit 1; fi
+done
+for forward in 127.0.0.1:18081:127.0.0.1:22 127.0.0.1:18083:/run/darban/api.sock; do
+    remote_ssh -N -L "$forward" </dev/null >"$LOG/fwd-l.log" 2>&1 &
+    fwd=$!
+    sleep 2
+    got=$(timeout 5 python3 -I -c '
+import socket, sys
+c = socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=3)
+c.sendall(b"{}")
+try:
+    print(c.recv(100))
+except OSError:
+    print(b"")
+' "${forward:10:5}" 2>/dev/null || true)
+    kill "$fwd" 2>/dev/null || true
+    wait "$fwd" 2>/dev/null || true
+    [[ $got != *SSH-* && $got != *status* ]] || { echo "FAIL: a local forward reached $forward: $got"; exit 1; }
+done
+# A disabled program's key signs in no more.
+"$CORE" programs disable --id "$remote"
+if printf '{}' | remote_ssh >"$LOG/disabled-ssh.log" 2>&1; then echo 'FAIL: the key of a disabled program still signs in.'; exit 1; fi
+grep -F 'Permission denied' "$LOG/disabled-ssh.log" >/dev/null || { echo 'FAIL: the key of a disabled program was not refused by sshd.'; cat "$LOG/disabled-ssh.log"; exit 1; }
+echo 'PASS: a service makes a user over SSH as darban-api, its key gives no command, PTY, sftp or forwarding, and its key goes with the program.'
+"$CORE" programs remove --id "$remote"
+# Back to local: the account goes with its home; the group stays with its members, and the socket with it, through the
+# update below.
+darban programs access local
+if getent passwd darban-api >/dev/null || [[ -e /var/lib/darban-api ]]; then echo 'FAIL: the SSH account or its home stayed.'; exit 1; fi
+getent group darban-api | grep -q darban-program-ci || { echo 'FAIL: the group lost its members.'; exit 1; }
 userdel darban-program-ci
-groupdel darban-api
 echo 'PASS: a job started through the socket runs on while darban-api is restarted, ends done with its steps, in one unit, and reads the same in a new session.'
 cp "$LOG/domain.before" /etc/darban/domain
 # A hook of another certificate, which nothing of this tool may touch.
@@ -1768,6 +1811,8 @@ echo 9.9.9 > "$next/VERSION"
 bash "$next/scripts/build-core.sh" "$ARCH" >/dev/null
 bash "$next/setup/install.sh"
 [[ $(darban version) == 9.9.9 && $("$CORE" version) == 9.9.9 ]]
+# An update leaves the access as it was: open stays open.
+systemctl is-enabled --quiet darban-api.socket && [[ -S /run/darban/api.sock ]] || { echo 'FAIL: the update closed the access for programs.'; exit 1; }
 # The update placed the manager's modules where bin/darban sources them.
 gen=$(sed -n "s/^DARBAN_GEN='\([^:']*\):[0-9]*'\$/\1/p" /usr/local/sbin/darban)
 [[ -n $gen ]] || { echo 'FAIL: the update gave the manager no generation.'; exit 1; }
@@ -1844,6 +1889,11 @@ grep 'sudo certbot delete --cert-name darban-ovpn-links' "$LOG/uninstall.log" >/
 # Q2 and T20: the units and the queue of connection events go; the script and its lines stay, with no restart.
 [[ ! -e /etc/systemd/system/darban-events.path && ! -e /etc/systemd/system/darban-sweep.timer && ! -e /etc/systemd/system/darban-expire.service ]]
 if systemctl is-active --quiet darban-expire.timer; then echo 'FAIL: the timer for kept files is still set after an uninstall.'; exit 1; fi
+# #134: the uninstall leaves no unit, account, group, home or socket of the programs.
+if [[ -e /etc/systemd/system/darban-api.socket || -e /etc/systemd/system/darban-api@.service || -e /run/darban/api.sock || -e /var/lib/darban-api ]] \
+    || getent passwd darban-api >/dev/null || getent group darban-api >/dev/null; then
+    echo 'FAIL: something of the access for programs stayed after the uninstall.'; exit 1
+fi
 unmounted
 [[ -x $EVENT_SCRIPT ]]
 grep -qx "client-connect $EVENT_SCRIPT" "$CONF"

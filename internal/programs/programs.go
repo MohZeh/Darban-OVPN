@@ -59,6 +59,8 @@ type program struct {
 	Disabled bool   `json:"disabled,omitempty"`
 	Created  int64  `json:"created"`
 	Key      string `json:"key_sha256"`
+	// SSH are the program's SSH public keys, for the access remote (sshkeys.go). A file from before has none.
+	SSH []sshKey `json:"ssh_keys,omitempty"`
 }
 
 type programsFile struct {
@@ -76,7 +78,7 @@ func (f *programsFile) Validate() error {
 	if f.Programs == nil || len(f.Programs) > Max {
 		return errors.New("no list of programs, or too long a one")
 	}
-	ids, keys := map[string]bool{}, map[string]bool{}
+	ids, keys, prints := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for i, p := range f.Programs {
 		switch {
 		case !identity.ValidID(p.ID) || ids[p.ID]:
@@ -90,6 +92,24 @@ func (f *programsFile) Validate() error {
 		}
 		if err := access(p.Kind, p.Scopes, p.Reach, p.MaxUsers); err != nil {
 			return fmt.Errorf("program %d: %w", i+1, err)
+		}
+		if len(p.SSH) > MaxSSHKeys {
+			return fmt.Errorf("program %d: more than %d SSH keys", i+1, MaxSSHKeys)
+		}
+		for j, k := range p.SSH {
+			blob, _, err := k.blob()
+			if err != nil {
+				return fmt.Errorf("program %d, SSH key %d: %v", i+1, j+1, err)
+			}
+			// One key is one program's only, so the line it signs in with names one program.
+			fp := Fingerprint(blob)
+			if prints[fp] {
+				return fmt.Errorf("program %d, SSH key %d: the key is there twice", i+1, j+1)
+			}
+			prints[fp] = true
+			if k.Added < 1 {
+				return fmt.Errorf("program %d, SSH key %d: no time it was added", i+1, j+1)
+			}
 		}
 		ids[p.ID], keys[p.Key] = true, true
 	}
@@ -156,11 +176,14 @@ type Store struct {
 	Identity *identity.Store
 	Sessions Sessions
 	Now      func() time.Time
+	// AuthorizedKeys is the key file of the account darban-api, written again after every change (sshkeys.go). Its
+	// folder is there only while the access is remote; "" writes nothing.
+	AuthorizedKeys string
 }
 
 // Open is the store beside the identity directory id, which then finds every program in it.
 func Open(id *identity.Store) *Store {
-	s := &Store{Path: filepath.Join(filepath.Dir(id.Path), File), Identity: id}
+	s := &Store{Path: filepath.Join(filepath.Dir(id.Path), File), Identity: id, AuthorizedKeys: DefaultAuthorizedKeys}
 	id.Programs = s
 	return s
 }
@@ -273,8 +296,13 @@ func (s *Store) endSessions(id string) error {
 	return nil
 }
 
+// saved reports whether a change was kept: no error, or one that came after it was saved.
+func saved(err error) bool { return err == nil || errors.Is(err, ErrSSHKeys) }
+
 // write runs fn on the programs under their lock, after the check of verb for req, and saves them when it returns no
-// error.
+// error. A verb of "" is root's only: the SSH keys, which no verb of the interface reaches. After the save
+// authorized_keys is written again, so a key of a program that was disabled or removed signs in no more; when that
+// fails the change holds, and the error is ErrSSHKeys.
 func (s *Store) write(req identity.Request, verb string, fn func(*programsFile) error) error {
 	if err := os.MkdirAll(filepath.Dir(s.Path), 0o700); err != nil {
 		return err
@@ -284,7 +312,11 @@ func (s *Store) write(req identity.Request, verb string, fn func(*programsFile) 
 		return err
 	}
 	defer unlock()
-	if _, err := s.Identity.Check(req, verb); err != nil {
+	if verb == "" {
+		if req.Channel != identity.Root {
+			return fmt.Errorf("%w: only root on the server manages SSH keys", identity.ErrForbidden)
+		}
+	} else if _, err := s.Identity.Check(req, verb); err != nil {
 		return err
 	}
 	f, err := s.load()
@@ -301,7 +333,10 @@ func (s *Store) write(req identity.Request, verb string, fn func(*programsFile) 
 	if err != nil {
 		return err
 	}
-	return ledger.Write(s.Path, append(data, '\n'))
+	if err := ledger.Write(s.Path, append(data, '\n')); err != nil {
+		return err
+	}
+	return s.syncKeys(f)
 }
 
 // change is a verb that changes one program. A program that is not there is not_found.
@@ -318,6 +353,9 @@ func (s *Store) change(req identity.Request, verb, id string, fn func(*program) 
 		out = p.known()
 		return nil
 	})
+	if !saved(err) {
+		return identity.Program{}, err
+	}
 	return out, err
 }
 
@@ -392,10 +430,10 @@ func (s *Store) Add(req identity.Request, in New) (identity.Program, string, err
 		out, key = p.known(), made
 		return nil
 	})
-	if err != nil {
+	if !saved(err) {
 		return identity.Program{}, "", err
 	}
-	return out, key, nil
+	return out, key, err
 }
 
 // newID is a random 128-bit ID. It is never used again: what a removed program made stays out of the reach of any later
@@ -438,10 +476,10 @@ func (s *Store) NewKey(req identity.Request, id string) (identity.Program, strin
 		key, p.Key = made, sum
 		return nil
 	})
-	if err != nil {
+	if !saved(err) {
 		return identity.Program{}, "", err
 	}
-	return p, key, s.endSessions(id)
+	return p, key, errors.Join(err, s.endSessions(id))
 }
 
 // Disable is the verb programs.disable: the program stays, its key is refused, and the sessions opened through it end.
@@ -451,10 +489,10 @@ func (s *Store) Disable(req identity.Request, id string) (identity.Program, erro
 		p.Disabled = true
 		return nil
 	})
-	if err != nil {
+	if !saved(err) {
 		return p, err
 	}
-	return p, s.endSessions(id)
+	return p, errors.Join(err, s.endSessions(id))
 }
 
 // Enable is the verb programs.enable. The sessions from before it was disabled are ended first, so none comes back.
@@ -490,8 +528,8 @@ func (s *Store) Remove(req identity.Request, id string) error {
 		}
 		return identity.ErrNotFound
 	})
-	if err != nil {
+	if !saved(err) {
 		return err
 	}
-	return s.endSessions(id)
+	return errors.Join(err, s.endSessions(id))
 }

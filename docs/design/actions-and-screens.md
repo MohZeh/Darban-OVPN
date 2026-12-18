@@ -92,7 +92,10 @@ Nothing in them asks, and none writes JSON. The rules, which N30-13 of the exter
 - **JSON is made by `darban-core`** from typed structs (`internal/clijson`): `list --json`, `expiring --json` and
   `status --json` have a `version` and a `kind` each, and so has the result of a command, from its records
   (`darban-core cli result`). The records of the commands are `user <ID> created|renamed`, `member <user> <profile>
-  added|renamed|removed`, `limit <user> <what> <value>` and `partial`, besides those above.
+  added|renamed|removed`, `limit <user> <what> <value>` and `partial`, besides those above. `darban programs access`
+  writes `access <off|local|remote>`, the state after it; a change that stopped half way writes `partial access <state>
+  <what is left>`, and a unit, a group or an account `darban-api` that this tool did not make is `ACT_CONFLICT`
+  ([program-access.md](program-access.md)).
 
 ## Jobs
 

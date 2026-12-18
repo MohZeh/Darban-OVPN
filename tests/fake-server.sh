@@ -79,6 +79,16 @@ q=0; for a; do [[ $a == --quiet ]] && q=1; done
 # OpenVPN's unit remembers being stopped or disabled, as a restore checks both. FAKE_STOP_FAILS: it never stops.
 # FAKE_START_FAILS: it never starts.
 unit=${*: -1}
+# The socket of programs is off until it is enabled, as after an install. FAKE_SOCKET_FAILS: it never starts.
+if [[ $unit == darban-api.socket ]]; then
+    state=${STUB_LOG%/*}/unit-state; mkdir -p "$state"
+    case " $* " in
+      *" enable "*) if [[ -n ${FAKE_SOCKET_FAILS:-} ]]; then exit 1; fi; : > "$state/$unit.enabled" ;;
+      *" disable "*) rm -f "$state/$unit.enabled" ;;
+      *" is-enabled "*|*" is-active "*) if [[ -e $state/$unit.enabled ]]; then ((q)) || echo enabled; exit 0; fi; ((q)) || echo disabled; exit 1 ;;
+    esac
+    exit 0
+fi
 if [[ $unit == openvpn-server@* ]]; then
     state=${STUB_LOG%/*}/unit-state; mkdir -p "$state"
     case " $* " in
@@ -137,6 +147,55 @@ if [[ -n ${FLOCK_HOOK:-} && $1 != -u ]]; then bash -c "$FLOCK_HOOK" >/dev/null 2
 exit 0
 STUB
 printf '#!/usr/bin/env bash\nexit 0\n' > "$E/bin/chown"
+printf '#!/usr/bin/env bash\necho "chgrp $*" >> "${STUB_LOG:-/dev/null}"\nexit 0\n' > "$E/bin/chgrp"
+# The accounts and groups of the system, for the ways in of programs: lines of passwd and group in files of their own.
+# Every other question of getent goes to the real one. FAKE_USERDEL_FAILS: userdel fails; FAKE_USERADD_FAILS: useradd fails.
+: > "$E/passwd"; : > "$E/group"
+cat > "$E/bin/getent" <<STUB
+#!/usr/bin/env bash
+case \$1 in
+  passwd|group) [[ \$# -ge 2 ]] || exec cat "$E/\$1"; grep -m1 "^\$2:" "$E/\$1" ;;
+  *) exec /usr/bin/getent "\$@" ;;
+esac
+STUB
+cat > "$E/bin/groupadd" <<STUB
+#!/usr/bin/env bash
+echo "groupadd \$*" >> "\$STUB_LOG"
+gid=990; name=\${*: -1}
+for (( i = 1; i <= \$#; i++ )); do [[ \${!i} == --gid ]] && { j=\$((i + 1)); gid=\${!j}; }; done
+grep -q "^\$name:" "$E/group" && exit 9
+echo "\$name:x:\$gid:" >> "$E/group"
+STUB
+cat > "$E/bin/groupdel" <<STUB
+#!/usr/bin/env bash
+echo "groupdel \$*" >> "\$STUB_LOG"
+name=\${*: -1}; grep -q "^\$name:" "$E/group" || exit 6
+sed -i "/^\$name:/d" "$E/group"
+STUB
+cat > "$E/bin/useradd" <<STUB
+#!/usr/bin/env bash
+echo "useradd \$*" >> "\$STUB_LOG"
+[[ -z \${FAKE_USERADD_FAILS:-} ]] || exit 1
+home=''; comment=''; shell=''; name=\${*: -1}
+while (( \$# )); do case \$1 in --home-dir) home=\$2; shift 2 ;; --comment) comment=\$2; shift 2 ;; --shell) shell=\$2; shift 2 ;; --gid) shift 2 ;; *) shift ;; esac; done
+echo "\$name:x:991:990:\$comment:\$home:\$shell" >> "$E/passwd"
+STUB
+# userdel takes the group of the same name with it, as login.defs USERGROUPS_ENAB does.
+cat > "$E/bin/userdel" <<STUB
+#!/usr/bin/env bash
+echo "userdel \$*" >> "\$STUB_LOG"
+[[ -z \${FAKE_USERDEL_FAILS:-} ]] || exit 8
+name=\${*: -1}; grep -q "^\$name:" "$E/passwd" || exit 6
+sed -i "/^\$name:/d" "$E/passwd" "$E/group"
+STUB
+printf '#!/usr/bin/env bash\necho "usermod $*" >> "$STUB_LOG"\nexit 0\n' > "$E/bin/usermod"
+printf '#!/usr/bin/env bash\necho "pkill $*" >> "$STUB_LOG"\nexit 1\n' > "$E/bin/pkill"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$E/bin/pgrep"
+# sshd -T: FAKE_SSHD_T, or a configuration that lets darban-api in.
+cat > "$E/bin/sshd" <<'STUB'
+#!/usr/bin/env bash
+printf '%b\n' "${FAKE_SSHD_T:-pubkeyauthentication yes\nauthorizedkeysfile .ssh/authorized_keys .ssh/authorized_keys2}"
+STUB
 # systemd-tmpfiles makes the folder of each "d" line of the files it is given.
 cat > "$E/bin/systemd-tmpfiles" <<'STUB'
 #!/usr/bin/env bash
@@ -229,6 +288,8 @@ sed -e "s#^DARBAN_LIB=.*#DARBAN_LIB=$E/lib#" -e "s#^DARBAN_PKI=.*#DARBAN_PKI=$P#
     -e "s#^DARBAN_DATA_FORMAT_FILE=.*#DARBAN_DATA_FORMAT_FILE=$E/varlib/data-format#" \
     -e "s#^DARBAN_BLOCKED=.*#DARBAN_BLOCKED=$E/cfg/blocked.v4#" -e "s#^DARBAN_DNS_REDIRECT=.*#DARBAN_DNS_REDIRECT=$E/cfg/dns-redirect#" \
     -e "s#^DARBAN_CONFIG=.*#DARBAN_CONFIG=$E/cfg/config#" \
+    -e "s#^DARBAN_API_SOCKET=.*#DARBAN_API_SOCKET=$E/run/darban/api.sock#" -e "s#^DARBAN_API_HOME=.*#DARBAN_API_HOME=$E/api-home#" \
+    -e "s#^DARBAN_API_MARK=.*#DARBAN_API_MARK=$E/varlib/api-group#" \
     "$SRC/lib/common.sh" > "$E/lib/common.sh"
 echo 'darban_require_root() { :; }' >> "$E/lib/common.sh"
 cp "$SRC/lib/ui.sh" "$E/lib/ui.sh"

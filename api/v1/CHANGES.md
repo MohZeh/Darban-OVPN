@@ -344,3 +344,15 @@ the contract only grows (README.md).
     `. _ : -`. The same request again with it changes nothing and is `ok`, however late.
   - Two codes are added: `user_limit_reached` (DRB-USER-302), a service at its `max_users`, and `reference_used`
     (DRB-USER-207), a reference that named another request before.
+
+## 2026-12-18
+
+- The ways in of programs (#134, part 3). No verb, type or code is added.
+  - The core installs `darban-api.socket` and `darban-api@.service` itself, not enabled; root opens them with
+    `darban programs access local` or `remote`. The socket cuts a peer whose request does not come whole within 30 seconds,
+    or that reads nothing of the response for 60 seconds.
+  - Over SSH, a program signs in as `darban-api` with a key of its own, which runs `darban-core api --connect`: one
+    request on standard input, one response on standard output. When the socket does not answer, `--connect` prints the
+    response `core_unavailable` (DRB-CORE-501) itself.
+  - `Program` of the store may hold `ssh_keys`; the interface does not show them. A change of a program may be `partial`
+    with a new value of `what`, `ssh`: it is saved, and the SSH keys could not be written again.
