@@ -49,12 +49,20 @@ func tokenHash(token string) string {
 const linkMode = 0o640
 
 // placeFile writes a file of this service in the store folder, in place of one another account may have left there: a
-// file of root cannot be written over, but a folder this service may write in lets it be replaced.
+// file of root cannot be written over, but a folder this service may write in lets it be replaced. By one rename, so
+// darban reads the file before or this one, whole, and never finds none.
 func placeFile(path, text string) {
-	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	temp := path + ".new"
+	if err := syscall.Unlink(temp); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return
 	}
-	os.WriteFile(path, []byte(text), linkMode)
+	if err := os.WriteFile(temp, []byte(text), linkMode); err != nil {
+		syscall.Unlink(temp)
+		return
+	}
+	if err := os.Rename(temp, path); err != nil {
+		syscall.Unlink(temp)
+	}
 }
 
 // record is one link's .meta file: the fields this service uses, and every other one in the order of the file.

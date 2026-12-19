@@ -220,13 +220,19 @@ darban_link_is() {
     # darban_link_is <path> <user:group> <mode>: 0 when the path, never through a link, is exactly so.
     [[ ! -L $1 && $(stat -c '%U:%G %a' -- "$1" 2>/dev/null) == "$2 $3" ]]
 }
+darban_link_file_set() {
+    # darban_link_file_set <group> <mode> <file>: that group and mode for a file of the links. The link service, or the
+    # end of a link, may take a file away at any moment: one that is gone needs nothing, so it is no failure.
+    if chgrp -- "$1" "$3" 2>/dev/null && chmod "$2" -- "$3" 2>/dev/null; then return 0; fi
+    [[ ! -e $3 && ! -L $3 ]]
+}
 darban_link_files_grant() {
     # darban_link_files_grant: the folder of the link files is there, root's and of the group darban-link, and the service
     # reads every file root put in it. The files of a version before it had this user get its group, and the addresses of
     # links that version kept beside them move to their own folder. While a file is changed the folder is closed to the
     # service, so it cannot put a symlink in the place of one; nothing is changed, and nothing closed, when all is right.
     # Under the CA lock.
-    local gid file rc=0
+    local gid file mode rc=0
     gid=$(darban_link_gid) || gid=''
     if [[ ! $gid =~ ^[0-9]+$ || -L $DARBAN_LINK_DIR ]]; then return 1; fi
     if [[ ! -d $DARBAN_LINK_DIR ]]; then install -d -o root -g "$DARBAN_LINK_NAME" -m 2770 "$DARBAN_LINK_DIR"; return; fi
@@ -235,9 +241,11 @@ darban_link_files_grant() {
         return 0
     fi
     chown root:root -- "$DARBAN_LINK_DIR" && chmod 00700 -- "$DARBAN_LINK_DIR" || return 1
-    find "$DARBAN_LINK_DIR" -maxdepth 1 -type f -uid "$EUID" ! -name '*.url' -exec chgrp -- "$DARBAN_LINK_NAME" {} + || rc=1
-    find "$DARBAN_LINK_DIR" -maxdepth 1 -type f -uid "$EUID" ! -name '*.url' ! -name .lock -exec chmod 640 -- {} + || rc=1
-    find "$DARBAN_LINK_DIR" -maxdepth 1 -type f -uid "$EUID" -name .lock -exec chmod 660 -- {} + || rc=1
+    while IFS= read -r -d '' file; do
+        mode=640
+        if [[ ${file##*/} == .lock ]]; then mode=660; fi
+        darban_link_file_set "$DARBAN_LINK_NAME" "$mode" "$file" || rc=1
+    done < <(find "$DARBAN_LINK_DIR" -maxdepth 1 -type f -uid "$EUID" ! -name '*.url' -print0 2>/dev/null)
     for file in "$DARBAN_LINK_DIR"/*.url; do
         [[ -e $file || -L $file ]] || continue
         if [[ -f $file && ! -L $file && -O $file ]]; then

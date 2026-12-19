@@ -6764,6 +6764,25 @@ test_an_update_gives_the_links_to_the_user_of_the_link_service() {
     grep -q 'systemctl restart darban-links.service' "$STUB_LOG"; rc_is 'the service starts again' 0 "$?"
     wait_for '[[ $(link_code "$url/file") == 200 ]]'; rc_is 'and the link from before opens' 0 "$?"
     has 'menu 6 still shows its address' "$url" "$(menu '6\n1\n1\n0\n')"
+    # The service replaces its own files whenever it likes. One that goes just when it is given to the group is no
+    # failure; one that stays and cannot be given is. The stand-in for chgrp is that moment.
+    cp "$E/bin/chgrp" "$E/chgrp.real"
+    cat > "$E/bin/chgrp" <<STUB
+#!/usr/bin/env bash
+case "\${*: -1}" in */.serving.test) [[ -e "$E/chgrp-stays" ]] || rm -f "\${*: -1}"; exit 1 ;; esac
+exec bash "$E/chgrp.real" "\$@"
+STUB
+    chmod +x "$E/bin/chgrp"
+    echo 1 > "$E/links/.serving.test"; chmod 600 "$E/links/.serving.test"
+    in_manager link_access_grant >/dev/null; rc_is 'a file the service took away meanwhile is no failure' 0 "$?"
+    ok_if 'the stand-in took it' test ! -e "$E/links/.serving.test"
+    echo 1 > "$E/links/.serving.test"; : > "$E/chgrp-stays"
+    in_manager link_access_grant >/dev/null; rc_not0 'one that stays and cannot be given is' "$?"
+    rm -f "$E/links/.serving.test" "$E/chgrp-stays"; mv "$E/chgrp.real" "$E/bin/chgrp"
+    # Nothing touches the files once the new service starts, since it writes its own then.
+    : > "$STUB_LOG"
+    in_manager link_service_restart >/dev/null; rc_is 'the service starts again' 0 "$?"
+    awk '/systemctl restart darban-links.service/ {r = NR} /^chgrp / {c = NR} END {exit !(r && c && c < r)}' "$STUB_LOG"; rc_is 'its files are given before it starts, never after' 0 "$?"
     # A symlink or a file that is not root's is never followed or kept as an address.
     echo secret > "$E/secret"; chmod 600 "$E/secret"
     ln -s "$E/secret" "$E/links/trap.meta"; ln -s "$E/secret" "$E/links/trap.url"
@@ -11540,7 +11559,7 @@ test_g16_port_share_is_applied_confirmed_and_rolled_back() {
     has 'and the link made before opens again' 'Download profile' "$(web "$SHARE_URL")"
     # Confirmed.
     id=$(g16_plan port_share=yes)
-    mgr settings apply "$id" >/dev/null
+    out=$(mgr settings apply "$id") || { printf '%s\n' "$out"; tail -n 5 "$E/links.log"; } | sed 's/^/    | /'
     mgr settings confirm "$id" >/dev/null; rc_is 'it is confirmed' 0 "$?"
     has 'the link service starts at boot now' enabled "$(share_boot)"
     lacks 'with its drop-in and its rule' none "$(share_boot)"
@@ -12213,7 +12232,7 @@ test_g16_a_link_made_while_link_cert_waits_keeps_both_pairs() {
     stop_links_stub
 }
 test_g16_link_cert_with_another_key_in_one_plan() {
-    local out id before
+    local out rc id before
     share_server
     before=$(cert_all)
     # In any order the certificate is made for the new address.
@@ -12241,10 +12260,12 @@ test_g16_link_cert_with_another_key_in_one_plan() {
     has 'port_share without a usable certificate says what to add' 'Add link_cert to the same plan' "$out"
     id=$(g16_plan port_share=yes link_cert=own)
     [[ -n $id ]]; rc_is 'with link_cert it is a plan' 0 "$?"
-    mgr settings apply "$id" >/dev/null; rc_is 'and applied' 0 "$?"
+    out=$(mgr settings apply "$id"); rc=$?; rc_is 'and applied' 0 "$rc"
+    if (( rc )); then printf '%s\n' "$out" | sed 's/^/    | /'; fi
     conf_shares; rc_is 'the port is shared' 0 "$?"
     [[ $(served_now) == "$(pem_fp "$E/own-site/fullchain.pem")" ]]; rc_is 'and the page behind it has the new certificate' 0 "$?"
-    mgr settings rollback "$id" >/dev/null; rc_is 'not confirmed, it is rolled back' 0 "$?"
+    out=$(mgr settings rollback "$id"); rc=$?; rc_is 'not confirmed, it is rolled back' 0 "$rc"
+    if (( rc )); then printf '%s\n' "$out" | sed 's/^/    | /'; tail -n 5 "$E/links.log" | sed 's/^/    | /'; fi
     [[ $before == "$(cert_all)" ]]; rc_is 'the port and the certificate are as before' 0 "$?"
     cert_kept port_share=yes link_cert=own; rc_is 'and both can be kept' 0 "$?"
     [[ $(served_now) == "$(pem_fp "$E/own-site/fullchain.pem")" ]]; rc_is 'and stay' 0 "$?"

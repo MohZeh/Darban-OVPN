@@ -162,19 +162,27 @@ link_service_stays() {
 link_access_grant() {
     # link_access_grant: the user of the link service, darban-link, reads what it serves and nothing else of this tool: the
     # link files, and the certificate in use with its key. Under the CA lock. Quick when all is right already.
-    local id
+    local id file rc=0
     darban_link_files_grant || { fail "The link files could not be given to the group $DARBAN_LINK_NAME, so links do not open. Run the install command again: it makes what is missing."; return 1; }
     chmod 711 -- "$CONFIG_DIR" || return 1
     if id=$(link_pair_current); then link_pair_grant "$id" || return 1; fi
     # The addresses of the links are root's alone.
     if [[ -d $LINK_URL_DIR ]]; then
-        chown -R root:root -- "$LINK_URL_DIR" && chmod 00700 -- "$LINK_URL_DIR" && find "$LINK_URL_DIR" -type f -exec chmod 600 -- {} + || return 1
+        chown root:root -- "$LINK_URL_DIR" && chmod 00700 -- "$LINK_URL_DIR" || return 1
+        for file in "$LINK_URL_DIR"/*; do
+            if [[ -f $file && ! -L $file ]]; then darban_link_file_set root 600 "$file" || rc=1; fi
+        done
     fi
+    return "$rc"
 }
 link_service_restart() {
-    # link_service_restart: the link service starts again, able to read its files. Those the one before wrote last, when it
-    # still ran as root, are given to the new one after it.
-    link_access_grant && systemctl restart darban-links.service && link_access_grant
+    # link_service_restart: the link service starts again, able to read its files. One that runs as another user, as root
+    # before an update, stops first, so it writes no file after they were given. Nothing is touched once the new one
+    # starts: it writes its own files then, and a folder closed for a moment would keep it from that.
+    local pid
+    pid=$(systemctl show -p MainPID --value darban-links.service 2>/dev/null) || pid=''
+    if [[ $pid =~ ^[1-9][0-9]*$ ]] && ! link_process_ours "$pid"; then systemctl stop darban-links.service 2>/dev/null || true; fi
+    link_access_grant && systemctl restart darban-links.service
 }
 links_setup() {
     # darban links-setup, which an install runs: what the link service needs on this version, also for links made by a
