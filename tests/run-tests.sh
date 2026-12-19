@@ -6195,7 +6195,10 @@ test_uninstall_keeps_the_certificate_and_removes_only_this_hook() {
     lacks 'no failure is reported' 'could not remove' "$out"
 
     # Installed again: the next link that uses the certificate gives the hook back. The stand-in link service
-    # is started once per test: a second start would make its systemctl call itself.
+    # is started once per test: a second start would make its systemctl call itself. The install makes the user of the
+    # link service again, which the uninstall took.
+    ok_if 'the uninstall took the user of the link service' test -e "$E/no-link-user" -a ! -e "$E/link-group"
+    rm -f "$E/no-link-user"; echo 989 > "$E/link-group"
     out=$(menu '5\nfirst\n1\n1\n0\n')
     has 'a link is made again' '/l/' "$out"
     grep -qx "renew_hook = $E/sbin/darban reload-links" "$conf"; rc_is 'the hook comes back' 0 "$?"
@@ -6838,8 +6841,22 @@ PY
     [[ $(link_code "$url/file") == 200 ]]; rc_is 'with time again, a new link opens' 0 "$?"
     mgr profile revoke "$id" --yes >/dev/null
     [[ $(link_code "$url/file") != 200 ]]; rc_is 'revoked: it does not open any more' 0 "$?"
-    [[ -z $(share_kian) ]]; rc_is 'and no new one is made' 0 "$?"
-    ok_if 'no address is left' test -z "$(find "$E/link-urls" -type f)"
+    ok_if 'nor is its address left' test ! -e "$E/link-urls/$(printf '%s' "${url##*/}" | sha256sum | awk '{print $1}').url"
+    # The menu does not offer a revoked client: its name is refused, and Enter leaves without a link.
+    out=$(menu '5\nKian\n\n0\n')
+    has 'the menu refuses the name of a revoked client' '"Kian" is not in the list above' "$out"
+    lacks 'and makes no link' '/l/' "$out"
+    # Past the menu: the command, and the one function that makes links, refuse too, each with no link.
+    out=$(mgr profile link "$id"); rc_not0 'the command makes no link for a revoked profile' "$?"
+    lacks 'and shows no address' '/l/' "$out"
+    out=$(in_manager act_link_make "$id" 3600); rc_not0 'nor does the function that makes links' "$?"
+    has 'it says why' 'no longer has a valid certificate, so no link was made' "$out"
+    ok_if 'no link and no address of any client is left' test -z "$(find "$E/links" "$E/link-urls" -type f \( -name '*.meta' -o -name '*.ovpn' -o -name '*.url' \))"
+    # An answer after the name picks another client from the list, and the link made is that one's, never the revoked one's.
+    url=$(share_kian)
+    meta=$E/links/$(printf '%s' "${url##*/}" | sha256sum | awk '{print $1}').meta
+    ok_if 'a number after the refused name makes a link of another client' test -s "$meta"
+    ! grep -qFx "name=$id" "$E"/links/*.meta; rc_is 'and none is of the revoked client' 0 "$?"
     stop_links_stub
 }
 

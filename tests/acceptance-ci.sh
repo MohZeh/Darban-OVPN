@@ -1198,6 +1198,7 @@ echo "PASS: the link service sees the link key and its files, and none of $hidde
 exposure=$(systemd-analyze security darban-links.service 2>/dev/null | sed -n 's/.*Overall exposure level for [^:]*: *//p' || true)
 echo "systemd-analyze security, darban-links.service: ${exposure:-not reported}"
 if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then echo "Link service exposure (systemd-analyze security): ${exposure:-not reported}" >> "$GITHUB_STEP_SUMMARY"; fi
+# server.conf is 644, as OpenVPN packages keep it: the unit hides it, which the list above checked, and not its mode.
 # #140: the service runs as a user of its own. Root and that user's group share the link files; the addresses of the
 # links, the CA and the settings are root's alone.
 [[ $(stat -c %U "/proc/$pid") == darban-link ]] || { echo "FAIL: the link service runs as $(stat -c %U "/proc/$pid")."; exit 1; }
@@ -1220,7 +1221,7 @@ if compgen -G '/run/darban-links/*.url' >/dev/null; then echo 'FAIL: an address 
 for path in "/run/darban-links/$key.meta" "/run/darban-links/$key.ovpn" /etc/darban/link-key.pem; do
     runuser -u darban-link -- test -r "$path" || { echo "FAIL: darban-link cannot read $path."; exit 1; }
 done
-for path in "/run/darban-link-urls/$key.url" /root/pki/private/ca.key /root/pki/ca.crt /etc/darban/config "$CONF" /usr/local/lib/darban/common.sh; do
+for path in "/run/darban-link-urls/$key.url" /root/pki/private/ca.key /root/pki/ca.crt /etc/darban/config /usr/local/lib/darban/common.sh; do
     [[ -s $path ]] || { echo "FAIL: $path is not there to be tested."; exit 1; }
     if runuser -u darban-link -- test -r "$path"; then echo "FAIL: darban-link can read $path."; exit 1; fi
 done
