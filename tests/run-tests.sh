@@ -6746,7 +6746,7 @@ test_an_update_gives_the_links_to_the_user_of_the_link_service() {
     mv "$E/link-urls/$key.url" "$E/links/$key.url"; rm -rf "$E/link-urls"
     chmod 600 "$E/links/$key".*; chmod 700 "$E/links" "$E/cfg" "$E/cfg/link-cert" "$E/cfg/link-cert/pairs"
     mkdir -p "$E/tmpfiles" "$E/run/darban-port-share"
-    printf '# Darban OVPN\nd %s 2750 nobody root -\nd %s 0700 root root -\n' "$E/run/darban-port-share" "$E/links" > "$E/tmpfiles/darban-port-share.conf"
+    printf '# Darban OVPN\nd %s 2750 nobody root -\nd %s %s root root -\n' "$E/run/darban-port-share" "$E/links" 0700 > "$E/tmpfiles/darban-port-share.conf"
     : > "$STUB_LOG"
     out=$(mgr links-setup); rc_is 'it succeeds' 0 "$?"
     ok_if 'the address is in its own folder' test -s "$E/link-urls/$key.url" -a ! -e "$E/links/$key.url"
