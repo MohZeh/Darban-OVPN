@@ -44,6 +44,19 @@ func tokenHash(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// linkMode is the mode of every file this service writes in the store folder: its group is the service's own, so darban
+// (root) and the service read it, and no one else.
+const linkMode = 0o640
+
+// placeFile writes a file of this service in the store folder, in place of one another account may have left there: a
+// file of root cannot be written over, but a folder this service may write in lets it be replaced.
+func placeFile(path, text string) {
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	os.WriteFile(path, []byte(text), linkMode)
+}
+
 // record is one link's .meta file: the fields this service uses, and every other one in the order of the file.
 type record struct {
 	name                        string
@@ -68,7 +81,7 @@ func newStore(dir string, logf func(string, ...any)) *Store { return &Store{dir:
 func (s *Store) locked(fn func() error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	f, err := os.OpenFile(filepath.Join(s.dir, ".lock"), os.O_RDWR|os.O_CREATE, 0o600)
+	f, err := os.OpenFile(filepath.Join(s.dir, ".lock"), os.O_RDONLY|os.O_CREATE|syscall.O_NOFOLLOW, 0o660)
 	if err != nil {
 		return err
 	}
@@ -199,7 +212,9 @@ func (r *record) encode() []byte {
 // new one, never half of one. A temp file this call made and could not finish is removed.
 func (s *Store) write(key string, r *record) error {
 	temp := s.path(key, ".tmp")
-	f, err := os.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	// One that a crash of darban left is root's, and cannot be written over.
+	syscall.Unlink(temp)
+	f, err := os.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, linkMode)
 	if err != nil {
 		return err
 	}
@@ -225,7 +240,7 @@ func (s *Store) write(key string, r *record) error {
 }
 
 func (s *Store) drop(key string) {
-	for _, suffix := range []string{".meta", ".ovpn", ".tmp", ".url"} {
+	for _, suffix := range []string{".meta", ".ovpn", ".tmp"} {
 		os.Remove(s.path(key, suffix))
 	}
 }
@@ -298,34 +313,6 @@ func (s *Store) entries() ([]string, error) {
 	return names, nil
 }
 
-// EndConnected removes each link whose client has connected since the link was made, and returns their names.
-func (s *Store) EndConnected(connected map[string]int64) ([]string, error) {
-	var ended []string
-	err := s.locked(func() error {
-		names, err := s.entries()
-		if err != nil {
-			return err
-		}
-		for _, entry := range names {
-			key, isMeta := strings.CutSuffix(entry, ".meta")
-			if !isMeta {
-				continue
-			}
-			r := s.read(key)
-			if r == nil {
-				continue
-			}
-			since, seen := connected[r.name]
-			if seen && since >= r.created {
-				s.drop(key)
-				ended = append(ended, r.name)
-			}
-		}
-		return nil
-	})
-	return ended, err
-}
-
 // LeaveIfEmpty is true when no link is left, and then .serving is gone. darban writes a link, then reads .serving
 // under the same lock: either this sees that link and stays, or .serving is gone and darban starts the service.
 func (s *Store) LeaveIfEmpty(serving string) bool {
@@ -359,7 +346,7 @@ func (s *Store) Purge() (int, error) {
 		}
 		now := time.Now()
 		for _, entry := range names {
-			if strings.HasSuffix(entry, ".ovpn") || strings.HasSuffix(entry, ".tmp") || strings.HasSuffix(entry, ".url") {
+			if strings.HasSuffix(entry, ".ovpn") || strings.HasSuffix(entry, ".tmp") {
 				// A link is written profile first, so a profile with no record for a while is left over.
 				base := entry[:strings.LastIndexByte(entry, '.')]
 				if _, err := os.Stat(s.path(base, ".meta")); err == nil {
