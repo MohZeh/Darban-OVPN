@@ -1277,16 +1277,29 @@ link_answers() {
     done
     return 1
 }
-if ss -H -ltn 'sport = :443' | grep -q .; then echo 'FAIL: something on this runner listens on TCP 443, so it cannot be tested.'; exit 1; fi
+low_port=''
+for port in 443 465 563 636 989 1013; do
+    owner=$(ss -H -ltnp "sport = :$port")
+    if [[ -z $owner ]]; then low_port=$port; break; fi
+    # What has it is said. A program of this tool, or one an earlier check left, is a fault of its own; one of the runner
+    # stays, and the next port proves the same.
+    echo "NOTE: TCP $port is in use on this runner: $owner"
+    pids=$(grep -oE 'pid=[0-9]+' <<<"$owner" | sed 's/^pid=//' | sort -u | paste -sd, -) || pids=''
+    holder=''
+    if [[ -n $pids ]]; then holder=$(ps -o pid,ppid,user,cgroup,args -p "$pids") || holder=''; fi
+    printf '%s\n' "${holder:-no process is named for it}"
+    if grep -E 'darban|openvpn|unbound|pebble|tests/' <<<"$owner $holder" >/dev/null; then echo "FAIL: TCP $port is held by this tool or by an earlier check."; exit 1; fi
+done
+[[ -n $low_port ]] || { echo 'FAIL: no port under 1024 is free here, so the capability of the link service cannot be tested.'; exit 1; }
 cp /etc/darban/links.env "$LOG/links.env.before"
-sed -i 's/^LINK_PORT=.*/LINK_PORT=443/' /etc/darban/links.env
+sed -i "s/^LINK_PORT=.*/LINK_PORT=$low_port/" /etc/darban/links.env
 systemctl restart darban-links.service
-link_answers "https://127.0.0.1/l/${url##*/}" || { echo 'FAIL: the link service does not answer on TCP 443.'; journalctl -u darban-links.service -n 20 --no-pager; exit 1; }
+link_answers "https://127.0.0.1:$low_port/l/${url##*/}" || { echo "FAIL: the link service does not answer on TCP $low_port."; journalctl -u darban-links.service -n 20 --no-pager; exit 1; }
 [[ $(stat -c %U "/proc/$(systemctl show -p MainPID --value darban-links.service)") == darban-link ]]
 cp "$LOG/links.env.before" /etc/darban/links.env
 systemctl restart darban-links.service
 link_answers "$url" || { echo 'FAIL: the link does not open after the port is back.'; exit 1; }
-echo 'PASS: the link service binds TCP 443 as darban-link.'
+echo "PASS: the link service binds TCP $low_port as darban-link."
 curl -ksf -H 'Accept-Language: fa-IR,fa;q=0.9' "$url" | grep 'dir="rtl"' >/dev/null
 curl -ksf "$url/file" -o "$LOG/link.ovpn"
 grep -q '<key>' "$LOG/link.ovpn"
